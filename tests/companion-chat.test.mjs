@@ -66,6 +66,28 @@ test('recall prioritizes relevant preferences without filling unrelated slots or
   const result=contextFor({memories},'小鱼',at)
   assert.match(result.memories[0].text,/小鱼/);assert.ok(!JSON.stringify(result).includes('已遗忘'));assert.ok(!JSON.stringify(result).includes('过期事情'));assert.equal(result.memories.length,1)
 })
+test('live experience requires a real quote and background analysis cannot train a habit',async()=>{
+  const candidate={scene:'idle',action:'wait',feedback:1,important:false,gist:'谢谢安静陪着',quote:'谢谢你陪我',cues:['陪伴']}
+  const value=structuredClone(output);value.analyses[0].experience=candidate
+  const request={sources:[source],learnExperiences:true}
+  assert.deepEqual((await run({...request,action:'reply'},{factory:()=>mock(value)})).analyses[0].experience,candidate)
+  assert.equal((await run({...request,action:'analysis'},{factory:()=>mock(value)})).analyses[0].experience,undefined)
+  assert.equal((await run({...request,action:'reply',learnExperiences:false},{factory:()=>mock(value)})).analyses[0].experience,undefined)
+  candidate.quote='从未说过的话'
+  assert.equal((await run({...request,action:'reply'},{factory:()=>mock(value)})).analyses[0].experience,undefined)
+})
+test('bubble context isolates recent work chats and does not inject unrelated fact summaries',async()=>{
+  const rpc=mock()
+  const document={conversations:[{id:'other',session:'work',role:'user',text:'previous work chat'},
+    {id:'reply',session:'pet',role:'assistant',text:'上一轮陪伴'},{...source,session:'pet'}],
+    memories:[{id:'unused',text:'【喜好】看海',at:1}],brain:{memories:{unused:{key:'sea',kind:'preference'}}}}
+  await run({action:'reply',sources:[source],prompt:source.text,document,petSession:'pet',scene:'idle',habit:'wait'},{factory:()=>rpc})
+  const input=JSON.parse(rpc.calls.find(call=>call.method==='turn/start').params.input[0].text)
+  assert.deepEqual(input.context.recent.map(item=>item.text),['上一轮陪伴'])
+  assert.deepEqual(input.context.knownFacts,[])
+  assert.equal(input.context.habit,'wait')
+  assert.equal(input.prompt,'')
+})
 test('tool attempts, early notification failures and connection errors stop generation',async()=>{
   await assert.rejects(run({action:'reply',sources:[source]},{factory:()=>mock(output,{tool:true,early:true})}),/调用工具/)
   await assert.rejects(run({action:'reply'},{factory:()=>mock(output,{fail:true})}),/连接失败/)

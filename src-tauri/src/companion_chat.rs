@@ -28,6 +28,7 @@ struct Gate {
     quiet: bool,
     fullscreen: bool,
     visible: bool,
+    scene: Option<&'static str>,
 }
 #[derive(Clone)]
 pub struct ChatService {
@@ -38,6 +39,9 @@ pub struct ChatService {
     last_learn: Arc<Mutex<Option<Instant>>>,
 }
 impl ChatService {
+    fn scene(&self) -> &'static str {
+        self.gate.lock().ok().and_then(|gate| gate.scene).unwrap_or("idle")
+    }
     pub fn new() -> Self {
         Self {
             scheduler: Scheduler::default(),
@@ -204,6 +208,7 @@ async fn deepseek_models(llm: &crate::companion_llm::LlmConfig) -> Result<Value,
 }
 
 fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
+    request["petSession"] = json!(pet_session(""));
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) { request["visualContext"] = crate::companion_visual::context(service); }
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) {
         if let Ok(root) = service.chat_root() {
@@ -341,6 +346,7 @@ fn learn(
         let mut item = item.clone();
         if !historical && !social(&service.status()?)?.enabled {
             item["memories"] = json!([]);
+            item["experience"] = Value::Null;
         }
         item["type"] = json!(if historical { "history" } else { "analysis" });
         if historical {
@@ -438,7 +444,7 @@ fn remember_output(service: &Service, output: &Value, consume: bool) -> Result<(
 fn recall_preview(service: &Service, chat: &ChatService, data: &Value, proactive: bool) -> Result<Value, String> {
     let view = service.status()?;
     let brain = crate::companion_brain::load(&view["document"])?;
-    let recalled = bridge(service, json!({"action":"recall","document":view["document"],"prompt":data["text"].as_str().unwrap_or(""),"proactive":proactive}))?;
+    let recalled = bridge(service, json!({"action":"recall","document":view["document"],"prompt":data["text"].as_str().unwrap_or(""),"proactive":proactive,"scene":chat.scene()}))?;
     let mut response = result(service, None)?;
     response["preview"] = json!({"recall":recalled,"motive":brain.config.motive,"reason":environment_reason(chat,&brain.config,false).unwrap_or("环境允许；实际发送仍需满足共享预约、冷却和概率")});
     Ok(response)
@@ -558,6 +564,9 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
         } else {
             1.0
         };
+        if view["habits"][chat.scene()] == "wait" {
+            return status("这个场景已形成安静陪伴的习惯");
+        }
         let tendency = crate::companion_brain::tendency(&view["document"], &brain);
         let chance = (cfg.probability * factor * tendency.proactive
             + (brain.misses as f64 * cfg.miss_bonus).min(cfg.bonus_cap))
@@ -594,9 +603,10 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     if view["pending"] != 0 || view["document"]["social"]["reservation"] != token {
         return status("共享预约未取得，本轮未生成");
     }
+    let scene = chat.scene();
     let generated = bridge(
         service,
-        json!({"action":"opener","document":view["document"],"sources":[],"prompt":cfg.motive}),
+        json!({"action":"opener","document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene]}),
     );
     let output = match generated {
         Ok(v) => v,
@@ -613,6 +623,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
         || (manual && chat.scheduler.manual_cancelled())
         || environment_reason(chat, &current.config, manual).is_some()
         || (!manual && current.config.dry_run)
+        || (!manual && view["habits"][chat.scene()] == "wait")
         || view["document"]["social"]["reservation"] != token
         || (view["mode"] == "server" && view["active"] != true)
     {
@@ -661,7 +672,9 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     let source=initial["document"]["conversations"].as_array().and_then(|items|items.iter().rev().find(|m|m["session"]==session&&m["role"]=="user")).cloned().ok_or("用户消息未保存。")?;
     let _=sync_if_server(service,&initial);
     let view=service.status()?;
-    let output=bridge(service,json!({"action":"reply","document":view["document"],"prompt":scrub(prompt,3000),"sources":[source.clone()]}))?;
+    let scene=chat.scene();
+    let output=bridge(service,json!({"action":"reply","document":view["document"],"prompt":scrub(prompt,3000),
+        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"learnExperiences":social(&view)?.enabled}))?;
     learn(service,&output,&[source],false)?;
     let reply=output["reply"].as_str().filter(|s|!s.trim().is_empty()).ok_or("回复为空。")?;
     service.record("social",json!({"type":"reply","text":reply}))?;
@@ -735,6 +748,7 @@ pub async fn companion_chat(
             quiet: data["quiet"].as_bool().unwrap_or(true),
             fullscreen: data["fullscreen"].as_bool().unwrap_or(true),
             visible: data["visible"].as_bool().unwrap_or(false),
+            scene: crate::companion_brain::SCENES.into_iter().find(|scene| data["scene"] == *scene),
         };
     }
     if action == "gate" {

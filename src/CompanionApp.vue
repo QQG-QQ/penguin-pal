@@ -22,7 +22,7 @@ import { computePetLayoutMetrics, isPetOpaqueHit, loadPetAlphaMask, type PetAlph
 import { builtinMotionPack, companionArtwork } from './lib/companionArtwork'
 import { AnimationPlayer, selectClip } from './lib/companionAnimation'
 import { care, chooseActivity, codexPresentation, defaultCompanion, followSurface, hitRegion, localLine, recoverNeeds, canonicalAnimationPack, isMergedBuiltinPack,
-  stepPhysics, advanceNeeds, dockPosition, nearEdge, frameDelay, shouldIdleRest, relationship, type DockEdge, type Activity, type Body, type Bounds, type CareAction, type CompanionState, type Preferences, type Surface } from './lib/companionCore'
+  stepPhysics, advanceNeeds, dockPosition, nearEdge, frameDelay, shouldIdleRest, relationship, type CompanionScene, type DockEdge, type Activity, type Body, type Bounds, type CareAction, type CompanionState, type Preferences, type Surface } from './lib/companionCore'
 
 const native = '__TAURI_INTERNALS__' in window
 const previewGreeting=ref(new URLSearchParams(window.location.search).get('preview')==='greet')
@@ -46,7 +46,7 @@ async function visualTick(){
   catch{/* Settings and the chat panel surface actionable service errors. */}
   finally{visualBusy=false}
 }
-const chatGate=()=>({busy:pressed,working:busy.value&&!state.value.preferences.allowWorkChat,quiet:state.value.preferences.quiet||menu.value||safeMode.value,fullscreen:fullscreen.value,visible:visible.value&&!dockHidden.value})
+const chatGate=()=>({busy:pressed,working:busy.value&&!state.value.preferences.allowWorkChat,quiet:state.value.preferences.quiet||menu.value||safeMode.value,fullscreen:fullscreen.value,visible:visible.value&&!dockHidden.value,scene:currentScene()})
 function receiveChat(value:ChatView){receiveSync(value.status);chatSession.value=value.session;if(value.reply)talk(value.reply.length>180?value.reply.slice(0,177)+'…':value.reply,value.manual===true)}
 async function chatTick(){if(!native||disposed||previewGreeting.value)return;try{receiveChat(await invoke<ChatView>('companion_chat',{action:'tick',payload:chatGate()}))}catch{/* Manual chat shows connection errors. */}}
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
@@ -95,6 +95,15 @@ const physicsEnabled = computed(() => state.value.preferences.gravity && !still.
 // DeepSeek does not use Codex hook state. Keep stale Codex events from
 // forcing the pet into the working/think animation or blocking idle actions.
 const busy = computed(() => ['working','waiting','toolError'].includes(activeCodexStatus.value))
+let lastWorkEnd = 0
+function currentScene(): CompanionScene {
+  if (busy.value) return 'working'
+  if (Date.now() - lastWorkEnd < 2 * 60_000) return 'after_work'
+  return context.value === 'coding' || context.value === 'document' ? 'working' : 'idle'
+}
+function currentHabit() {
+  return syncView.value?.habits?.[currentScene()]
+}
 const presentation = computed(() => codexPresentation(codexStatus.value))
 const petName = computed(() => (syncView.value?.document.brain?.config?.petName || '企鹅').trim() || '企鹅')
 const moodBadge=computed(()=>{const pet=syncView.value?.document.pet,brain=syncView.value?.document.brain;if(!pet||brain?.config.badge===false)return null;return {...moodFace(pet.mood),value:Math.round(pet.mood),emotion:dominantEmotion(brain?.emotions)}})
@@ -355,6 +364,7 @@ async function poll(){
     const [data,shown]=await Promise.all([invoke<{safeMode:boolean;provider?:string;bridge:{status:string;lastReceived:number};desktop:{surfaces:Surface[];context:string;fullscreen:boolean;leftButtonDown:boolean;idleSeconds:number}}>('companion_poll'),getCurrentWindow().isVisible()])
     if(disposed)return;const previous=codexStatus.value,wasFullscreen=fullscreen.value,wasVisible=visible.value;connected.value=true;codexStatus.value=data.bridge.status;lastEvent.value=data.bridge.lastReceived;visible.value=shown;llmProvider.value=data.provider??'codex'
     await setSafety(data.safeMode)
+    if (!deepSeek.value && ['working','waiting','toolError'].includes(previous) && codexStatus.value === 'ended') lastWorkEnd = Date.now()
     if(previous!==codexStatus.value&&['waiting','ended','interrupted','toolError'].includes(codexStatus.value)&&state.value.preferences.notifications&&!state.value.preferences.quiet&&!deepSeek.value){await showDock(false);talk(presentation.value.label);dockHideAt=Date.now()+8000}
     surfaces=data.desktop.surfaces;context.value=data.desktop.context;fullscreen.value=data.desktop.fullscreen
     if(wasFullscreen!==fullscreen.value||wasVisible!==shown){
@@ -364,7 +374,7 @@ async function poll(){
     }
     if(hiddenForFullscreen.value)message.value=''
     if(native&&!previewGreeting.value)void invoke('companion_chat',{action:'gate',payload:chatGate()}).catch(()=>{})
-    if(!syncView.value?.document.social?.proactive&&shown&&context.value!==lastContext&&Date.now()>nextContext&&!busy.value&&!pressed&&!menu.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){if(context.value!=='quiet')talk(localLine(state.value.preferences.personality,context.value,Math.random()));nextContext=Date.now()+600000}lastContext=context.value
+    if(currentHabit()!=='wait'&&!syncView.value?.document.social?.proactive&&shown&&context.value!==lastContext&&Date.now()>nextContext&&!busy.value&&!pressed&&!menu.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){if(context.value!=='quiet')talk(localLine(state.value.preferences.personality,context.value,Math.random()));nextContext=Date.now()+600000}lastContext=context.value
     if(pressed&&Date.now()-heldAt>1000&&!data.desktop.leftButtonDown)void release()
     if(shouldIdleRest(data.desktop.idleSeconds,Date.now(),actionUntil,busy.value||pressed||menu.value,activity.value))updateActivity('rest',30000)
   }catch{connected.value=false;codexStatus.value='idle';surfaces=[];fullscreen.value=false}finally{inPoll=false}
@@ -447,17 +457,18 @@ async function frame(){
     if(Date.now()>actionUntil&&activity.value!=='idle')updateActivity(activity.value==='rest'?'wake':'idle',activity.value==='rest'?1200:3000)
     if(Date.now()>nextMicro&&!wantsMusic&&!musicScene.value.showing&&activity.value==='idle'&&!pressed&&!menu.value&&!busy.value&&!still.value){updateActivity(Math.random()<.65?'blink':'look',500);nextMicro=Date.now()+4500+Math.random()*8000}
     const performPack=selectedPack.value??builtinMotionPack
-    if(Date.now()>nextRandomAction&&activity.value==='idle'&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!busy.value&&!still.value&&!state.value.preferences.quiet&&!dockHidden.value&&!hiddenForFullscreen.value&&!musicScene.value.showing&&!wantsMusic&&!(hovered.value&&state.value.preferences.hoverPause)&&performPack.clips.some(c=>c.weight>0)){
+    const habit=currentHabit()
+    if(habit!=='wait'&&Date.now()>nextRandomAction&&activity.value==='idle'&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!busy.value&&!still.value&&!state.value.preferences.quiet&&!dockHidden.value&&!hiddenForFullscreen.value&&!musicScene.value.showing&&!wantsMusic&&!(hovered.value&&state.value.preferences.hoverPause)&&performPack.clips.some(c=>c.weight>0)){
       if(playRandomPerformance())nextRandomAction=Date.now()+30000+Math.random()*45000
       else nextRandomAction=Date.now()+60000
     }
     if(Date.now()>nextActivity&&!wantsMusic&&!musicScene.value.showing&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!(hovered.value&&state.value.preferences.hoverPause)){
-      const next=chooseActivity(state.value,Math.random(),busy.value||hiddenForFullscreen.value||still.value||context.value==='video'||dock.value!=='none')
+      const next=chooseActivity(state.value,Math.random(),busy.value||hiddenForFullscreen.value||still.value||context.value==='video'||dock.value!=='none',habit)
       updateActivity(next,next==='rest'?45000:next==='walk'?5000:next==='sweep'?6500:3000)
       const rhythm=state.value.preferences.rhythm==='calm'?2:state.value.preferences.rhythm==='lively'?.65:1
       nextActivity=Date.now()+(25000+Math.random()*30000)*rhythm
     }
-    if(!syncView.value?.document.social?.proactive&&Date.now()>nextLine&&!busy.value&&!pressed&&!menu.value&&!dockHidden.value&&!fullscreen.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){talk(state.value.hunger>75?'小鱼可以留一点给我吗？':localLine(state.value.preferences.personality,context.value,Math.random()));nextLine=Date.now()+300000+Math.random()*600000}
+    if(habit!=='wait'&&!syncView.value?.document.social?.proactive&&Date.now()>nextLine&&!busy.value&&!pressed&&!menu.value&&!dockHidden.value&&!fullscreen.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){talk(state.value.hunger>75?'小鱼可以留一点给我吗？':localLine(state.value.preferences.personality,context.value,Math.random()));nextLine=Date.now()+300000+Math.random()*600000}
   }catch{cancelDrag();attached=undefined;updateActivity('idle');nextActivity=Date.now()+60000;error.value=deepSeek.value?'移动已暂停，稍后会自动恢复。':'移动已暂停，仍可打开 Codex。'}finally{inFrame=false}
 }
 async function tick(){await frame();if(!disposed)tickTimer=window.setTimeout(()=>{void tick()},frameDelay(!visible.value||hiddenForFullscreen.value||dockHidden.value,dragging.value||airborne.value||activity.value==='walk'||!!attached||musicScene.value.showing,activity.value!=='idle'||busy.value))}

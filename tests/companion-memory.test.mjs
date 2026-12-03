@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import ts from 'typescript'
-import {recall,freshness,moodContext,tokens} from '../src-tauri/resources/companion/memory-engine.mjs'
+import {recall,freshness,moodContext,tokens,recallExperiences} from '../src-tauri/resources/companion/memory-engine.mjs'
 import {run,validateResult} from '../src-tauri/resources/companion/chat-engine.mjs'
 const DAY=86400000,now=Date.parse('2026-10-23T12:00:00+08:00')
 const memory=(id,text,at=now)=>({id,text,at,deleted:false})
@@ -39,6 +39,23 @@ test('per-turn budgets, no facts and tombstones have explainable outcomes',()=>{
   const long=recall({memories:[memory('a','海'.repeat(201))],brain:{config:{recallChars:200}}},'海',now)
   assert.equal(long.memories.length,0)
 })
+test('scene cues recover an old impression without restoring its faded details',()=>{
+  const item={id:'episode',at:now-30*DAY,scene:'after_work',important:false,gist:'等了很久才出结果',detail:'具体日期和窗口',cues:['报错','长任务','窗口']}
+  const doc={brain:{experiences:[item]}}
+  const [vague]=recallExperiences(doc,'报错',now,'after_work')
+  assert.equal(vague.vague,true);assert.equal(vague.gist,item.gist);assert.equal(vague.detail,undefined);assert.equal(vague.at,undefined)
+  assert.equal(recallExperiences(doc,'窗口',now).length,0)
+  assert.equal(recallExperiences(doc,'报错',now+151*DAY).length,0)
+  item.important=true
+  assert.equal(recallExperiences(doc,'报错',now)[0].detail,item.detail)
+  assert.equal(recallExperiences(doc,'报错',now+151*DAY)[0].vague,true)
+})
+test('relative day recall uses the current local calendar day',()=>{
+  const today=new Date(2026,9,23,12).getTime(),yesterday=new Date(2026,9,22,12).getTime()
+  const doc={memories:[memory('today','蓝色合成记录',today),memory('yesterday','红色合成记录',yesterday)]}
+  assert.deepEqual(recall(doc,'今天',today).memories.map(item=>item.id),['today'])
+  assert.deepEqual(recall(doc,'昨天',today).memories.map(item=>item.id),['yesterday'])
+})
 test('mood event is injected once, confidence gated and can be disabled independently',()=>{
   const event={id:'e',reason:'担心你没休息好',at:now,confidence:80}
   const doc={pet:{mood:65},brain:{event,consumed:'',config:{injectMode:'event',confidence:60}}}
@@ -60,4 +77,16 @@ test('visible mood and motions have stable boundary mapping',()=>{
   assert.deepEqual([24,25,41,42,61,62,79,80].map(n=>ui.moodFace(n).label),['低落','心疼','心疼','平稳','平稳','开心','开心','欢喜'])
   assert.equal(ui.dominantEmotion({happy:.5,worry:3}),'担心')
   assert.equal(ui.moodMotion({delta:-2}),'think');assert.equal(ui.moodMotion({delta:0}),null)
+})
+test('scene habits change idle actions while respecting work, quiet and fatigue',async()=>{
+  const core=readFileSync(new URL('../src/lib/companionCore.ts',import.meta.url),'utf8')
+  const output=ts.transpileModule(core,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText
+  const {chooseActivity,defaultCompanion}=await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
+  const state=defaultCompanion(now)
+  assert.equal(chooseActivity(state,.3,false,'wait'),'idle')
+  assert.equal(chooseActivity(state,.3,false,'play'),'happy')
+  assert.equal(chooseActivity(state,.3,false,'greet'),'greet')
+  assert.equal(chooseActivity(state,.3,true,'play'),'idle')
+  assert.equal(chooseActivity({...state,preferences:{...state.preferences,quiet:true}},.3,false,'greet'),'idle')
+  assert.equal(chooseActivity({...state,energy:5},.3,false,'greet'),'rest')
 })

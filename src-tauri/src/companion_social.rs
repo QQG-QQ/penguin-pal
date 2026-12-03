@@ -273,6 +273,9 @@ pub fn apply(doc: &mut Value, data: &Value, op_id: &str, at: u64) -> Result<(), 
                 }
                 crate::companion_brain::mood(doc, data, op_id, at, "user")?;
             }
+            if !historical && social.enabled && session == pet_session("") {
+                crate::companion_brain::learn_experience(doc, &source_message, &data["experience"], at)?;
+            }
             social.analyzed.push(source);
             if social.analyzed.len() > 500 {
                 social.analyzed.remove(0);

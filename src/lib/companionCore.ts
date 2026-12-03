@@ -15,6 +15,8 @@ export interface CompanionState {
   dock: DockEdge
 }
 export type CareAction = 'pat' | 'poke' | 'tail' | 'feed' | 'rest'
+export type CompanionScene = 'working' | 'idle' | 'after_work'
+export type HabitAction = 'wait' | 'greet' | 'play'
 export type Activity = 'idle' | 'blink' | 'look' | 'think' | 'walk' | 'rest' | 'happy' | 'greet' | 'pat' | 'poke' | 'tail' | 'eat' | 'sweep' | 'wake' | 'talk' | 'annoyed' | 'dizzy' | 'land' | 'perform'
 export interface Surface { id: number; left: number; right: number; top: number; bottom: number }
 export interface Bounds { left: number; right: number; top: number; bottom: number }
@@ -58,9 +60,12 @@ export function care(state: CompanionState, action: CareAction, recentCount = 0)
   }
   return { state: next, activity, message }
 }
-export function chooseActivity(state: CompanionState, random: number, busy: boolean): Activity {
+export function chooseActivity(state: CompanionState, random: number, busy: boolean, habit?: HabitAction): Activity {
   if (busy || state.preferences.quiet || state.preferences.reducedMotion) return 'idle'
   if (state.energy < 30) return 'rest'
+  if (habit === 'wait') return 'idle'
+  if (habit === 'greet' && random < 0.55) return 'greet'
+  if (habit === 'play' && random < 0.55) return 'happy'
   if (state.preferences.wander && random < 0.25) return 'walk'
   if (random > .88) return 'sweep'
   return random < 0.65 ? 'look' : 'think'

@@ -30,13 +30,15 @@ function timeWindow(query){
 }
 export function recall(document,prompt='',at=Date.now(),{proactive=false}={}){
   const cfg={...defaults,...document.brain?.config},all=document.memories??[],metadata=document.brain?.memories??{}
-  const query=tokens(prompt),window=timeWindow(prompt),nowDay=new Date(at);nowDay.setHours(0,0,0,0)
+  const window=timeWindow(prompt),nowDay=new Date(at);nowDay.setHours(0,0,0,0)
+  const query=tokens(window?prompt.replace(/前天|昨天|昨日|今天|今日|上周|上星期|这周|本周|最近一周/g,' '):prompt)
+  const dayBoundary=days=>new Date(nowDay).setDate(nowDay.getDate()+days)
   const active=all.filter(m=>!m.deleted).map(m=>{const meta=metadata[m.id]??{},body=m.text.split('\n依据：')[0];return {m,meta,body,words:new Set([...tokens(body),...(meta.tags??[]).flatMap(tokens)])}})
   const weights=new Map(query.map(q=>[q,1+Math.log((active.length+1)/(1+active.filter(x=>x.words.has(q)).length))]))
   const denominator=[...weights.values()].reduce((n,v)=>n+v,0)
   const rows=active.map(({m,meta,body,words})=>{
-    const hit=query.filter(q=>words.has(q)),days=Math.floor((nowDay.getTime()-m.at)/DAY)+1
-    const timeHit=!!window&&days>window[0]&&days<=window[1]
+    const hit=query.filter(q=>words.has(q))
+    const timeHit=!!window&&m.at>=dayBoundary(1-window[1])&&m.at<dayBoundary(1-window[0])
     let evidence=denominator?hit.reduce((n,q)=>n+weights.get(q),0)/denominator:0
     if(!query.length&&timeHit)evidence=1
     const fresh=freshness(m,meta,at,cfg),importance=meta.importance??.5,emotion=(meta.emotion??0)*Math.pow(.5,Math.max(0,at-m.at)/(7*DAY))
@@ -57,6 +59,24 @@ export function recall(document,prompt='',at=Date.now(),{proactive=false}={}){
     chosen.push({id:memory.id,text,at:memory.at})
   }
   return {memories:chosen,report:{at,query:prompt.slice(0,160),proactive,total:active.length,selected:chosen.length,chars,rows:rows.slice(0,80),truncated:rows.length>80}}
+}
+
+export function recallExperiences(document, prompt, at=Date.now(), scene='') {
+  const query = tokens(prompt)
+  if (!query.length) return []
+  return (document.brain?.experiences ?? []).flatMap(event => {
+    const days = Math.max(0, at - event.at) / DAY
+    if (!event.important && days >= 180) return []
+    const vague = days >= (event.important ? 90 : 14) || !event.detail
+    const gist = vague && !event.important ? [...event.gist].slice(0, 60).join('') : event.gist
+    const cues = vague && !event.important ? event.cues.slice(0, 2) : event.cues
+    const words = new Set(tokens([gist, ...cues, ...(vague ? [] : [event.detail])].join(' ')))
+    const hits = query.filter(word => words.has(word)).length
+    if (!hits) return []
+    return [{ score: hits * (event.scene === scene ? 1.25 : 1) * (event.important ? 1.4 : 1) * (1 + 0.5 ** (days / 30)),
+      recordedAt: event.at, scene: event.scene, gist, vague, ...(vague ? {} : { at: event.at, detail: event.detail }) }]
+  }).sort((a,b) => b.score-a.score || b.recordedAt-a.recordedAt)
+    .slice(0, 3).map(({ score, recordedAt, ...event }) => event)
 }
 export function moodContext(document,at=Date.now()){
   const brain=document.brain??{},cfg={...defaults,...brain.config},event=brain.event

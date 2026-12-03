@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -410,7 +410,9 @@ impl Service {
         self.archive_document(&state.disk.document)?;
         let mut visible = serde_json::to_value(&state.disk.document).map_err(|_| "陪伴状态不可用。")?;
         let mut tendency = Value::Null;
+        let mut habits = BTreeMap::new();
         if let Ok(brain) = crate::companion_brain::load(&visible) {
+            habits = brain.habits();
             if let Ok(value) = serde_json::to_value(&brain) {
                 visible["brain"] = value;
             }
@@ -420,7 +422,7 @@ impl Service {
         }
         Ok(
             json!({"mode":if state.disk.server.is_some() {"server"}else{"local"}, "server":state.disk.server,
-            "capture":state.disk.capture, "document":visible, "tendency":tendency, "pending":state.disk.pending.len(), "history":self.history.status()?,
+            "capture":state.disk.capture, "document":visible, "tendency":tendency, "habits":habits, "pending":state.disk.pending.len(), "history":self.history.status()?,
             "message":state.status, "lastSync":state.last_sync, "captureWarning":self.root.parent().is_some_and(|p|p.join("conversation-overflow.json").exists()), "active":state.active&&now().saturating_sub(state.last_sync)<45000, "running":self.running.load(Ordering::Relaxed)}),
         )
     }
@@ -679,6 +681,15 @@ impl Service {
                 });
             }
         }
+        for event in &next.document.brain.experiences {
+            if !remote.brain.experiences.iter().any(|old| old.id == event.id) {
+                next.pending.push(Operation {
+                    id: id(),
+                    kind: "brain".into(),
+                    data: json!({"type":"mergeExperience","event":event}),
+                });
+            }
+        }
         for op in &next.pending {
             apply(&mut remote, op)?;
         }
@@ -804,6 +815,10 @@ fn apply(doc: &mut Document, op: &Operation) -> Result<(), String> {
             }
             doc.pet = source.pet;
             doc.mood_history = source.mood_history;
+            let imported_experiences = std::mem::replace(&mut source.brain.experiences, std::mem::take(&mut doc.brain.experiences));
+            for event in imported_experiences {
+                source.brain.merge_experience(event, at)?;
+            }
             let current_scheduler = (
                 doc.brain.next_check_at,
                 doc.brain.misses,
@@ -861,7 +876,13 @@ impl Service {
         )
     }
     pub fn history_sources(&self) -> Result<Vec<Value>, String> {
-        self.history.pending()
+        let mut sources = self.history.pending()?;
+        for source in &mut sources {
+            if let Some(text) = source["text"].as_str() {
+                source["text"] = json!(scrub(text, 6000));
+            }
+        }
+        Ok(sources)
     }
     pub fn history_done(&self, id: &str) -> Result<(), String> {
         self.history.done(id)
@@ -1115,7 +1136,8 @@ mod tests {
         let operations = vec![
             json!({"id":"settings","kind":"brain","data":{"type":"settings","config":{"probability":100,"romance":false}}}),
             json!({"id":"user","kind":"social","data":{"type":"user","text":"我喜欢清淡小鱼，谢谢你陪我"}}),
-            json!({"id":"learn","kind":"social","data":{"type":"analysis","sourceId":"user","memories":[{"kind":"preference","key":"饮食","text":"喜欢清淡小鱼","quote":"我喜欢清淡小鱼","tags":["小鱼","清淡"],"importance":0.9,"emotion":0.2}],"delta":2,"confidence":85,"dims":{"happy":4,"jealous":6},"reason":"被感谢","quote":"谢谢你陪我"}}),
+            json!({"id":"learn","kind":"social","data":{"type":"analysis","sourceId":"user","memories":[{"kind":"preference","key":"饮食","text":"喜欢清淡小鱼","quote":"我喜欢清淡小鱼","tags":["小鱼","清淡"],"importance":0.9,"emotion":0.2}],"experience":{"scene":"idle","action":"wait","feedback":1,"important":false,"gist":"认可陪伴","quote":"谢谢你陪我","cues":["陪伴"]},"delta":2,"confidence":85,"dims":{"happy":4,"jealous":6},"reason":"被感谢","quote":"谢谢你陪我"}}),
+            json!({"id":"merge","kind":"brain","data":{"type":"mergeExperience","event":{"id":"another-event","at":at,"scene":"idle","action":"wait","feedback":1,"important":false,"gist":"安静陪着","detail":"等待","cues":["安静"]}}}),
             json!({"id":"consume","kind":"brain","data":{"type":"consume","eventId":"learn","text":"被感谢"}}),
             json!({"id":"reserve","kind":"social","data":{"type":"reserve","token":"manual","manual":true}}),
             json!({"id":"commit","kind":"social","data":{"type":"commit","token":"manual","text":"今天的小鱼想清蒸吗？","topic":"小鱼","selfMood":{"delta":1,"dims":{"calm":2},"confidence":80,"reason":"主动关心"}}}),
@@ -1123,7 +1145,7 @@ mod tests {
         ];
         let mut actual = initial.clone();
         let mut times = vec![at; operations.len()];
-        *times.last_mut().unwrap() += 90 * 60000;
+        *times.last_mut().unwrap() += 15 * 86400000;
         for (op, at) in operations.iter().zip(&times) {
             if op["kind"] == "brain" {
                 crate::companion_brain::apply(
@@ -1169,6 +1191,9 @@ mod tests {
         );
         let expected: Document = serde_json::from_slice(&output.stdout).unwrap();
         let actual: Document = serde_json::from_value(actual).unwrap();
+        assert_eq!(actual.brain.experiences.len(), 2);
+        assert!(actual.brain.experiences.iter().all(|event| event.detail.is_empty()));
+        assert_eq!(actual.brain.habits().get("idle"), Some(&"wait"));
         assert_eq!(
             serde_json::to_value(actual).unwrap(),
             serde_json::to_value(expected).unwrap()

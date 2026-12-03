@@ -3,7 +3,8 @@ export type MindConfig=ReturnType<typeof mindConfig>
 export const emotionLabels:Record<string,string>={happy:'开心',calm:'踏实',sweet:'甜蜜',heartache:'心疼',worry:'担心',sad:'难过',jealous:'吃醋'}
 export interface MoodEvent {id:string;at:number;source:string;reason:string;confidence:number;delta:number;dims:Record<string,number>}
 export interface MemoryMeta {kind:string;key:string;importance:number;emotion:number;tags:string[];reinforcedAt:number;strength:number;createdAt:number;historical:boolean;versions:{text:string;at:number}[]}
-export interface Brain {config:MindConfig;memories:Record<string,MemoryMeta>;emotions:Record<string,number>;emotionAt:number;event:MoodEvent|null;consumed:string;consumedIds:string[];injection:string;injectedAt:number;timeline:MoodEvent[];decisions:{at:number;reason:string;chance:number;roll:number;nextAt:number}[];nextCheckAt:number;misses:number;manual:boolean}
+export interface Experience {id:string;at:number;gist:string;detail:string;important:boolean}
+export interface Brain {config:MindConfig;memories:Record<string,MemoryMeta>;experiences?:Experience[];emotions:Record<string,number>;emotionAt:number;event:MoodEvent|null;consumed:string;consumedIds:string[];injection:string;injectedAt:number;timeline:MoodEvent[];decisions:{at:number;reason:string;chance:number;roll:number;nextAt:number}[];nextCheckAt:number;misses:number;manual:boolean}
 export function moodFace(value:number){return value>=80?{icon:'😊',label:'欢喜'}:value>=62?{icon:'🙂',label:'开心'}:value>=42?{icon:'😐',label:'平稳'}:value>=25?{icon:'🥺',label:'心疼'}:{icon:'😔',label:'低落'}}
 export function moodMotion(event:MoodEvent|undefined){if(!event)return null;return event.delta>0?'happy':event.delta<0?'think':null}
 export function dominantEmotion(values:Record<string,number>={}){const [name,value]=Object.entries(values).sort((a,b)=>b[1]-a[1])[0]??['',0];return value>=1?emotionLabels[name]??'':''}

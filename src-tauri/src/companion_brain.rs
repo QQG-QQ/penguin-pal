@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+const DAY_MS: u64 = 86_400_000;
+const MAX_EXPERIENCES: usize = 96;
+const MAX_IMPORTANT_EXPERIENCES: usize = 24;
+pub const SCENES: [&str; 3] = ["working", "idle", "after_work"];
+const ACTIONS: [&str; 3] = ["wait", "greet", "play"];
+
 pub const EMOTIONS: [&str; 7] = [
     "happy",
     "calm",
@@ -199,10 +205,46 @@ pub struct Decision {
     pub next_at: u64,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Experience {
+    pub id: String,
+    pub at: u64,
+    pub scene: String,
+    pub action: String,
+    pub feedback: i8,
+    pub important: bool,
+    pub gist: String,
+    pub detail: String,
+    pub cues: Vec<String>,
+}
+impl Experience {
+    fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && SCENES.contains(&self.scene.as_str())
+            && ((self.action == "none" && self.feedback == 0)
+                || (ACTIONS.contains(&self.action.as_str()) && matches!(self.feedback, -1 | 1)))
+            && !self.gist.trim().is_empty()
+            && self.gist.chars().count() <= 120
+            && self.detail.chars().count() <= 160
+            && self.cues.len() <= 4
+            && self.cues.iter().all(|cue| cue.chars().count() <= 24)
+    }
+    fn sanitize(&mut self) {
+        self.gist = scrub(&self.gist, 120);
+        self.detail = scrub(&self.detail, 160);
+        for cue in &mut self.cues {
+            *cue = scrub(cue, 24);
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Brain {
     pub config: Config,
     pub memories: BTreeMap<String, Meta>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub experiences: Vec<Experience>,
     pub emotions: BTreeMap<String, f64>,
     pub emotion_at: u64,
     pub event: Option<Event>,
@@ -223,6 +265,7 @@ impl Default for Brain {
         Self {
             config: Config::default(),
             memories: BTreeMap::new(),
+            experiences: Vec::new(),
             emotions: emotions(),
             emotion_at: 0,
             event: None,
@@ -247,6 +290,11 @@ impl Brain {
     pub fn valid(&self) -> bool {
         self.config.valid()
             && self.memories.len() <= 2000
+            && self.experiences.len() <= MAX_EXPERIENCES
+            && self.experiences.iter().filter(|event| event.important).count() <= MAX_IMPORTANT_EXPERIENCES
+            && self.experiences.iter().enumerate().all(|(index, event)| {
+                event.valid() && !self.experiences[..index].iter().any(|old| old.id == event.id)
+            })
             && self.timeline.len() <= 200
             && self.decisions.len() <= 60
             && self.emotions.len() == 7
@@ -310,6 +358,9 @@ impl Brain {
                 v.text = scrub(&v.text, 2000)
             }
         }
+        for event in &mut self.experiences {
+            event.sanitize();
+        }
         for e in self.timeline.iter_mut().chain(self.event.iter_mut()) {
             e.reason = scrub(&e.reason, 400)
         }
@@ -319,6 +370,7 @@ impl Brain {
         }
     }
     pub fn advance(&mut self, at: u64) {
+        self.compact_experiences(at);
         if self.emotion_at == 0 {
             return;
         }
@@ -332,6 +384,76 @@ impl Brain {
         }
         self.emotion_at = at.max(self.emotion_at);
     }
+
+    fn compact_experiences(&mut self, at: u64) {
+        for event in &mut self.experiences {
+            let days = if event.important { 90 } else { 14 };
+            if at.saturating_sub(event.at) >= days * DAY_MS {
+                event.detail.clear();
+                if !event.important {
+                    event.gist = event.gist.chars().take(60).collect();
+                    event.cues.truncate(2);
+                }
+            }
+        }
+    }
+
+    pub fn merge_experience(&mut self, mut event: Experience, at: u64) -> Result<(), String> {
+        if !event.valid() {
+            return Err("陪伴经历格式无效。".into());
+        }
+        event.at = event.at.min(at);
+        event.sanitize();
+        if !self.experiences.iter().any(|old| old.id == event.id) {
+            self.experiences.push(event);
+            self.experiences.sort_by(|a, b| {
+                (b.important, b.at, &b.id).cmp(&(a.important, a.at, &a.id))
+            });
+            let mut important = 0;
+            self.experiences.retain(|event| {
+                important += usize::from(event.important);
+                !event.important || important <= MAX_IMPORTANT_EXPERIENCES
+            });
+            self.experiences.truncate(MAX_EXPERIENCES);
+        }
+        self.compact_experiences(at);
+        Ok(())
+    }
+
+    pub fn habits(&self) -> BTreeMap<&'static str, &'static str> {
+        let mut habits = BTreeMap::new();
+        for scene in SCENES {
+            let supported = ACTIONS.into_iter().filter_map(|action| {
+                let score: i32 = self.experiences.iter()
+                    .filter(|event| event.scene == scene && event.action == action)
+                    .map(|event| i32::from(event.feedback))
+                    .sum();
+                (score >= 2).then_some((action, score))
+            });
+            if let Some((action, _)) = supported.max_by_key(|(action, score)| (*score, *action == "wait", *action)) {
+                habits.insert(scene, action);
+            }
+        }
+        habits
+    }
+}
+
+pub(crate) fn learn_experience(doc: &mut Value, source: &Value, candidate: &Value, at: u64) -> Result<(), String> {
+    let Some(quote) = candidate["quote"].as_str() else { return Ok(()) };
+    let mut record = candidate.clone();
+    let Some(fields) = record.as_object_mut() else { return Ok(()) };
+    fields.remove("quote");
+    fields.insert("detail".into(), json!(quote));
+    fields.insert("id".into(), source["id"].clone());
+    fields.insert("at".into(), json!(source["at"].as_u64().unwrap_or(at).min(at)));
+    let Ok(event) = serde_json::from_value::<Experience>(record) else { return Ok(()) };
+    if !event.valid() || quote.trim().chars().count() < 2
+        || !source["text"].as_str().is_some_and(|body| body.contains(quote)) {
+        return Ok(());
+    }
+    let mut brain = load_at(doc, at)?;
+    brain.merge_experience(event, at)?;
+    save(doc, brain)
 }
 pub fn load(doc: &Value) -> Result<Brain, String> {
     load_at(doc, chrono::Utc::now().timestamp_millis().max(0) as u64)
@@ -374,9 +496,11 @@ pub fn tendency(doc: &Value, brain: &Brain) -> Tendency {
         .filter(|meta| meta.kind == "agreement")
         .count() as f64;
     let conversations = doc["conversations"].as_array().cloned().unwrap_or_default();
+    let pet_session = crate::companion_social::pet_session("");
     let recent = conversations
         .iter()
-        .filter(|m| m["at"].as_u64().unwrap_or(0) + 7 * 86400_000 >= now)
+        .filter(|m| m["session"] == pet_session
+            && now.saturating_sub(m["at"].as_u64().unwrap_or(0)) <= 7 * DAY_MS)
         .count() as f64;
     let affection = doc["pet"]["affection"].as_f64().unwrap_or(0.0);
     let baseline = brain.config.baseline.max(1.0);
@@ -412,13 +536,16 @@ pub fn tendency(doc: &Value, brain: &Brain) -> Tendency {
     } else {
         ("gentle", "温和", 1.0, 1.0)
     };
+    let habit_bias: f64 = brain.habits().values()
+        .map(|action| if *action == "wait" { -0.05 } else { 0.05 })
+        .sum();
     Tendency {
         label: label.into(),
         name: name.into(),
         warmth: (warmth * 100.0).round() / 100.0,
         stress: (stress * 100.0).round() / 100.0,
-        proactive,
-        brief,
+        proactive: proactive * (1.0 + habit_bias),
+        brief: brief * (1.0 + habit_bias),
     }
 }
 
@@ -448,11 +575,16 @@ pub fn derive_traits(doc: &Value, brain: &Brain) -> BTreeMap<String, f64> {
             entry.1 += 1.0;
         }
     }
+    let habits = brain.habits();
+    let quiet_habits = habits.values().filter(|action| **action == "wait").count();
     let mut traits = emotions();
     for (name, base) in template {
         let average = history.get(name).map(|(sum, count)| sum / count.max(1.0)).unwrap_or(base);
         let mut value = base * 0.7 + average * 0.3;
-        if matches!(name, "calm" | "happy") {
+        if name == "calm" {
+            value += volume * 0.6 + quiet_habits as f64 * 2.0;
+        } else if name == "happy" {
+            value += (habits.len() - quiet_habits) as f64 * 2.0;
             value += volume * 0.6;
         }
         if !brain.config.romance && matches!(name, "sweet" | "jealous") {
@@ -637,6 +769,11 @@ pub fn mood(doc: &mut Value, data: &Value, id: &str, at: u64, source: &str) -> R
 pub fn apply(doc: &mut Value, data: &Value, id: &str, at: u64) -> Result<(), String> {
     let mut brain = load_at(doc, at)?;
     match data["type"].as_str().unwrap_or("") {
+        "mergeExperience" => {
+            let event: Experience = serde_json::from_value(data["event"].clone())
+                .map_err(|_| "陪伴经历格式无效。")?;
+            brain.merge_experience(event, at)?;
+        }
         "settings" => {
             let mut cfg = serde_json::to_value(&brain.config).unwrap();
             let patch = data["config"].as_object().ok_or("设置无效。")?;
@@ -768,7 +905,44 @@ pub fn apply(doc: &mut Value, data: &Value, id: &str, at: u64) -> Result<(), Str
 
 #[cfg(test)]
 mod trait_tests {
+    use super::{Brain, Experience, DAY_MS};
     use serde_json::json;
+
+    #[test]
+    fn experiences_lose_details_but_keep_distinct_learned_habits() {
+        let start = 30 * DAY_MS;
+        let mut quiet = Brain::default();
+        let mut playful = Brain::default();
+        for (brain, action) in [(&mut quiet, "wait"), (&mut playful, "play")] {
+            let first = Experience {
+                id: "first".into(), at: start, scene: "idle".into(), action: action.into(),
+                feedback: 1, important: false, gist: "一起等测试完成".into(),
+                detail: "在下午等了一次测试".into(), cues: vec!["测试".into()],
+            };
+            brain.merge_experience(first.clone(), start).unwrap();
+            brain.merge_experience(first.clone(), start + 1).unwrap();
+            assert!(brain.habits().is_empty(), "replay must not count as a second experience");
+            brain.merge_experience(Experience { id: "second".into(), ..first.clone() }, start).unwrap();
+            brain.merge_experience(Experience { id: "highlight".into(), action: "none".into(), feedback: 0, important: true, ..first }, start).unwrap();
+            brain.advance(start + 30 * DAY_MS);
+            assert_eq!(brain.habits().get("idle"), Some(&action));
+            assert!(!brain.habits().contains_key("working"));
+            assert!(brain.experiences.iter().filter(|event| !event.important).all(|event| event.detail.is_empty()));
+            assert!(!brain.experiences[0].detail.is_empty());
+        }
+
+        let correction = Experience { id: "correction".into(), at: start + 30 * DAY_MS, feedback: -1, ..quiet.experiences[1].clone() };
+        quiet.merge_experience(correction, start + 30 * DAY_MS).unwrap();
+        assert!(!quiet.habits().contains_key("idle"));
+        assert_eq!(playful.habits().get("idle"), Some(&"play"));
+
+        let highlight = playful.experiences[0].clone();
+        for index in 0..30 {
+            playful.merge_experience(Experience { id: format!("marked-{index}"), ..highlight.clone() }, start + 30 * DAY_MS).unwrap();
+        }
+        assert_eq!(playful.experiences.iter().filter(|event| event.important).count(), 24);
+        assert_eq!(playful.habits().get("idle"), Some(&"play"));
+    }
 
     #[test]
     fn traits_form_baseline() {

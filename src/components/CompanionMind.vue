@@ -10,6 +10,12 @@ const draft=ref(mindConfig());let original=mindConfig()
 watch(()=>props.view?.document.brain?.config,c=>{if(!dirty.value){original={...mindConfig(),...c};draft.value={...original}}},{immediate:true})
 const brain=computed(()=>props.view?.document.brain),face=computed(()=>moodFace(props.view?.document.pet.mood??70))
 const tendency=computed(()=>props.view?.tendency??null)
+const sceneLabels={working:'忙碌时',idle:'空闲时',after_work:'忙完后'}
+const habitLabels={wait:'安静陪伴',greet:'靠近问候',play:'轻松互动'}
+const habits=computed(()=>Object.entries(props.view?.habits??{}).map(([scene,action])=>
+  `${sceneLabels[scene as keyof typeof sceneLabels]} · ${habitLabels[action]}`))
+const experiences=computed(()=>[...(brain.value?.experiences??[])].sort((a,b)=>b.at-a.at).slice(0,12))
+const recalledExperiences=ref<{gist:string;vague:boolean}[]>([])
 const personality=computed(()=>{const raw=(props.view?.document.pet as any)?.personality??'gentle';return ({gentle:'温和',cheerful:'开朗',happy:'开朗',tsundere:'傲娇'} as Record<string,string>)[raw]??raw})
 const query=ref(''),filter=ref('all'),order=ref('new'),recall=ref<any>(),preview=ref<any>()
 const rehearsing=ref(false),manualPending=ref(false),runtime=ref<ChatRuntime>()
@@ -39,7 +45,7 @@ async function save(){await run(async()=>{const patch=Object.fromEntries(Object.
 async function rehearse(){if(rehearsing.value)return;rehearsing.value=true;error.value='';try{const value:ChatView=await call('rehearse');emit('received',value);preview.value=value.preview;info.value='演练只查看条件、动机和候选记忆；没有调用模型或发送气泡。'}catch(e){error.value=String(e)}finally{rehearsing.value=false}}
 async function outreach(){await run(async()=>{manualPending.value=true;try{const value:ChatView=await call('outreach');if(mounted){emit('received',value);info.value=value.reply?'已发出一轮气泡对话。':value.status.history?.outreachStatus??'本轮未发出。'}}finally{manualPending.value=false;void refreshRuntime()}})}
 async function cancelOutreach(){try{await call('cancelOutreach');info.value='已请求取消；当前生成收尾前不会启动另一轮。';await refreshRuntime()}catch(e){error.value=String(e)}}
-async function lookup(){await run(async()=>{const value=await call('recall',{text:query.value});recall.value=value.preview.recall.report;emit('received',value)})}
+async function lookup(){await run(async()=>{const value=await call('recall',{text:query.value});recall.value=value.preview.recall.report;recalledExperiences.value=value.preview.recall.experiences??[];emit('received',value)})}
 const report=computed(()=>{if(recall.value)return recall.value;try{return JSON.parse(props.view?.history?.recallReport??'null')}catch{return null}})
 async function editMemory(undo=false){const m=selectedMemory.value;if(!m)return;await run(async()=>{const value=await action(undo?'undoMemory':'editMemory',{id:m.id,expected:expected.value,...(undo?{}:{...edit.value,tags:edit.value.tags.split(/[、,，\n]/).map(t=>t.trim()).filter(Boolean)})});expected.value=value.status.document.memories.find(x=>x.id===m.id)?.text??'';info.value=undo?'已恢复上一版本。':'记忆属性已更新。'})}
 const date=(at:number)=>at?new Date(at).toLocaleString():'尚无'
@@ -69,6 +75,13 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <details><summary>最近决策记录</summary><p v-for="(d,i) in [...(brain?.decisions??[])].reverse()" :key="i"><small>{{date(d.at)}}</small>{{d.reason}}<template v-if="d.nextAt"> · 抽到 {{d.roll.toFixed(1)}} / 命中线 {{d.chance.toFixed(1)}}%</template></p></details>
     </div>
     <div v-if="tab==='memory'">
+      <details>
+        <summary>相处经历与习惯</summary>
+        <p v-if="habits.length">{{habits.join('，')}}</p>
+        <p v-else>重复得到明确反馈后，企鹅会逐渐形成陪伴习惯。</p>
+        <p v-for="event in experiences" :key="event.id"><small>{{event.important?'深刻记忆 · ':''}}{{event.detail?date(event.at):'只记得大意'}}</small>{{event.gist}}</p>
+      </details>
+      <p v-for="(item,index) in recalledExperiences" :key="index"><small>{{item.vague?'想起一点印象':'想起一段经历'}}</small>{{item.gist}}</p>
       <input v-model="query" placeholder="查找记忆或测试一句话会想起什么" aria-label="搜索记忆"/><div class="buttons"><button :disabled="busy||!native" @click="lookup">测试召回</button><select v-model="filter" aria-label="记忆分类"><option value="all">全部</option><option value="preference">喜好</option><option value="agreement">约定</option><option value="recent">近况</option></select><select v-model="order" aria-label="记忆排序"><option value="new">新到旧</option><option value="old">旧到新</option></select></div>
       <details v-if="report"><summary>召回解释：选中 {{report.selected}} / {{report.total}} 条，{{report.chars}} 字</summary><p v-for="row in report.rows" :key="row.id"><b>{{row.selected?'✓':'—'}} {{row.reason}}</b><br/>{{row.text}}<small>相关性 {{Math.round(row.evidence*100)}}% · 鲜活度 {{Math.round(row.freshness*100)}}% · 重要度 {{Math.round(row.importance*100)}}%</small></p><small v-if="report.truncated">仅展示评分前80条。</small></details>
       <div class="memory-list"><button v-for="m in memories.slice(0,100)" :key="m.id" @click="selected=m.id"><small>{{date(m.at)}}</small>{{m.text.split('\n')[0]}}</button></div>

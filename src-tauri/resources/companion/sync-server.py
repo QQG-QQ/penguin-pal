@@ -200,6 +200,11 @@ def apply(doc, op, now):
         doc["moodHistory"] = imported["moodHistory"][-200:]
         previous = doc.get("brain", brain_default())
         brain = json.loads(json.dumps(imported.get("brain", brain_default())))
+        imported_experiences = brain.pop("experiences", [])
+        if previous.get("experiences"):
+            brain["experiences"] = json.loads(json.dumps(previous["experiences"]))
+        for event in imported_experiences:
+            merge_experience(brain, event, now)
         for field in ["nextCheckAt", "misses", "decisions"]:
             brain[field] = previous[field]
         brain["manual"] = False
@@ -302,6 +307,8 @@ def apply_social(doc, data, key, now):
             if not reason.strip() or len(quote) < 2 or quote not in source:
                 raise ValueError("missing mood evidence")
             mood_brain(doc, data, key, now, "user")
+        if not historical and social["enabled"] and session == hashlib.sha256(b"pet-bubble:v1").hexdigest():
+            learn_experience(doc, data.get("experience"), source_id, source, source_at, now)
         social["analyzed"] = (social["analyzed"] + [source_id])[-500:]
     elif kind == "reserve":
         token = ident(data.get("token"))
@@ -359,14 +366,83 @@ def meta_default():
                 strength=1.0, createdAt=0, historical=False, versions=[])
 
 
+def validate_experience(event):
+    if not isinstance(event, dict) or set(event) != {"id", "at", "scene", "action", "feedback", "important", "gist", "detail", "cues"}:
+        raise ValueError("invalid experience")
+    ident(event["id"])
+    if type(event["at"]) is not int or event["at"] < 0 or event["scene"] not in ("working", "idle", "after_work"):
+        raise ValueError("invalid experience scene")
+    action, feedback = event["action"], event["feedback"]
+    if type(feedback) is not int or not (action == "none" and feedback == 0 or action in ("wait", "greet", "play") and feedback in (-1, 1)):
+        raise ValueError("invalid experience feedback")
+    if type(event["important"]) is not bool or not clean(event["gist"], 120).strip() or not isinstance(event["cues"], list) or len(event["cues"]) > 4:
+        raise ValueError("invalid experience cues")
+    clean(event["detail"], 160)
+    for cue in event["cues"]:
+        clean(cue, 24)
+
+
+def sanitize_experience(event):
+    event["gist"], event["detail"] = clean(event["gist"], 120), clean(event["detail"], 160)
+    event["cues"] = [clean(cue, 24) for cue in event["cues"]]
+
+
+def compact_experiences(brain, now):
+    for event in brain.get("experiences", []):
+        days = 90 if event["important"] else 14
+        if now - event["at"] >= days * 86400000:
+            event["detail"] = ""
+            if not event["important"]:
+                event["gist"] = event["gist"][:60]
+                event["cues"] = event["cues"][:2]
+
+
+def merge_experience(brain, event, now):
+    validate_experience(event)
+    event = dict(event, at=min(event["at"], now))
+    sanitize_experience(event)
+    journal = brain.setdefault("experiences", [])
+    if not any(old["id"] == event["id"] for old in journal):
+        journal.append(event)
+        journal.sort(key=lambda item: (item["important"], item["at"], item["id"]), reverse=True)
+        important = [item for item in journal if item["important"]][:24]
+        ordinary = [item for item in journal if not item["important"]]
+        brain["experiences"] = (important + ordinary)[:96]
+    compact_experiences(brain, now)
+
+
+def learn_experience(doc, candidate, source_id, source, source_at, now):
+    if not isinstance(candidate, dict):
+        return
+    event = dict(candidate)
+    quote = event.pop("quote", None)
+    if not isinstance(quote, str) or len(quote.strip()) < 2 or quote not in source:
+        return
+    event.update(id=source_id, at=source_at, detail=quote)
+    try:
+        validate_experience(event)
+    except ValueError:
+        return
+    brain = load_brain(doc, now)
+    merge_experience(brain, event, now)
+    doc["brain"] = brain
+
+
 def validate_brain(brain):
     default = brain_default()
-    optional = {"traits", "traitsAt"}
+    optional = {"traits", "traitsAt", "experiences"}
     if not isinstance(brain, dict) or set(brain) - optional != set(default) - optional:
         raise ValueError("invalid companion extension")
     # Older server documents predate these fields; reject every other unknown key.
-    for key in optional:
+    for key in optional & default.keys():
         brain.setdefault(key, default[key])
+    journal = brain.get("experiences", [])
+    if not isinstance(journal, list) or len(journal) > 96:
+        raise ValueError("invalid experience journal")
+    for event in journal:
+        validate_experience(event)
+    if sum(event["important"] for event in journal) > 24 or len({event["id"] for event in journal}) != len(journal):
+        raise ValueError("invalid experience journal bounds")
     cfg = brain["config"]
     if not isinstance(cfg, dict) or set(cfg) != set(default["config"]):
         raise ValueError("invalid companion configuration")
@@ -446,6 +522,8 @@ def validate_brain(brain):
 
 
 def sanitize_brain(brain):
+    for event in brain.get("experiences", []):
+        sanitize_experience(event)
     for key in ["userName", "petName", "pronoun", "motive", "model"]:
         brain["config"][key] = clean(brain["config"][key], 400)
     for meta in brain["memories"].values():
@@ -461,6 +539,7 @@ def sanitize_brain(brain):
 
 
 def advance_brain(brain, now):
+    compact_experiences(brain, now)
     if not brain["emotionAt"]:
         return
     if brain["emotionAt"]:
@@ -469,6 +548,20 @@ def advance_brain(brain, now):
         brain["emotions"] = {k: brain["traits"][k] + (v - brain["traits"][k]) * factor
                              for k, v in brain["emotions"].items()}
     brain["emotionAt"] = max(now, brain["emotionAt"])
+
+
+def experience_habits(brain):
+    scores = {}
+    for event in brain.get("experiences", []):
+        if event["feedback"]:
+            key = event["scene"], event["action"]
+            scores[key] = scores.get(key, 0) + event["feedback"]
+    habits = {}
+    for (scene, action), score in scores.items():
+        candidate = (score, action == "wait", action)
+        if score >= 2 and (scene not in habits or candidate > habits[scene]):
+            habits[scene] = candidate
+    return [item[2] for item in habits.values()]
 
 
 def load_brain(doc, now):
@@ -483,12 +576,16 @@ def load_brain(doc, now):
     elif personality == "tsundere":
         template = [20, 18, 10, 8, 6, 4, 18]
     volume = min(len(doc["memories"]) / 60, 10)
+    habits = experience_habits(brain)
+    quiet_habits = habits.count("wait")
     for name, base in zip(EMOTIONS, template):
         history = [event["dims"][name] for event in reversed(brain["timeline"][-60:]) if name in event["dims"]]
         average = sum(history) / len(history) if history else base
         value = base * 0.7 + average * 0.3
-        if name in {"calm", "happy"}:
-            value += volume * 0.6
+        if name == "calm":
+            value += volume * 0.6 + quiet_habits * 2
+        elif name == "happy":
+            value += volume * 0.6 + (len(habits) - quiet_habits) * 2
         if not brain["config"]["romance"] and name in {"sweet", "jealous"}:
             value = 0
         brain["traits"][name] = math.floor(min(100, max(0, value)) * 10 + 0.5) / 10
@@ -554,7 +651,9 @@ def mood_brain(doc, data, key, now, source):
 def apply_brain(doc, data, key, now):
     brain = load_brain(doc, now)
     kind = data.get("type")
-    if kind == "settings":
+    if kind == "mergeExperience":
+        merge_experience(brain, data.get("event"), now)
+    elif kind == "settings":
         patch = data.get("config")
         if not isinstance(patch, dict) or set(patch)-set(brain["config"]):
             raise ValueError("unknown companion setting")
