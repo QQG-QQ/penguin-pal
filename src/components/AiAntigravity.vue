@@ -6,7 +6,7 @@ type Account = { id: string; label: string; active: boolean }
 type Instance = { id: string; name: string; directory: string; running: boolean }
 type Relay = { id: string; name: string; endpoint: string }
 type View = {
-  app: string | null; cli: string | null; signedIn: boolean; credentialError: string | null
+  app: string | null; ide: string | null; cli: string | null; signedIn: boolean; credentialError: string | null
   cliRelayMode: boolean
   accounts: Account[]; instances: Instance[]; relays: Relay[]
 }
@@ -82,12 +82,14 @@ watch(() => props.refresh, () => void run(load))
   <template v-if="view">
     <section v-if="!accountsOnly" class="card highlighted">
       <div class="spread">
-        <div>
-          <h2>Antigravity App</h2>
-          <p class="muted installation">{{ view.app || '未找到 Antigravity App' }}</p>
+        <h2>Antigravity</h2>
+        <div class="actions">
+          <button :disabled="busy || !view.app" @click="operate('openApp')">打开 App</button>
+          <button :disabled="busy || !view.ide" @click="operate('openIde')">打开 IDE</button>
         </div>
-        <button :disabled="busy || !view.app" @click="operate('openApp')">打开 App</button>
       </div>
+      <p class="muted installation">Antigravity App · {{ view.app || '未找到' }}</p>
+      <p class="muted installation">Antigravity IDE · {{ view.ide || '未找到' }}</p>
       <p class="muted installation">Antigravity CLI · {{ view.cli || '未安装' }}</p>
       <p v-if="view.cliRelayMode" class="muted">CLI 已切到中转模式，点「用官方账号启动 CLI」可恢复官方登录。</p>
       <div class="actions">
@@ -101,11 +103,12 @@ watch(() => props.refresh, () => void run(load))
         <h2>Google 官方账号</h2>
         <div class="actions">
           <button :disabled="busy" @click="operate('import')">导入 JSON</button>
-          <button class="primary" :disabled="busy || !view.app" @click="operate('startLogin')">打开官方 OAuth 登录</button>
+          <button v-if="view.app" class="primary" :disabled="busy" @click="operate('startLogin')">打开官方 OAuth 登录</button>
+          <button v-if="view.ide && (accountsOnly || !view.app)" :disabled="busy" @click="operate('openIde')">在 IDE 登录</button>
         </div>
       </div>
       <p v-if="view.credentialError" class="banner error">{{ view.credentialError }}</p>
-      <p v-else class="muted">{{ view.signedIn ? '已检测到本机 Google 凭据。' : '在 App 完成 Google 登录，然后点刷新。' }}</p>
+      <p v-else class="muted">{{ view.signedIn ? '已检测到本机 Google 凭据。' : '在 App 或支持共享登录的 IDE 完成 Google 登录，然后点刷新。' }}</p>
       <form v-if="view.signedIn" class="actions capture"
         @submit.prevent="operate('capture', { label: accountLabel }, () => accountLabel = '')">
         <label>账号名称 <input v-model="accountLabel" maxlength="120" required placeholder="例如工作账号" /></label>
@@ -118,7 +121,7 @@ watch(() => props.refresh, () => void run(load))
           <button :disabled="busy" @click="operate('removeAccount', { id: item.id })">移除记录</button>
         </div>
       </div>
-      <p v-if="view.accounts.length" class="muted">切号前请退出 App、IDE 和 CLI，再重新打开 App 核对账号。</p>
+      <p v-if="view.accounts.length" class="muted">切号前请退出 App、IDE 和 CLI，切号后重新打开客户端核对账号。</p>
     </section>
 
     <section v-if="!accountsOnly" class="card">

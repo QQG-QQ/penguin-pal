@@ -1136,6 +1136,20 @@ fn usage_file(client: Client, path: &Path, is_child: bool) -> Result<Vec<UsageEn
                     },
                 )
             }
+            Client::Agy if record["type"] == "PLANNER_RESPONSE" => {
+                let cached = number(&record["cache_read_tokens"]);
+                (
+                    None,
+                    nonempty(&record["model"]),
+                    None,
+                    timestamp(&record["created_at"]),
+                    Tokens {
+                        input: number(&record["input_tokens"]).saturating_add(cached),
+                        output: number(&record["output_tokens"]),
+                        cached,
+                    },
+                )
+            }
             Client::Dsh if record["type"] == "assistant/message" => {
                 let data = &record["data"];
                 let msg = &data["message"];
@@ -1359,6 +1373,51 @@ pub(super) fn usage(user: &Path, client: Client, since: Option<u64>) -> UsageRep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_usage_counts_planner_steps_by_their_logged_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let logs = temp
+            .path()
+            .join(".gemini/antigravity/brain/session/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let response = |when: &str, input: u64, cached: u64, output: u64| {
+            json!({
+                "type": "PLANNER_RESPONSE", "step_index": 1, "model": "test-model",
+                "created_at": when, "input_tokens": input,
+                "cache_read_tokens": cached, "output_tokens": output,
+            })
+        };
+        let boundary = "2025-01-02T00:00:00Z";
+        let rows = [
+            response("2025-01-01T23:59:59Z", 1, 2, 3),
+            response(boundary, 4, 10, 6),
+            response("2025-01-02T01:00:00Z", 2, 0, 1),
+            response("2025-01-02T02:00:00Z", 0, 0, 0),
+            response("unknown", 1, 0, 2),
+            json!({"type": "USER_INPUT", "created_at": boundary, "input_tokens": 100}),
+        ];
+        let body = rows.map(|row| row.to_string()).join("\n");
+        fs::write(logs.join("transcript_full.jsonl"), &body).unwrap();
+        fs::write(logs.join("transcript.jsonl"), body).unwrap();
+
+        let since = timestamp(&json!(boundary)).unwrap();
+        let report = usage(temp.path(), Client::Agy, Some(since));
+        assert_eq!(report.files, 1);
+        assert_eq!(report.errors, 0);
+        assert_eq!(report.entries.len(), 2);
+        let first = &report.entries[1];
+        assert_eq!(first.model, "test-model");
+        assert_eq!(first.time, Some(since));
+        assert_eq!(first.request_count, 1);
+        assert_eq!(first.tokens.input, 14);
+        assert_eq!(first.tokens.output, 6);
+        assert_eq!(first.tokens.cached, 10);
+
+        let report = usage(temp.path(), Client::Agy, None);
+        assert_eq!(report.entries.len(), 4);
+        assert_eq!(report.entries.last().unwrap().time, None);
+    }
 
     #[test]
     fn codex_counts_request_deltas_once_and_preserves_time_and_model() {

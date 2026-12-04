@@ -37,6 +37,7 @@ use credentials::{
 };
 
 const APP: &str = "Antigravity.exe";
+const IDE_EXECUTABLES: &[&str] = &["Antigravity IDE.exe", "antigravity-ide.exe"];
 const GUIDE: &str = "https://antigravity.google/docs/cli/tutorial/";
 
 #[derive(Deserialize)]
@@ -49,6 +50,7 @@ pub(super) enum Action {
     Status,
     InstallGuide,
     OpenApp,
+    OpenIde,
     StartLogin,
     Capture {
         label: String,
@@ -132,11 +134,23 @@ pub(super) struct Runtime {
 }
 
 fn app_path() -> Option<PathBuf> {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    local
-        .map(|path| path.join("Programs").join("Antigravity").join(APP))
-        .filter(|path| path.is_file())
-        .or_else(|| installed_desktop("Antigravity", APP))
+    desktop_path("Antigravity", &[APP])
+}
+
+fn ide_path() -> Option<PathBuf> {
+    desktop_path("Antigravity IDE", IDE_EXECUTABLES)
+}
+
+fn desktop_path(product: &str, executable_names: &[&str]) -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(|path| PathBuf::from(path).join("Programs").join(product));
+    executable_names.iter().find_map(|name| {
+        local
+            .as_ref()
+            .map(|directory| directory.join(name))
+            .filter(|path| path.is_file())
+            .or_else(|| installed_desktop(product, name))
+    })
 }
 
 fn agy_path() -> Option<PathBuf> {
@@ -149,7 +163,7 @@ fn agy_path() -> Option<PathBuf> {
 pub(super) fn describe(info: &mut Value) {
     info["label"] = json!("Antigravity");
     info["antigravityManagement"] = json!(true);
-    if let Some(path) = app_path().or_else(agy_path) {
+    if let Some(path) = app_path().or_else(ide_path).or_else(agy_path) {
         info["executable"] = json!(path);
     }
 }
@@ -438,7 +452,7 @@ impl Runtime {
             Action::Status => {
                 let current = current_credential(user);
                 return Ok(json!({
-                    "app": app_path(), "cli": agy_path(),
+                    "app": app_path(), "ide": ide_path(), "cli": agy_path(),
                     "cliRelayMode": book.relay_mode.is_some(),
                     "signedIn": current.as_ref().is_ok_and(|value| value.is_some()),
                     "credentialError": current.as_ref().err(),
@@ -471,6 +485,19 @@ impl Runtime {
             Action::OpenApp => {
                 open_app(user, None)?;
                 return Ok(json!({"message":"已请求打开 Antigravity App。"}));
+            }
+            Action::OpenIde => {
+                let executable = ide_path().ok_or("未找到 Antigravity IDE。")?;
+                Command::new(executable)
+                    .current_dir(user)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|_| "无法启动 Antigravity IDE。")?;
+                return Ok(
+                    json!({"message":"已请求启动 Antigravity IDE。请在 IDE 中查看登录状态。"}),
+                );
             }
             Action::StartLogin => {
                 open_app(user, None)?;
@@ -534,7 +561,7 @@ impl Runtime {
                     .ok_or("账号已不存在。")?;
                 switch_account(user, current.as_ref(), &account.credential)?;
                 return Ok(
-                    json!({"message":"共享凭据已写入并读回验证。打开 App 后可核对实际登录账号。"}),
+                    json!({"message":"共享凭据已写入并读回验证。请打开 App 或 IDE 核对实际登录账号。"}),
                 );
             }
             Action::RemoveAccount { id: account_id } => {

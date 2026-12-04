@@ -756,6 +756,7 @@ fn perform(
                 .into_iter()
                 .map(|client| {
                     let mut info = providers::list_for(client, &user, &settings.providers);
+                    info["executable"] = json!(sessions::executable(client));
                     #[cfg(windows)]
                     if client == Client::Agy {
                         antigravity::describe(&mut info);
@@ -765,7 +766,6 @@ fn perform(
                     info["supportsDirect"] =
                         json!(client.manages_config() || native_models::supports_direct(client));
                     info["canLaunchAuth"] = json!(accounts::can_launch(client));
-                    info["executable"] = json!(sessions::executable(client));
                     info
                 })
                 .collect();

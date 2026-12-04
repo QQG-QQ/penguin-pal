@@ -534,6 +534,7 @@ onMounted(refresh)
 
       <div v-if="page !== 'backups'" class="clients" aria-label="选择客户端">
         <button v-for="item in visibleClients" :key="item.id" :disabled="busy"
+          :title="item.executable ? '已找到客户端程序' : item.configured ? '已找到客户端配置' : '未找到客户端程序或配置'"
           :aria-pressed="client === item.id" @click="focusClient(item.id)">
           <i :class="{ installed: item.executable || item.configured }"></i>{{ item.label }}
         </button>

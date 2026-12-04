@@ -1035,6 +1035,14 @@ pub(super) fn original(client: Client, user: &Path, known: &[Provider]) -> Optio
     Some(provider)
 }
 
+fn gemini_configured(home: &Path) -> bool {
+    // Antigravity also creates ~/.gemini, so require Gemini CLI data within it.
+    ["settings.json", ".env", "oauth_creds.json"]
+        .iter()
+        .any(|name| home.join(name).is_file())
+        || home.join("tmp").is_dir()
+}
+
 pub(super) fn list_for(client: Client, user: &Path, imported: &[Provider]) -> Value {
     if !client.manages_config() {
         let mut view = desktop_config(client, user);
@@ -1141,7 +1149,12 @@ pub(super) fn list_for(client: Client, user: &Path, imported: &[Provider]) -> Va
                 .codex()
                 .is_ok_and(|doc| super::codex_models::unified(&doc))
         });
-    let configured = client.home(user).exists();
+    let home = client.home(user);
+    let configured = if client == Client::Gemini {
+        gemini_configured(&home)
+    } else {
+        home.exists()
+    };
     let configured_model = if client == Client::Codex && active_view.is_none() {
         read_config(&client.config(user))
             .ok()
@@ -1426,6 +1439,26 @@ mod tests {
         assert_eq!(after["current"]["name"], "OpenAI 官方");
         assert_eq!(after["providers"][0]["inUse"], true);
         assert_ne!(after["providers"][1]["inUse"], true);
+    }
+
+    #[test]
+    fn gemini_requires_cli_data_inside_the_shared_home() {
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join(".gemini");
+        fs::create_dir_all(home.join("antigravity/brain")).unwrap();
+        assert!(!gemini_configured(&home));
+
+        for file in ["settings.json", ".env", "oauth_creds.json"] {
+            let path = home.join(file);
+            fs::write(&path, "").unwrap();
+            assert!(gemini_configured(&home));
+            fs::remove_file(path).unwrap();
+        }
+
+        fs::create_dir(home.join("tmp")).unwrap();
+        assert!(gemini_configured(&home));
     }
 
     #[test]

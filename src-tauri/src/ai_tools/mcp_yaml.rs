@@ -81,17 +81,21 @@ pub(super) fn dsh_direct_plan(
     if model.is_empty() {
         return Err(super::native_models::MISSING_RELAY_MODEL.into());
     }
-    let live_provider = existing.iter().find_map(|plugin| {
-        (plugin["id"].as_str() == Some("llm-pi-ai"))
-            .then(|| plugin["config"]["providers"].get(direct.id))
-            .flatten()
-    });
-    let mut provider = live_provider
+    let mut provider_patch = existing
+        .iter()
+        .find(|plugin| plugin["id"].as_str() == Some("llm-pi-ai"))
         .map(as_json)
         .transpose()?
-        .unwrap_or_else(|| json!({}));
+        .unwrap_or_else(|| json!({"id":"llm-pi-ai","config":{"providers":{}}}));
+    let providers = provider_patch
+        .pointer_mut("/config/providers")
+        .and_then(Value::as_object_mut)
+        .ok_or("DeepSeek Harness 已有中转列表格式无效。")?;
+    let provider = providers
+        .entry(direct.id.to_owned())
+        .or_insert_with(|| json!({}));
     super::native_models::merge_provider(
-        &mut provider,
+        provider,
         json!({
             "displayName": direct.name, "api": "openai-completions", "baseURL": direct.url,
             "apiKeyEnv": reference,
@@ -99,7 +103,7 @@ pub(super) fn dsh_direct_plan(
         }),
     )?;
     let patch = json!([
-        {"id":"llm-pi-ai","config":{"providers":{(direct.id):provider}}},
+        provider_patch,
         {"id":"agent-default-model","config":{"provider":direct.id,"model":model}}
     ]);
     let yaml = serde_yaml::to_string(&patch).map_err(|_| "无法编码 DeepSeek Harness 配置。")?;
@@ -477,6 +481,66 @@ mod tests {
             Some("live-model")
         );
         assert!(changes.iter().all(|change| change.path != desktop));
+    }
+
+    #[test]
+    fn dsh_switch_keeps_the_previous_relay_for_existing_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Client::Dsh.home(temp.path());
+        assert!(home.starts_with(temp.path()));
+        std::fs::create_dir_all(&home).unwrap();
+
+        let switch = |id, url, key| {
+            let changes = dsh_direct_plan(
+                temp.path(),
+                super::super::native_models::DirectModel {
+                    id,
+                    name: id,
+                    url,
+                    key,
+                    model: "live-model",
+                },
+            )
+            .unwrap();
+            for change in &changes {
+                std::fs::write(&change.path, change.after.as_ref().unwrap()).unwrap();
+            }
+            changes
+        };
+        let first = switch(
+            "direct-first",
+            "https://first.fixture.example/v1",
+            "first-key",
+        );
+        let second = switch(
+            "direct-second",
+            "https://second.fixture.example/v1",
+            "second-key",
+        );
+        let old_patches = dsh_patches(source(first[1].after.as_deref()).unwrap()).unwrap();
+        let new_patches = dsh_patches(source(second[1].after.as_deref()).unwrap()).unwrap();
+        let providers = &new_patches[0]["config"]["providers"];
+        assert_eq!(
+            providers["direct-first"],
+            old_patches[0]["config"]["providers"]["direct-first"]
+        );
+        assert_eq!(
+            providers["direct-second"]["baseURL"].as_str(),
+            Some("https://second.fixture.example/v1")
+        );
+        assert_eq!(
+            new_patches[1]["config"]["provider"].as_str(),
+            Some("direct-second")
+        );
+        let refs = parse(source(second[0].after.as_deref()).unwrap()).unwrap();
+        assert_eq!(
+            refs["refs"]["PENGUINPAL_DSH_DIRECT_FIRST"].as_str(),
+            Some("first-key")
+        );
+        assert_eq!(
+            refs["refs"]["PENGUINPAL_DSH_DIRECT_SECOND"].as_str(),
+            Some("second-key")
+        );
     }
 
     #[test]

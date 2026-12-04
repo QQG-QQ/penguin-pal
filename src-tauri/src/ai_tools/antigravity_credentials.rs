@@ -15,7 +15,7 @@ use windows::{
     },
 };
 
-use super::{label, process_names_running, storage, Account, Book, APP};
+use super::{label, process_names_running, storage, Account, Book, APP, IDE_EXECUTABLES};
 
 const KEYRING_LIMIT: usize = 2560;
 const ACCOUNT_LIMIT: usize = 100;
@@ -229,7 +229,9 @@ fn write_credential(
 }
 
 pub(super) fn ensure_shared_login_stopped() -> Result<(), String> {
-    if process_names_running(&[APP, "Antigravity IDE.exe", "agy.exe", "agy_acp_server.exe"])? {
+    let mut processes = vec![APP, "agy.exe", "agy_acp_server.exe"];
+    processes.extend_from_slice(IDE_EXECUTABLES);
+    if process_names_running(&processes)? {
         return Err("请退出所有 Antigravity App、IDE 和 agy 窗口后再切换共享登录。".into());
     }
     Ok(())
