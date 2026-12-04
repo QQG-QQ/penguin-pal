@@ -24,7 +24,7 @@ export async function capture(root, input) {
   if (!['UserPromptSubmit', 'Stop'].includes(input?.hook_event_name)) return
   const path = join(root, 'sync/local.json')
   const metadata = await stat(path).catch(() => null)
-  if (!metadata || metadata.size > 16 * 1024 * 1024) return
+  if (!metadata?.isFile()) return
   let snapshot
   try { snapshot = JSON.parse(await readFile(path, 'utf8')) } catch { return }
   if (snapshot.capture !== true) return

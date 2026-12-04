@@ -176,7 +176,9 @@ let extra='context.knownFacts列出已有事实键：同一属性必须沿用已
   }finally{rpc.close()}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href){
-  let text='';for await(const chunk of process.stdin){text+=chunk;if(Buffer.byteLength(text)>8*1024*1024)throw Error('输入过大')}
+  process.stdin.setEncoding('utf8')
+  let text=''
+  for await(const chunk of process.stdin)text+=chunk
   try{process.stdout.write(JSON.stringify(await run(JSON.parse(text))))}catch(error){process.stdout.write(JSON.stringify({error:redact(error.message,200)}));process.exitCode=1}
 }
 async function deepseek(request,instruction,extra){

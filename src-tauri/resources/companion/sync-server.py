@@ -1,4 +1,5 @@
 """Private, data-only sync endpoint invoked over SSH; no network listener."""
+import copy
 import hashlib
 import json
 import math
@@ -10,7 +11,6 @@ import time
 import uuid
 from pathlib import Path
 
-LIMIT = 8 * 1024 * 1024
 PERSONALITIES = {"gentle", "playful", "quiet", "warm"}
 
 
@@ -82,11 +82,11 @@ def validate(doc):
         if social["reservation"]:
             ident(social["reservation"])
     specs = {
-        "memories": (2000, {"id", "text", "at", "deleted"}),
+        "memories": (None, {"id", "text", "at", "deleted"}),
         "conversations": (500, {"id", "session", "role", "text", "at"}),
         "moodHistory": (200, {"id", "value", "reason", "at"})}
     for name, (limit, fields) in specs.items():
-        if not isinstance(doc[name], list) or len(doc[name]) > limit:
+        if not isinstance(doc[name], list) or (limit is not None and len(doc[name]) > limit):
             raise ValueError("collection exceeds limit")
         seen = set()
         for item in doc[name]:
@@ -171,8 +171,6 @@ def apply(doc, op, now):
             return
         if old:
             doc["memories"].remove(old)
-        if len(doc["memories"]) >= 2000:
-            raise ValueError("memory limit reached")
         doc["memories"].append({"id": key, "text": "" if data["deleted"] else text, "deleted": data["deleted"], "at": at})
         if data["deleted"] and "brain" in doc:
             doc["brain"]["memories"].pop(key, None)
@@ -208,7 +206,8 @@ def apply(doc, op, now):
         for field in ["nextCheckAt", "misses", "decisions"]:
             brain[field] = previous[field]
         brain["manual"] = False
-        brain["memories"] = {k: v for k, v in brain["memories"].items() if any(m["id"] == k and not m["deleted"] for m in doc["memories"])}
+        live_memories = {m["id"] for m in doc["memories"] if not m["deleted"]}
+        brain["memories"] = {k: v for k, v in brain["memories"].items() if k in live_memories}
         doc["brain"] = brain
     else:
         raise ValueError("unknown operation")
@@ -296,8 +295,6 @@ def apply_social(doc, data, key, now):
             text = "【" + labels[kind] + "】" + text + "\n依据：「" + quote + "」\n来源：" + source_id + " / " + session + " / " + str(source_at)
             if old:
                 doc["memories"].remove(old)
-            if len(doc["memories"]) >= 2000:
-                raise ValueError("memory limit reached")
             doc["memories"].append(old if repeated else {"id": memory_id, "text": text, "deleted": False, "at": source_at})
         delta = number(data.get("delta"), -3, 3)
         if not isinstance(delta, int):
@@ -483,7 +480,7 @@ def validate_brain(brain):
         raise ValueError("invalid consumed events")
     for event_id in brain["consumedIds"]:
         ident(event_id)
-    if not isinstance(brain["manual"], bool) or not isinstance(brain["memories"], dict) or len(brain["memories"]) > 2000:
+    if not isinstance(brain["manual"], bool) or not isinstance(brain["memories"], dict):
         raise ValueError("invalid brain state")
     for key, meta in brain["memories"].items():
         ident(key)
@@ -703,10 +700,120 @@ def apply_brain(doc, data, key, now):
     doc["brain"] = brain
 
 
+DELTA_ARRAYS = {"memories", "conversations", "moodHistory", "experiences"}
+
+
+def delta_sections(doc):
+    brain = doc.get("brain", {})
+    sections = {
+        "document": {key: value for key, value in doc.items()
+                     if key not in DELTA_ARRAYS and key != "brain"},
+        "brain": {key: value for key, value in brain.items()
+                  if key not in DELTA_ARRAYS and key != "memories"},
+        "brainMemories": brain.get("memories", {}),
+    }
+    for key in DELTA_ARRAYS:
+        items = brain.get(key, []) if key == "experiences" else doc[key]
+        sections[key] = {item["id"]: (index, item) for index, item in enumerate(items)}
+    return sections
+
+
+def changed_keys(section, previous, current):
+    yield from previous.keys() - current.keys()
+    if section not in DELTA_ARRAYS:
+        yield from (key for key, value in current.items() if key not in previous or previous[key] != value)
+        return
+    # Insertions and removals shift indices. Send records only when they changed or moved
+    # relative to records that the client can keep in place.
+    last_kept = -1
+    for key, (_, value) in current.items():
+        old = previous.get(key)
+        if old and old[0] > last_kept and old[1] == value:
+            last_kept = old[0]
+        else:
+            yield key
+
+
+def cursor_value(value):
+    if not isinstance(value, dict) or set(value) != {"generation", "sequence"}:
+        raise ValueError("invalid sync cursor")
+    generation = ident(value["generation"])
+    sequence = value["sequence"]
+    if type(sequence) is not int or not 0 <= sequence <= 2**63 - 1:
+        raise ValueError("invalid sync sequence")
+    return generation, sequence
+
+
+def delta_response(conn, base, old_body, previous, doc, body):
+    conn.execute("CREATE TABLE IF NOT EXISTS sync_cursor (id INTEGER PRIMARY KEY CHECK(id=1),"
+                 " generation TEXT NOT NULL, sequence INTEGER NOT NULL, body_hash TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS sync_changes (section TEXT NOT NULL, key TEXT NOT NULL,"
+                 " sequence INTEGER NOT NULL, PRIMARY KEY(section, key))")
+    conn.execute("CREATE INDEX IF NOT EXISTS sync_changes_sequence ON sync_changes(sequence)")
+    conn.execute("CREATE TABLE IF NOT EXISTS sync_legacy_base (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
+    # The previous script uses INSERT OR REPLACE. Preserve the last indexed state
+    # across those writes without storing a second copy during ordinary v2 updates.
+    conn.execute("CREATE TRIGGER IF NOT EXISTS sync_preserve_legacy_base BEFORE INSERT ON state "
+                 "WHEN NOT EXISTS (SELECT 1 FROM sync_legacy_base) BEGIN "
+                 "INSERT INTO sync_legacy_base SELECT id,body FROM state WHERE id=1; END")
+    saved = conn.execute("SELECT generation,sequence,body_hash FROM sync_cursor WHERE id=1").fetchone()
+    body_hash = hashlib.sha256(body.encode()).hexdigest()
+    old_hash = hashlib.sha256(old_body.encode()).hexdigest() if old_body is not None else None
+    requested = cursor_value(base["cursor"]) if base and base["cursor"] is not None else None
+    if saved and requested and requested[0] == saved[0] and requested[1] > saved[1]:
+        raise ValueError("sync cursor moved backwards")
+    if saved and saved[2] != old_hash:
+        legacy = conn.execute("SELECT body FROM sync_legacy_base WHERE id=1").fetchone()
+        if legacy and hashlib.sha256(legacy[0].encode()).hexdigest() == saved[2]:
+            previous = json.loads(legacy[0])
+            old_hash = saved[2]
+    if saved and saved[2] == old_hash:
+        generation, sequence, _ = saved
+        if body_hash != old_hash:
+            before, after = delta_sections(previous), delta_sections(doc)
+            changed = [(section, key) for section, values in after.items()
+                       for key in changed_keys(section, before[section], values)]
+            if changed:
+                sequence += 1
+                conn.executemany("INSERT OR REPLACE INTO sync_changes VALUES(?,?,?)",
+                                 ((section, key, sequence) for section, key in changed))
+    else:
+        # The database has no usable change index, for example after an external restore.
+        generation, sequence = uuid.uuid4().hex, 0
+        conn.execute("DELETE FROM sync_changes")
+    conn.execute("INSERT OR REPLACE INTO sync_cursor VALUES(1,?,?,?)", (generation, sequence, body_hash))
+    conn.execute("DELETE FROM sync_legacy_base")
+    response = {"cursor": {"generation": generation, "sequence": sequence}}
+    if not requested or generation != requested[0]:
+        response["document"] = doc
+    else:
+        changes = {}
+        rows = conn.execute("SELECT section,key FROM sync_changes WHERE sequence>?", (requested[1],)).fetchall()
+        if rows:
+            sections = delta_sections(doc)
+            for section, key in rows:
+                values = sections[section]
+                changes.setdefault(section, {})[key] = [values[key]] if key in values else []
+        response["changes"] = changes
+    return response
+
+
 def sync(root, request, now=None):
     now = int(time.time() * 1000) if now is None else now
-    if set(request) != {"protocol", "namespace", "device", "claim", "seed", "operations"} or request["protocol"] != 1:
+    protocol = request.get("protocol")
+    fields = {"protocol", "namespace", "device", "claim", "seed", "operations"}
+    if protocol == 2:
+        fields.add("base")
+    if protocol not in {1, 2} or set(request) != fields:
         raise ValueError("unsupported protocol")
+    base = request.get("base")
+    if base is not None:
+        if not isinstance(base, dict) or set(base) != {"petId", "revision", "cursor"}:
+            raise ValueError("invalid sync base")
+        ident(base["petId"])
+        number(base["revision"], 0, 1e16)
+        if base["cursor"] is not None:
+            cursor_value(base["cursor"])
     namespace, device = ident(request["namespace"]), ident(request["device"])
     if not isinstance(request["claim"], bool) or not isinstance(request["operations"], list) or len(request["operations"]) > 250:
         raise ValueError("invalid batch")
@@ -724,7 +831,15 @@ def sync(root, request, now=None):
         conn.execute("CREATE TABLE IF NOT EXISTS received(id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT body,holder,lease FROM state WHERE id=1").fetchone()
+        if protocol == 2 and not row:
+            if base is not None:
+                raise ValueError("shared document is missing")
+            if request["seed"] is None:
+                return {"needsSeed": True}
         doc, holder, lease = (validate(json.loads(row[0])), row[1], row[2]) if row else (initial(request["seed"], now), "", 0)
+        if base is not None and (doc["petId"] != base["petId"] or doc["revision"] < base["revision"]):
+            raise ValueError("shared identity or revision moved backwards")
+        previous = copy.deepcopy(doc) if protocol == 2 and row else None
         advance(doc, now)
         interacted = False
         for op in request["operations"]:
@@ -745,14 +860,15 @@ def sync(root, request, now=None):
             conn.execute("INSERT INTO received VALUES(?,?)", (key, digest))
         if request["claim"] and (holder == device or lease <= now or interacted):
             holder, lease = device, now + 45000
-        while len(json.dumps(doc, ensure_ascii=False).encode()) > 4 * 1024 * 1024 and doc["conversations"]:
-            doc["conversations"].pop(0)
-        if len(json.dumps(doc, ensure_ascii=False).encode()) > 4 * 1024 * 1024:
-            raise ValueError("shared document is full")
         validate(doc)
-        conn.execute("INSERT OR REPLACE INTO state VALUES(1,?,?,?)", (json.dumps(doc, ensure_ascii=False), holder, lease))
+        body = json.dumps(doc, ensure_ascii=False)
+        response = delta_response(conn, base, row[0] if row else None, previous, doc, body) if protocol == 2 else {"document": doc}
+        if protocol == 2 and row:
+            conn.execute("UPDATE state SET body=?,holder=?,lease=? WHERE id=1", (body, holder, lease))
+        else:
+            conn.execute("INSERT OR REPLACE INTO state VALUES(1,?,?,?)", (body, holder, lease))
         conn.commit()
-        return {"document": doc, "acknowledged": [x["id"] for x in request["operations"]],
+        return {**response, "acknowledged": [x["id"] for x in request["operations"]],
                 "active": holder == device and lease > now, "serverTime": now}
     finally:
         conn.close()
@@ -761,10 +877,8 @@ def sync(root, request, now=None):
 if __name__ == "__main__":
     try:
         os.umask(0o077)
-        raw = sys.stdin.buffer.read(LIMIT + 1)
-        if len(raw) > LIMIT:
-            raise ValueError("request too large")
-        result = sync(Path.home() / ".local/share/penguinpal-sync/v1", json.loads(raw))
+        request = json.load(sys.stdin.buffer)
+        result = sync(Path.home() / ".local/share/penguinpal-sync/v1", request)
         sys.stdout.write(json.dumps(result, ensure_ascii=False))
     except Exception:
         sys.stderr.write("PenguinPal sync failed: check Python 3, account storage permissions and data format.\n")

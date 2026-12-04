@@ -15,7 +15,10 @@ use std::{
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+mod delta;
+
+const MAX_AUXILIARY_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const BATCH_TARGET_BYTES: usize = 7 * 1024 * 1024;
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -125,7 +128,6 @@ impl Document {
             .any(|x| !x.is_finite() || !(0.0..=100.0).contains(x))
             || !["gentle", "playful", "quiet", "warm"].contains(&self.pet.personality.as_str())
             || self.pet.mood_reason.chars().count() > 400
-            || self.memories.len() > 2000
             || self.conversations.len() > 500
             || self.mood_history.len() > 200
             || !self.social.valid()
@@ -160,13 +162,6 @@ impl Document {
                 return Err("心情记录无效。".into());
             }
         }
-        if serde_json::to_vec(self)
-            .map_err(|_| "数据无法编码。")?
-            .len()
-            > 4 * 1024 * 1024
-        {
-            return Err("陪伴数据超过 4 MB，请先导出整理记忆。".into());
-        }
         Ok(())
     }
     fn sanitize(&mut self) {
@@ -195,8 +190,7 @@ struct Operation {
     data: Value,
 }
 fn pending_batch(pending: &[Operation]) -> Result<Vec<Operation>, String> {
-    // Leave room for the protocol envelope under the transport's 8 MiB limit.
-    // Several offline imports may each contain a complete 4 MiB document.
+    // Batch ordinary writes together. A complete backup restore may need its own request.
     let mut batch = Vec::new();
     let mut bytes = 0;
     for op in pending.iter().take(250) {
@@ -204,14 +198,14 @@ fn pending_batch(pending: &[Operation]) -> Result<Vec<Operation>, String> {
             .map_err(|_| "同步数据无法编码。")?
             .len()
             + 1;
-        if size > 7 * 1024 * 1024 {
-            return Err("单条待同步记录超过容量限制，请导出备份。".into());
-        }
-        if bytes + size > 7 * 1024 * 1024 {
+        if !batch.is_empty() && bytes + size > BATCH_TARGET_BYTES {
             break;
         }
         bytes += size;
         batch.push(op.clone());
+        if bytes >= BATCH_TARGET_BYTES {
+            break;
+        }
     }
     Ok(batch)
 }
@@ -224,6 +218,48 @@ struct Disk {
     capture: bool,
     document: Document,
     pending: Vec<Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<Checkpoint>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    cursor: delta::Cursor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed: Option<Document>,
+}
+
+impl Disk {
+    fn sync_base(&self) -> Value {
+        json!({"petId":self.document.pet_id,"revision":self.document.revision,
+               "cursor":self.checkpoint.as_ref().map(|checkpoint| &checkpoint.cursor)})
+    }
+
+    fn delta_base(&self) -> Option<(&delta::Cursor, &Document)> {
+        self.checkpoint.as_ref().map(|checkpoint| {
+            (&checkpoint.cursor, checkpoint.confirmed.as_ref().unwrap_or(&self.document))
+        })
+    }
+
+    fn preserve_confirmed_document(&mut self) {
+        // With no queued writes, the visible document is already the confirmed copy.
+        if let Some(checkpoint) = &mut self.checkpoint {
+            if checkpoint.confirmed.is_none() {
+                checkpoint.confirmed = Some(self.document.clone());
+            }
+        }
+    }
+
+    fn adopt(&mut self, mut document: Document, cursor: delta::Cursor) -> Result<(), String> {
+        let confirmed = (!self.pending.is_empty()).then(|| document.clone());
+        for op in &self.pending {
+            apply(&mut document, op)?;
+        }
+        self.checkpoint = Some(Checkpoint { cursor, confirmed });
+        self.document = document;
+        Ok(())
+    }
 }
 struct Runtime {
     disk: Disk,
@@ -278,9 +314,9 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|_| "无法确认桌宠数据写入。")?;
     fs::rename(&temporary, path).map_err(|_| "无法原子保存桌宠数据。".into())
 }
-fn read(path: &Path) -> Result<Vec<u8>, String> {
+fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "无法读取数据文件。")?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if !meta.is_file() || max_bytes.is_some_and(|limit| meta.len() > limit) {
         return Err("数据文件类型或大小无效。".into());
     }
     fs::read(path).map_err(|_| "无法读取数据文件。".into())
@@ -293,9 +329,6 @@ fn decode_backup(bytes: &[u8]) -> Result<Document, String> {
     decode_backup_with_ai_tools(bytes).map(|(document, _)| document)
 }
 fn decode_backup_with_ai_tools(bytes: &[u8]) -> Result<(Document, Option<String>), String> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("备份超过大小上限。".into());
-    }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| "备份不是有效的 JSON。")?;
     if value["format"] != "penguinpal-companion" || value["version"] != 1 {
         return Err("不是支持的企鹅备份格式。".into());
@@ -326,7 +359,7 @@ impl Service {
         let path = folder.join("local.json");
         let disk: Disk = if path.exists() {
             let parse = |p: &Path| -> Result<Disk, String> {
-                serde_json::from_slice(&read(p)?).map_err(|_| "同步存档损坏。".into())
+                serde_json::from_slice(&read(p, None)?).map_err(|_| "同步存档损坏。".into())
             };
             parse(&path).or_else(|_| parse(&folder.join("local.bak.json")))?
         } else {
@@ -336,6 +369,7 @@ impl Service {
                 server: None,
                 capture: true,
                 pending: vec![],
+                checkpoint: None,
                 document: Document {
                     schema: 1,
                     pet_id: id(),
@@ -364,11 +398,24 @@ impl Service {
             }
         };
         disk.document.validate()?;
-        if disk.schema != 1 || !valid_id(&disk.device) || disk.pending.len() > 10000 {
+        if disk.schema != 1 || !valid_id(&disk.device) {
             return Err("同步配置无效。".into());
         }
         if let Some(server) = &disk.server {
             server.validate()?;
+        }
+        if let Some(checkpoint) = &disk.checkpoint {
+            if disk.server.is_none() || !checkpoint.cursor.valid()
+                || checkpoint.confirmed.is_some() == disk.pending.is_empty()
+            {
+                return Err("同步游标或本机缓存无效。".into());
+            }
+            if let Some(confirmed) = &checkpoint.confirmed {
+                confirmed.validate()?;
+                if confirmed.pet_id != disk.document.pet_id || confirmed.revision != disk.document.revision {
+                    return Err("同步基线与本机缓存不一致。".into());
+                }
+            }
         }
         let service = Self {
             history: crate::companion_history::History::open(&folder.join("history.sqlite3"))?,
@@ -390,12 +437,9 @@ impl Service {
     fn save(&self, disk: &Disk) -> Result<(), String> {
         disk.document.validate()?;
         let bytes = serde_json::to_vec(disk).map_err(|_| "数据无法编码。")?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err("同步缓存已满，请连接服务器或导出备份。".into());
-        }
         let target = self.root.join("local.json");
         if target.exists() {
-            let previous = read(&target)?;
+            let previous = read(&target, None)?;
             if serde_json::from_slice::<Disk>(&previous)
                 .is_ok_and(|d| d.document.validate().is_ok())
             {
@@ -446,9 +490,6 @@ impl Service {
         if next.server.is_none() {
             recover_mood(&mut next.document);
         }
-        if next.pending.len() >= 10000 {
-            return Err("待同步队列已满；请先联网同步或导出。".into());
-        }
         let mut op = Operation {
             id: id(),
             kind: kind.into(),
@@ -490,6 +531,7 @@ impl Service {
         } else {
             None
         };
+        next.preserve_confirmed_document();
         apply(&mut next.document, &op)?;
         // Archive before the recent window can discard an older incoming message.
         match kind {
@@ -541,8 +583,11 @@ impl Service {
             .collect();
         files.sort_by_key(|f| f.file_name());
         for file in files.into_iter().take(250) {
-            let message: Message =
-                serde_json::from_slice(&read(&file.path())?).map_err(|_| "对话队列格式无效。")?;
+            let message: Message = serde_json::from_slice(&read(
+                &file.path(),
+                Some(MAX_AUXILIARY_FILE_BYTES),
+            )?)
+            .map_err(|_| "对话队列格式无效。")?;
             let seen = {
                 let s = self.inner.lock().map_err(|_| "同步状态忙。")?;
                 s.disk
@@ -564,47 +609,43 @@ impl Service {
             return Ok(());
         }
         let disk = self.inner.lock().map_err(|_| "同步状态忙。")?.disk.clone();
-        let Some(server) = disk.server else {
+        let Some(server) = &disk.server else {
             return Ok(());
         };
         self.archive_document(&disk.document)?;
         let operations = pending_batch(&disk.pending)?;
         let response = transport::exchange(
-            &server,
+            server,
             None,
-            &json!({"protocol":1,"namespace":server.namespace,
-            "device":disk.device,"claim":true,"seed":{},"operations":operations}),
+            &json!({"protocol":2,"namespace":server.namespace,"base":disk.sync_base(),
+            "device":disk.device,"claim":true,"seed":null,"operations":operations}),
         );
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         match response {
             Ok(response) => {
-                let mut document: Document = serde_json::from_value(response["document"].clone())
-                    .map_err(|_| "服务器存档格式无效。")?;
-                document.validate()?;
-                self.archive_document(&document)?;
+                let mut response: delta::Response = serde_json::from_value(response)
+                    .map_err(|_| "服务器同步响应格式无效。")?;
+                let document = response.take_document(disk.delta_base())?;
                 if document.pet_id != disk.document.pet_id
                     || document.revision < disk.document.revision
                 {
                     return Err("服务器身份或版本发生回退，已停止覆盖本机缓存。".into());
                 }
-                let ack: Vec<String> = serde_json::from_value(response["acknowledged"].clone())
-                    .map_err(|_| "服务器确认格式无效。")?;
+                let ack = response.acknowledged;
                 let sent: HashSet<_> = operations.iter().map(|x| x.id.clone()).collect();
-                if ack.iter().cloned().collect::<HashSet<_>>() != sent {
+                if ack.len() != sent.len() || ack.iter().cloned().collect::<HashSet<_>>() != sent {
                     return Err("服务器没有完整确认本次提交。".into());
                 }
                 let ack: HashSet<_> = ack.into_iter().collect();
                 let mut next = state.disk.clone();
                 next.pending.retain(|op| !ack.contains(&op.id));
-                for op in &next.pending {
-                    apply(&mut document, op)?;
-                }
-                next.document = document;
+                self.archive_document(&document)?;
+                next.adopt(document, response.cursor)?;
                 self.save(&next)?;
                 state.disk = next;
                 state.status = "已与服务器同步".into();
                 state.last_sync = now();
-                state.active = response["active"].as_bool().unwrap_or(false);
+                state.active = response.active;
                 state.failures = 0;
                 state.next_attempt = 0;
                 Ok(())
@@ -625,88 +666,98 @@ impl Service {
         }
         server.fingerprint = fingerprint;
         let disk = self.inner.lock().map_err(|_| "同步状态忙。")?.disk.clone();
-        if !disk.pending.is_empty() && disk.server.as_ref() != Some(&server) {
+        let same_server = disk.server.as_ref() == Some(&server);
+        if !disk.pending.is_empty() && !same_server {
             return Err("旧服务器仍有待同步数据，请先完成同步或切换本地并导出。".into());
         }
-        let response = transport::exchange(
-            &server,
-            Some(password),
-            &json!({"protocol":1,"namespace":server.namespace,"device":disk.device,
-            "claim":true,"seed":disk.document,"operations":[]}),
-        );
-        let response = response?;
-        let mut remote: Document =
-            serde_json::from_value(response["document"].clone()).map_err(|_| "服务器存档无效。")?;
-        remote.validate()?;
-        self.archive_document(&remote)?;
-        if disk.server.as_ref() == Some(&server)
+        let base = if same_server { disk.sync_base() } else { Value::Null };
+        let mut request = json!({"protocol":2,"namespace":server.namespace,"device":disk.device,
+            "claim":true,"seed":null,"base":base,"operations":[]});
+        let mut response = transport::exchange(&server, Some(password), &request)?;
+        if !same_server && response["needsSeed"] == true {
+            request["seed"] = serde_json::to_value(&disk.document).map_err(|_| "初始化数据无法编码。")?;
+            response = transport::exchange(&server, Some(password), &request)?;
+        }
+        let mut response: delta::Response =
+            serde_json::from_value(response).map_err(|_| "服务器同步响应格式无效。")?;
+        let remote = response.take_document(if same_server { disk.delta_base() } else { None })?;
+        if same_server
             && (remote.pet_id != disk.document.pet_id || remote.revision < disk.document.revision)
         {
             return Err("服务器身份或版本变化，请先核对存储和备份。".into());
         }
+        self.archive_document(&remote)?;
         if !password.is_empty() {
             transport::credential_write(&server, password)?;
         }
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         let mut next = state.disk.clone();
-        // Existing shared identity wins; local memories and recent messages are merged.
-        for m in &next.document.memories {
-            if !remote
-                .memories
-                .iter()
-                .any(|x| x.id == m.id && x.deleted == m.deleted && x.text == m.text)
-            {
-                next.pending.push(Operation {
-                    id: id(),
-                    kind: "memory".into(),
-                    data: serde_json::to_value(m).unwrap(),
-                });
-            }
-            if let Some(meta) = next.document.brain.memories.get(&m.id) {
-                if !remote.brain.memories.contains_key(&m.id) {
-                    next.pending.push(Operation {
-                        id: id(),
-                        kind: "brain".into(),
-                        data: json!({"type":"mergeMeta","id":m.id,"expected":m.text,"meta":meta}),
-                    });
-                }
-            }
+        if !same_server {
+            merge_local_document(&mut next, &remote);
         }
-        for m in &next.document.conversations {
-            if !remote.conversations.iter().any(|x| x.id == m.id) {
-                next.pending.push(Operation {
-                    id: id(),
-                    kind: "conversation".into(),
-                    data: serde_json::to_value(m).unwrap(),
-                });
-            }
-        }
-        for event in &next.document.brain.experiences {
-            if !remote.brain.experiences.iter().any(|old| old.id == event.id) {
-                next.pending.push(Operation {
-                    id: id(),
-                    kind: "brain".into(),
-                    data: json!({"type":"mergeExperience","event":event}),
-                });
-            }
-        }
-        for op in &next.pending {
-            apply(&mut remote, op)?;
-        }
-        next.document = remote;
+        next.adopt(remote, response.cursor)?;
         next.server = Some(server);
         self.save(&next)?;
         state.disk = next;
         state.status = "已连接；自动同步已启用".into();
         state.last_sync = now();
-        state.active = response["active"].as_bool().unwrap_or(false);
+        state.active = response.active;
         state.failures = 0;
         state.next_attempt = 0;
         Ok(())
     }
 }
 
+fn merge_local_document(next: &mut Disk, remote: &Document) {
+    // Existing shared identity wins; local memories and recent messages are merged.
+    let remote_memories: std::collections::HashMap<_, _> =
+        remote.memories.iter().map(|m| (m.id.as_str(), m)).collect();
+    for m in &next.document.memories {
+        if !remote_memories.get(m.id.as_str())
+            .is_some_and(|x| x.deleted == m.deleted && x.text == m.text)
+        {
+            next.pending.push(Operation {
+                id: id(),
+                kind: "memory".into(),
+                data: serde_json::to_value(m).unwrap(),
+            });
+        }
+        if let Some(meta) = next.document.brain.memories.get(&m.id) {
+            if !remote.brain.memories.contains_key(&m.id) {
+                next.pending.push(Operation {
+                    id: id(),
+                    kind: "brain".into(),
+                    data: json!({"type":"mergeMeta","id":m.id,"expected":m.text,"meta":meta}),
+                });
+            }
+        }
+    }
+    for m in &next.document.conversations {
+        if !remote.conversations.iter().any(|x| x.id == m.id) {
+            next.pending.push(Operation {
+                id: id(),
+                kind: "conversation".into(),
+                data: serde_json::to_value(m).unwrap(),
+            });
+        }
+    }
+    for event in &next.document.brain.experiences {
+        if !remote.brain.experiences.iter().any(|old| old.id == event.id) {
+            next.pending.push(Operation {
+                id: id(),
+                kind: "brain".into(),
+                data: json!({"type":"mergeExperience","event":event}),
+            });
+        }
+    }
+}
+
 fn apply(doc: &mut Document, op: &Operation) -> Result<(), String> {
+    apply_operation(doc, op)?;
+    doc.validate()
+}
+
+fn apply_operation(doc: &mut Document, op: &Operation) -> Result<(), String> {
     let at = now();
     let p = &mut doc.pet;
     match op.kind.as_str() {
@@ -794,7 +845,7 @@ fn apply(doc: &mut Document, op: &Operation) -> Result<(), String> {
             source.validate()?;
             source.sanitize();
             for m in source.memories {
-                apply(
+                apply_operation(
                     doc,
                     &Operation {
                         id: op.id.clone(),
@@ -804,7 +855,7 @@ fn apply(doc: &mut Document, op: &Operation) -> Result<(), String> {
                 )?;
             }
             for m in source.conversations {
-                apply(
+                apply_operation(
                     doc,
                     &Operation {
                         id: op.id.clone(),
@@ -829,19 +880,16 @@ fn apply(doc: &mut Document, op: &Operation) -> Result<(), String> {
             doc.brain.misses = current_scheduler.1;
             doc.brain.decisions = current_scheduler.2;
             doc.brain.manual = false;
-            doc.brain
-                .memories
-                .retain(|id, _| doc.memories.iter().any(|m| m.id == *id && !m.deleted));
+            let live_memories: HashSet<_> = doc.memories.iter()
+                .filter(|m| !m.deleted)
+                .map(|m| m.id.as_str())
+                .collect();
+            doc.brain.memories.retain(|id, _| live_memories.contains(id.as_str()));
             // Restoring a backup must not rewind shared send cooldowns or unanswered counts.
         }
         _ => return Err("未知的数据操作。".into()),
     }
-    while serde_json::to_vec(doc).map_err(|_| "数据无法编码。")?.len() > 4 * 1024 * 1024
-        && !doc.conversations.is_empty()
-    {
-        doc.conversations.remove(0);
-    }
-    doc.validate()
+    Ok(())
 }
 
 fn sanitize_value(value: &mut Value) {
@@ -931,23 +979,13 @@ impl Service {
             {
                 continue;
             }
-            let message_id = message.id.clone();
             let op = Operation {
                 id: digest(format!("capture:{}", message.id).as_bytes()),
                 kind: "conversation".into(),
                 data: serde_json::to_value(message).unwrap(),
             };
+            next.preserve_confirmed_document();
             apply(&mut next.document, &op)?;
-            // The byte limit may shrink the window below 500. Do not keep publishing
-            // an older message that would immediately prune itself on every pass.
-            if !next
-                .document
-                .conversations
-                .iter()
-                .any(|m| m.id == message_id)
-            {
-                break;
-            }
             if next.server.is_some() {
                 next.pending.push(op);
             }
@@ -955,9 +993,6 @@ impl Service {
             added += 1;
         }
         if changed {
-            if next.pending.len() > 10000 {
-                return Err("待同步队列已满；历史档案已保留，联网后继续。".into());
-            }
             if next.server.is_none() {
                 next.document.revision += 1;
             }
@@ -1038,7 +1073,7 @@ pub async fn companion_sync(
                 if service.running.swap(true,Ordering::AcqRel){return Err("正在同步，请稍后切换。".into());}
                 let _running=Running(service.running.clone());
                 let mut state=service.inner.lock().map_err(|_|"同步状态忙。")?;let mut next=state.disk.clone();
-                next.server=None;next.pending.clear();service.save(&next)?;state.disk=next;state.active=false;state.status="本地保存；当前缓存及待同步变化已保留为本地状态".into();
+                next.server=None;next.pending.clear();next.checkpoint=None;service.save(&next)?;state.disk=next;state.active=false;state.status="本地保存；当前缓存及待同步变化已保留为本地状态".into();
             }
             "sync"|"configure"=>{
                 if service.running.swap(true,Ordering::AcqRel){return if action=="sync"{service.status()}else{Err("正在同步，请稍后配置。".into())};}
@@ -1058,9 +1093,6 @@ pub async fn companion_sync(
                     bundle["aiToolsDpapi"] = json!(block);
                 }
                 let bytes = serde_json::to_vec_pretty(&bundle).map_err(|_| "无法编码企鹅备份。")?;
-                if bytes.len() as u64 > MAX_BYTES {
-                    return Err("企鹅备份超过导入文件的大小上限。".into());
-                }
                 let Some(file)=app.dialog().file().add_filter("企鹅数据",&["json"]).set_file_name("penguinpal-backup.json").blocking_save_file()else{return Ok(json!({"cancelled":true}));};
                 let path=file.into_path().map_err(|_|"导出路径无效。")?;
                 write(&path,&bytes)?;
@@ -1070,8 +1102,9 @@ pub async fn companion_sync(
                 service.inner.lock().map_err(|_|"同步状态忙。")?.import = None;
                 let Some(file)=app.dialog().file().add_filter("企鹅数据",&["json","ppai"]).blocking_pick_file()else{return Ok(json!({"cancelled":true}));};
                 let path = file.into_path().map_err(|_| "导入路径无效。")?;
-                let bytes = read(&path)?;
-                let (document, archive, locked) = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ppai")) {
+                let ai_tools_only = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ppai"));
+                let bytes = read(&path, ai_tools_only.then_some(MAX_AUXILIARY_FILE_BYTES))?;
+                let (document, archive, locked) = if ai_tools_only {
                     let archive = crate::ai_tools::SettingsArchive::decode_encrypted(&bytes)?
                         .ok_or("请使用导出时的 Windows 用户恢复这份 AI 工具档案。")?;
                     (None, Some(archive), false)
@@ -1220,6 +1253,67 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Service::new(dir.path(), json!({})).unwrap();
         (dir, s)
+    }
+    #[test]
+    fn confirmed_baseline_survives_restart_and_pending_writes_are_replayed_over_delta() {
+        let (dir, s) = service();
+        let cursor = json!({"generation":"generation-one","sequence":12});
+        {
+            let mut state = s.inner.lock().unwrap();
+            let mut document = state.disk.document.clone();
+            document.memories = ["first", "keep"].into_iter().map(|id| Memory {
+                id: id.into(),
+                text: id.into(),
+                at: 1,
+                deleted: false,
+            }).collect();
+            document.brain.memories.insert("first".into(), Default::default());
+            state.disk.server = Some(Server {
+                host: "sync.example.invalid".into(),
+                port: 22,
+                username: "fixture".into(),
+                namespace: "pet".into(),
+                fingerprint: String::new(),
+            });
+            state.disk.adopt(document, serde_json::from_value(cursor.clone()).unwrap()).unwrap();
+            s.save(&state.disk).unwrap();
+        }
+        s.record("memory", json!({"id":"offline","text":"离线记忆","at":1,"deleted":false})).unwrap();
+        drop(s);
+        let s = Service::new(dir.path(), json!({})).unwrap();
+        let mut state = s.inner.lock().unwrap();
+        let mut next = state.disk.clone();
+        let base = next.delta_base().unwrap().1;
+        assert_eq!(base.memories.len(), 2);
+        assert_eq!(next.document.memories.len(), 3);
+
+        let mut result: delta::Response = serde_json::from_value(json!({
+            "cursor":{"generation":"generation-one","sequence":15},
+            "changes":{
+                "document":{"revision":[3]},
+                "memories":{"first":[[1,{"id":"first","text":"","at":2,"deleted":true}]]},
+                "brainMemories":{"first":[]}
+            },
+            "active":true,"acknowledged":[]
+        })).unwrap();
+        let remote = result.take_document(next.delta_base()).unwrap();
+        assert_eq!(remote.memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["keep", "first"]);
+        assert!(remote.memories[1].deleted);
+        assert!(remote.brain.memories.is_empty());
+        next.adopt(remote, result.cursor).unwrap();
+        assert_eq!(next.document.memories.last().unwrap().id, "offline");
+        assert_eq!(next.checkpoint.as_ref().unwrap().confirmed.as_ref().unwrap().memories.len(), 2);
+        s.save(&next).unwrap();
+        state.disk = next;
+
+        let mut invalid: delta::Response = serde_json::from_value(json!({
+            "cursor":{"generation":"generation-one","sequence":16},
+            "changes":{"memories":{"first":[[9,{"id":"first","text":"","at":2,"deleted":true}]]}},
+            "active":true,"acknowledged":[]
+        })).unwrap();
+        assert!(invalid.take_document(state.disk.delta_base()).is_err());
+        assert_eq!(state.disk.sync_base()["cursor"]["sequence"], 15);
+        assert_eq!(state.disk.pending.len(), 1);
     }
     #[test]
     fn local_roundtrip_redaction_and_tombstone() {
@@ -1424,6 +1518,40 @@ mod tests {
         assert!(s.inner.lock().unwrap().next_attempt > now());
     }
     #[test]
+    fn large_memory_backup_can_be_restored_reopened_and_sent() {
+        let (dir, service) = service();
+        let mut document = service.inner.lock().unwrap().disk.document.clone();
+        for n in 0..3000 {
+            let id = format!("m-{n}");
+            document.brain.memories.insert(id.clone(), Default::default());
+            document.memories.push(Memory {
+                id,
+                text: "鱼".repeat(1900),
+                at: 1,
+                deleted: false,
+            });
+        }
+        let exported = serde_json::to_vec_pretty(&backup(&document)).unwrap();
+        assert!(exported.len() > 16 * 1024 * 1024);
+        let restored = decode_backup(&exported).unwrap();
+        let data = json!({"document":restored});
+        service.record("restore", data.clone()).unwrap();
+
+        let reopened = Service::new(dir.path(), json!({})).unwrap();
+        let state = reopened.inner.lock().unwrap();
+        assert_eq!(state.disk.document.memories.len(), 3000);
+        assert_eq!(state.disk.document.brain.memories.len(), 3000);
+        let pending = [
+            Operation { id: "import".into(), kind: "restore".into(), data },
+            Operation { id: "pat".into(), kind: "care".into(), data: json!({"action":"pat"}) },
+        ];
+        let batch = pending_batch(&pending).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, "import");
+        assert!(serde_json::to_vec(&batch).unwrap().len() > 8 * 1024 * 1024);
+        assert_eq!(pending_batch(&pending[1..]).unwrap()[0].id, "pat");
+    }
+    #[test]
     fn multiple_large_offline_imports_fit_in_successive_sync_requests() {
         let (_dir, s) = service();
         let mut document = s.inner.lock().unwrap().disk.document.clone();
@@ -1540,7 +1668,7 @@ mod tests {
         assert!(!text.contains("progress"));
     }
     #[test]
-    fn byte_limited_recent_window_does_not_requeue_pruned_history_forever() {
+    fn large_recent_window_retains_messages_without_requeueing() {
         let (dir, s) = service();
         let messages:Vec<Value>=(0..300).map(|n|json!({"id":format!("full-{n}"),"session":"thread","role":"user","text":"鱼".repeat(6000),"at":n+1})).collect();
         s.history.store(&messages, &[]).unwrap();
@@ -1558,13 +1686,7 @@ mod tests {
             s.scan_history_from(dir.path()).unwrap();
         }
         let before = s.status().unwrap();
-        assert!(
-            before["document"]["conversations"]
-                .as_array()
-                .unwrap()
-                .len()
-                < 500
-        );
+        assert_eq!(before["document"]["conversations"].as_array().unwrap().len(), 300);
         assert_eq!(before["history"]["archived"], 300);
         for _ in 0..3 {
             s.scan_history_from(dir.path()).unwrap();

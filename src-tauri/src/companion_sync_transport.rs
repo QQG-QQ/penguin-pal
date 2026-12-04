@@ -148,9 +148,6 @@ pub fn exchange(server: &Server, password: Option<&str>, request: &Value) -> Res
         return Err("服务器身份验证未完成。".into());
     }
     let bytes = serde_json::to_vec(request).map_err(|_| "同步数据无法编码。")?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return Err("本次同步数据超过 8 MB。".into());
-    }
     let mut channel = session
         .channel_session()
         .map_err(|_| "无法建立同步通道。")?;
@@ -167,13 +164,9 @@ pub fn exchange(server: &Server, password: Option<&str>, request: &Value) -> Res
         .map_err(|_| "同步发送中断；数据保留待重试。")?;
     channel.send_eof().map_err(|_| "同步发送中断。")?;
     let mut output = Vec::new();
-    Read::by_ref(&mut channel)
-        .take(8 * 1024 * 1024 + 1)
+    channel
         .read_to_end(&mut output)
         .map_err(|_| "同步接收中断；下次会去重重试。")?;
-    if output.len() > 8 * 1024 * 1024 {
-        return Err("服务器响应超过安全上限。".into());
-    }
     channel.wait_close().map_err(|_| "无法确认同步结果。")?;
     if channel.exit_status().map_err(|_| "无法读取服务器状态。")? != 0 {
         return Err("服务器同步失败；需要 Python 3 和当前账号目录的读写权限。".into());

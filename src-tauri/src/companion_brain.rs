@@ -289,7 +289,6 @@ impl Brain {
     }
     pub fn valid(&self) -> bool {
         self.config.valid()
-            && self.memories.len() <= 2000
             && self.experiences.len() <= MAX_EXPERIENCES
             && self.experiences.iter().filter(|event| event.important).count() <= MAX_IMPORTANT_EXPERIENCES
             && self.experiences.iter().enumerate().all(|(index, event)| {

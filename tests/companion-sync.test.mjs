@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {mkdtemp,mkdir,readFile,readdir,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
 import {capture,visibleMessage,redact} from '../src-tauri/resources/companion/conversation-events.mjs'
 
 test('visible messages exclude tools and subagents, redact secrets and deduplicate hook retries',async()=>{
@@ -51,4 +53,28 @@ test('older relevant preferences are recalled ahead of unrelated recent notes',a
     const result=await capture(root,{hook_event_name:'UserPromptSubmit',session_id:'s',turn_id:'t',prompt:'你还记得我喜欢什么口味的小鱼吗'})
     assert.match(result.hookSpecificOutput.additionalContext,/清淡的小鱼/)
   }finally{await rm(root,{recursive:true,force:true})}
+})
+
+test('a large memory archive still supports hook capture and chat recall',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'penguin-large-recall-'))
+  try {
+    const preference='我喜欢清淡的小鱼'
+    const memories=[{id:'preference',text:preference,deleted:false,at:1},
+      ...Array.from({length:3000},(_,n)=>({id:`archive-${n}`,text:'档'.repeat(1900),deleted:false,at:1}))]
+    const document={schema:1,updatedAt:1,pet:{mood:70},memories,conversations:[]}
+    const snapshot=JSON.stringify({capture:true,document})
+    assert.ok(Buffer.byteLength(snapshot)>16*1024*1024)
+    await mkdir(join(root,'sync'))
+    await writeFile(join(root,'sync/local.json'),snapshot)
+
+    const prompt='你还记得我喜欢什么口味的小鱼吗'
+    const result=await capture(root,{hook_event_name:'UserPromptSubmit',session_id:'s',turn_id:'t',prompt})
+    assert.match(result.hookSpecificOutput.additionalContext,/清淡的小鱼/)
+    assert.equal((await readdir(join(root,'conversations'))).length,1)
+
+    const bridge=fileURLToPath(new URL('../src-tauri/resources/companion/chat-engine.mjs',import.meta.url))
+    const chat=spawnSync(process.execPath,[bridge],{input:JSON.stringify({action:'recall',document,prompt,at:1}),encoding:'utf8'})
+    assert.equal(chat.status,0,chat.stderr)
+    assert.match(chat.stdout,/清淡的小鱼/)
+  } finally {await rm(root,{recursive:true,force:true})}
 })

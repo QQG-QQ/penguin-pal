@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +106,45 @@ class SyncScenarios(unittest.TestCase):
         self.assertEqual(result["petId"], source["petId"])
         self.assertEqual(result["pet"]["energy"], 12)
         self.assertEqual(result["memories"], source["memories"])
+
+    def test_large_archive_crosses_ssh_payload_limits_and_remains_writable(self):
+        home = Path(self.folder.name)
+        self.root = home / ".local/share/penguinpal-sync/v1"
+        source = server.initial({}, NOW)
+        source["memories"] = [
+            {"id": f"m-{n}", "text": "鱼" * 1900, "at": NOW, "deleted": False}
+            for n in range(2200)
+        ]
+        source["brain"] = server.brain_default()
+        source["brain"]["memories"] = {m["id"]: server.meta_default() for m in source["memories"]}
+        source["conversations"] = [
+            {"id": f"c-{n}", "session": "s", "role": "user", "text": "散步", "at": NOW + n}
+            for n in range(500)
+        ]
+        request = {"protocol": 1, "namespace": "pet", "device": "A", "claim": True,
+                   "seed": {}, "operations": [op("restore", "restore", document=source)]}
+        payload = json.dumps(request, ensure_ascii=False).encode()
+        self.assertGreater(len(payload), 8 * 1024 * 1024)
+        result = subprocess.run(
+            [sys.executable, "-B", spec.origin], input=payload, capture_output=True, check=True,
+            env={**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1"},
+        )
+        self.assertGreater(len(result.stdout), 8 * 1024 * 1024)
+        self.assertEqual(json.loads(result.stdout)["acknowledged"], ["restore"])
+
+        seed = self.sync("B", operations=[
+            op("manual", "memory", id="new", text="新的记忆", deleted=False),
+            op("learn", "social", type="history", sourceId="source", source={
+                "id": "source", "session": "s", "role": "user", "text": "喜欢海边散步", "at": NOW
+            }, memories=[dict(kind="preference", key="walk", text="喜欢海边散步", quote="喜欢海边散步")],
+                delta=0),
+        ], now=NOW + 1000)["document"]
+        self.assertEqual(len(seed["memories"]), 2202)
+        self.assertEqual(len(seed["brain"]["memories"]), 2201)
+        self.assertEqual(len(seed["conversations"]), 500)
+        with self.assertRaises(ValueError):
+            self.sync("B", [op("invalid-entry", "memory", id="bad", text="鱼" * 2001, deleted=False)])
+        self.assertEqual(len(self.sync("B", now=NOW + 1000)["document"]["memories"]), 2202)
 
     def test_bubble_history_stays_visible_when_local_pet_joins_existing_identity(self):
         local = server.initial({}, NOW)
@@ -383,6 +425,75 @@ class BrainScenarios(unittest.TestCase):
         self.assertEqual(item["at"], old_at)
         self.assertEqual(doc["brain"]["memories"][item["id"]]["reinforcedAt"], NOW)
         self.assertAlmostEqual(doc["brain"]["memories"][item["id"]]["strength"], .6)
+
+
+class IncrementalSyncScenarios(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+
+    def sync(self, *, base=None, seed=None, operations=(), device="A", protocol=2):
+        request = {"protocol": protocol, "namespace": "pet", "device": device,
+                   "claim": True, "seed": seed, "operations": list(operations)}
+        if protocol == 2:
+            request["base"] = base
+        return server.sync(self.folder.name, request, NOW)
+
+    def test_large_archive_returns_only_changed_records_and_retries_from_the_same_cursor(self):
+        seed = server.initial({}, NOW)
+        seed["memories"] = [{"id": f"m-{n}", "text": "鱼" * 1900, "at": NOW, "deleted": False}
+                            for n in range(2200)]
+        seed["conversations"] = [{"id": f"msg-{n}", "session": "s", "role": "user",
+                                  "text": "聊天", "at": NOW - 500 + n} for n in range(500)]
+        self.assertEqual(self.sync(), {"needsSeed": True})
+        initial = self.sync(seed=seed)
+        self.assertGreater(len(json.dumps(initial["document"], ensure_ascii=False).encode()), 8 * 1024 * 1024)
+        base = {"petId": seed["petId"], "revision": 0, "cursor": initial["cursor"]}
+        self.assertEqual(self.sync(base=base)["changes"], {})
+
+        operations = [
+            op("delete", "memory", id="m-0", text="", deleted=True),
+            op("update", "memory", id="m-1", text="新的口味", deleted=False),
+            op("add", "memory", id="new", text="一起去散步", deleted=False),
+            op("chat", "conversation", id="new-chat", session="s", role="user", text="出门啦", at=NOW),
+        ]
+        delta = self.sync(base=base, device="B", operations=operations)
+        self.assertNotIn("document", delta)
+        self.assertLess(len(json.dumps(delta, ensure_ascii=False).encode()), 2048)
+        changes = delta["changes"]
+        self.assertEqual(set(changes["memories"]), {"m-0", "m-1", "new"})
+        self.assertTrue(changes["memories"]["m-0"][0][1]["deleted"])
+        self.assertEqual(changes["memories"]["m-1"][0][1]["text"], "新的口味")
+        self.assertEqual(changes["conversations"]["msg-0"], [])
+        self.assertEqual(changes["conversations"]["new-chat"][0][0], 499)
+        self.assertEqual(self.sync(base=base, device="B", operations=operations), delta)
+        self.assertEqual(self.sync(base=base)["changes"], changes)
+        current = {**base, "revision": 4, "cursor": delta["cursor"]}
+        self.assertEqual(self.sync(base=current)["changes"], {})
+        self.assertEqual(self.sync()["document"]["revision"], 4)
+
+    def test_legacy_writes_are_included_in_next_delta(self):
+        first = self.sync(seed={})
+        base = {"petId": first["document"]["petId"], "revision": 0, "cursor": first["cursor"]}
+        self.sync(protocol=1, operations=[op("legacy-add", "memory", id="old", text="旧记忆", deleted=False)])
+        self.sync(protocol=1, operations=[op("legacy-update", "memory", id="old", text="新内容", deleted=False)])
+        delta = self.sync(base=base)
+        self.assertNotIn("document", delta)
+        self.assertEqual(delta["changes"]["memories"]["old"][0][1]["text"], "新内容")
+        self.assertEqual(delta["cursor"]["generation"], base["cursor"]["generation"])
+        self.assertEqual(delta["changes"]["document"]["revision"], [2])
+
+    def test_invalid_base_and_future_cursor_cannot_commit_operations(self):
+        first = self.sync(seed={})
+        base = {"petId": first["document"]["petId"], "revision": 0, "cursor": first["cursor"]}
+        operation = op("pending", "memory", id="pending", text="待同步", deleted=False)
+        with self.assertRaises(ValueError):
+            self.sync(base={**base, "petId": "another-pet"}, operations=[operation])
+        future = {**first["cursor"], "sequence": 1}
+        with self.assertRaises(ValueError):
+            self.sync(base={**base, "cursor": future}, operations=[operation])
+        self.assertEqual(self.sync(base=base)["changes"], {})
+        self.assertEqual(self.sync(base=base, operations=[operation])["acknowledged"], ["pending"])
 
 
 if __name__ == "__main__":
