@@ -74,7 +74,7 @@ async function syncTick(){
 }
 function syncRecord(action:string,payload:unknown){if(native)void invoke<SyncView>('companion_sync',{action,payload}).then(value=>receiveSync(value)).catch(e=>{error.value='陪伴数据保存失败：'+String(e)})}
 const menu = ref(false), expanded = ref(false), food = ref(false), message = ref(''), error = ref('')
-const tools=ref(false),safeMode=ref(false),dock=ref<DockEdge>('none'),dockHidden=ref(false)
+const tools=ref(false),toolsFromChat=ref(false),safeMode=ref(false),dock=ref<DockEdge>('none'),dockHidden=ref(false)
 const codexStatus = ref('idle'), lastEvent = ref(0), connected = ref(false), visible = ref(true)
 const llmProvider = ref('codex')
 const deepSeek = computed(() => llmProvider.value === 'deepseek')
@@ -277,8 +277,12 @@ async function layoutPanel() {
   finally{layingOut=false}
 }
 async function toggleMenu(open=!menu.value){if(open)await showDock(false);menu.value=open;food.value=false;if(!open){tools.value=false;chatOpen.value=false;}await layoutPanel();if(!open){await refreshGeometry();dockHideAt=Date.now()+1600}}
-async function openTools(){await save();await showDock(false);tools.value=true;chatOpen.value=false;menu.value=true;await layoutPanel()}
-async function closeTools(){tools.value=false;await layoutPanel()}
+async function openTools(){await save();await showDock(false);toolsFromChat.value=chatOpen.value;tools.value=true;chatOpen.value=false;menu.value=true;await layoutPanel()}
+async function closeTools(){
+  if(toolsFromChat.value){await openChat();return}
+  tools.value=false
+  await layoutPanel()
+}
 async function expandPanel(value:boolean){expanded.value=value;await layoutPanel()}
 async function preferencesChanged(patch:Partial<Preferences>) {
   if(patch.personality!==undefined)syncRecord('personality',{value:patch.personality})
@@ -520,9 +524,9 @@ onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',
       <div v-if="food" class="food-picker"><strong>给{{petName}}一点小鱼</strong><p>饥饿 {{Math.round(state.hunger)}} · 体力 {{Math.round(state.energy)}}</p><button @click="interact('feed');food=false">喂小鱼</button><button @click="food=false">下次再喂</button></div>
     </div>
     <div v-if="menu" class="panel-host" :style="{left:`${panel.x}px`,top:`${panel.y}px`}" @contextmenu.stop.prevent>
-      <CompanionChat v-if="chatOpen" :native="native" :view="syncView" :session="chatSession" :visual="visualBoard" :reference="companionArtwork('idle').src" @visual="receiveVisual" :allow-work-chat="state.preferences.allowWorkChat" @work-chat="preferencesChanged({allowWorkChat:$event})" @close="toggleMenu(false)" @received="receiveChat" @tools="openTools"/>
-      <CompanionDiagnostics v-else-if="tools" :native="native" :allow-work-chat="state.preferences.allowWorkChat" @work-chat="preferencesChanged({allowWorkChat:$event})" @close="closeTools" @safe="setSafety" @sync="receiveSync" @chat="receiveChat"/>
-      <CompanionPanel v-else :state="state" :packs="packs" :native="native" :importing="importing" :system-reduced="reduce" :codex-enabled="!deepSeek" :pet-name="petName" @import-pack="importPack" @refresh-packs="refreshPacks" @pack-folder="openPackFolder" :music-status="musicLabel" :status="statusLabel" :connection="`${relationship(state.affection)} · ${connection}`" :expanded="expanded" @close="toggleMenu(false)" @expand="expandPanel" @care="interact" @action="requestAction" @performance="requestPerformance" @codex="openCodex" @chat="openChat" @preference="preferencesChanged" @hide="hidePet" @quit="quit" @install="installHooks" @snap="snap" @tools="openTools"/>
+      <CompanionChat v-if="chatOpen||(tools&&toolsFromChat)" v-show="chatOpen" :active="chatOpen" :native="native" :view="syncView" :session="chatSession" :visual="visualBoard" @close="toggleMenu(false)" @received="receiveChat" @tools="openTools"/>
+      <CompanionDiagnostics v-if="tools" :native="native" :from-chat="toolsFromChat" :view="syncView" :visual="visualBoard" :reference="companionArtwork('idle').src" :allow-work-chat="state.preferences.allowWorkChat" @visual="receiveVisual" @work-chat="preferencesChanged({allowWorkChat:$event})" @close="closeTools" @safe="setSafety" @sync="receiveSync" @chat="receiveChat"/>
+      <CompanionPanel v-else-if="!chatOpen" :state="state" :packs="packs" :native="native" :importing="importing" :system-reduced="reduce" :codex-enabled="!deepSeek" :pet-name="petName" @import-pack="importPack" @refresh-packs="refreshPacks" @pack-folder="openPackFolder" :music-status="musicLabel" :status="statusLabel" :connection="`${relationship(state.affection)} · ${connection}`" :expanded="expanded" @close="toggleMenu(false)" @expand="expandPanel" @care="interact" @action="requestAction" @performance="requestPerformance" @codex="openCodex" @chat="openChat" @preference="preferencesChanged" @hide="hidePet" @quit="quit" @install="installHooks" @snap="snap" @tools="openTools"/>
     </div>
     <p v-if="error" class="notice" role="alert" @click="error=''">{{error}}</p>
   </main>

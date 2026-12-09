@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref} from 'vue'
+import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import QRCode from 'qrcode'
 import {defaultVisualSettings,starterWorkflow,managedWorkflow,wechatMemeStyle,animeReferenceStyle,type VisualBoard} from '../lib/companionVisual'
-const props=defineProps<{native:boolean;board:VisualBoard|null;reference:string}>()
+const props=defineProps<{section:'images'|'wechat'|null;native:boolean;board:VisualBoard|null;reference:string}>()
 const emit=defineEmits<{changed:[VisualBoard]}>()
 const draft=ref(defaultVisualSettings()),busy=ref(false),error=ref(''),info=ref(''),qr=ref(''),loginStatus=ref(''),code=ref('')
 const models=ref<string[]>([]),model=ref('')
 const tokens={prompt:'{{prompt}}',seed:'{{seed}}',image:'{{image}}'}
-let disposed=false,loginTimer:number|undefined,loginGeneration=0
+let disposed=false,loaded=false,loginTimer:number|undefined,loginGeneration=0
 const recovery=computed(()=>{const w=props.board?.wechat;return (w?.processing??0)+(w?.sending??0)+(w?.failed??0)+(w?.uncertain??0)+(w?.imagesUncertain??0)})
 const runtimeLabels:Record<string,string>={missing:'尚未安装',installing:'正在安装，请稍候',stopped:'已安装，绘图时自动启动',starting:'后台启动中',running:'后台运行中',unavailable:'当前环境不支持内置安装',busy:'正在检查'}
 const loginLabels:Record<string,string>={wait:'请使用微信扫描二维码',scaned:'已扫码，请在微信确认',need_verifycode:'请填写微信显示的配对码',verify_code_blocked:'配对码尝试受限，请稍后重新扫码',expired:'二维码已过期，请重新获取',binded_redirect:'该账号已有绑定，请按微信提示处理',confirmed:'微信已连接'}
@@ -35,12 +35,18 @@ async function pollLogin(generation:number){
 }
 async function login(){await run(async()=>{const generation=++loginGeneration;window.clearTimeout(loginTimer);const result=await call('visualLogin');if(disposed||generation!==loginGeneration)return;qr.value=await QRCode.toDataURL(result.url,{width:220,margin:2,errorCorrectionLevel:'M'});loginStatus.value='wait';code.value='';void pollLogin(generation)})}
 async function disconnect(){++loginGeneration;window.clearTimeout(loginTimer);await run(async()=>{accept(await call('visualDisconnect'));qr.value='';loginStatus.value='';info.value='已清除本机微信授权。已发出的消息无法撤回。'})}
-onMounted(()=>{if(props.native)void run(async()=>accept(await call('visualStatus')))})
+watch(()=>props.section,section=>{
+  if(section&&props.native&&!loaded)void run(async()=>{
+    accept(await call('visualStatus'))
+    loaded=true
+  })
+},{immediate:true})
 onBeforeUnmount(()=>{disposed=true;++loginGeneration;window.clearTimeout(loginTimer)})
 </script>
 
 <template>
-  <details class="visual-settings"><summary>表情包、心情卡与微信</summary>
+  <section class="visual-settings" :aria-label="section==='wechat'?'微信私聊':'图片与表情'">
+    <div v-if="section==='images'">
     <small>让企鹅结合性格、心情和当前聊天选择普通聊天表情包，不要求画成桌宠。文字先回复，图片完成后附在同一条消息下。</small>
     <p class="hint">桌宠内置绘图：{{runtimeLabels[board?.runtime?.state??'missing']??board?.runtime?.state}}<small v-if="board?.runtime?.state==='installing'">安装进度 {{board.runtime.install?.progress??0}}%。组件与模型约占数 GB，不会安装到共享源码仓库。</small><small v-if="board?.runtime?.root">组件目录：{{board.runtime.root}}</small></p>
     <div class="actions"><button :disabled="busy||!native||board?.runtime?.state==='installing'" @click="run(async()=>accept(await call('visualRuntimeInstall')))">{{board?.runtime?.installed?'修复绘图组件':'安装内置绘图组件与模型'}}</button><button :disabled="busy||!native||!board?.runtime?.installed" @click="useManaged">使用内置快速绘图</button><button v-if="['running','starting'].includes(board?.runtime?.state??'')" :disabled="busy||board?.job.state==='drawing'" @click="run(async()=>accept(await call('visualRuntimeStop')))">停止后台并释放内存</button></div>
@@ -70,7 +76,9 @@ onBeforeUnmount(()=>{disposed=true;++loginGeneration;window.clearTimeout(loginTi
       <small>CPU 出图可能较慢，首次绘图还需载入模型。文字会先回复；组件与模型由桌宠单独管理，空闲后释放内存，不占单个 EXE。</small>
     </details>
     <div class="actions"><button :disabled="busy||!native" @click="run(async()=>{await call('visualOpenFolder')})">打开本机图库</button><button v-if="board?.job.state==='drawing'" :disabled="busy" @click="run(async()=>emit('changed',await call('visualCancel')))">取消这次绘图</button></div>
-    <details><summary>微信私聊</summary>
+    <p v-if="board?.error" class="warning" role="status">{{board.error}}</p>
+    </div>
+    <div v-else-if="section==='wechat'">
       <small>扫码后只回应绑定主人的文字消息，沿用桌宠的记忆、心情和性格。启用绘图后可回传生成图片。二维码在本机生成，授权凭据受当前 Windows 用户保护。</small>
       <p v-if="board?.wechat.connected" class="hint">已绑定 {{board.wechat.account}}<small>待处理 {{board.wechat.queued??0}} 条</small></p>
       <small v-if="board?.wechat.receive?.polledAt">最近收信检查 {{new Date(board.wechat.receive.polledAt).toLocaleTimeString()}} · 收到 {{board.wechat.receive.received??0}} 条，接收 {{board.wechat.receive.accepted??0}} 条</small>
@@ -80,10 +88,10 @@ onBeforeUnmount(()=>{disposed=true;++loginGeneration;window.clearTimeout(loginTi
       <div v-if="qr" class="qr"><img :src="qr" alt="微信绑定二维码"/><small>{{loginLabels[loginStatus]||loginStatus}}</small></div>
       <div v-if="loginStatus==='need_verifycode'"><label class="field">微信配对码<input v-model="code" inputmode="numeric" maxlength="12" autocomplete="off"/></label><button :disabled="!code.trim()" @click="pollLogin(loginGeneration)">提交配对码</button></div>
       <button v-if="qr&&['expired','verify_code_blocked','binded_redirect'].includes(loginStatus)" :disabled="busy" @click="login">重新获取二维码</button>
-    </details>
+    </div>
     <p v-if="error" class="warning" role="alert">{{error}}</p><p v-if="info" class="hint" role="status">{{info}}</p>
-  </details>
+  </section>
 </template>
 <style scoped>
-.visual-settings{font-size:11px;line-height:1.7}summary{cursor:pointer;font-weight:600}small{display:block;color:#53758a;line-height:1.6;margin:6px 0}.field{display:flex;flex-direction:column;gap:4px}label{display:flex;gap:5px;margin:9px 0}input:not([type=checkbox]),textarea,select{width:100%;font:inherit;padding:8px;border:1px solid #b3cfde;border-radius:9px;background:white;color:#173c56}input[type=file]{font-size:10px}button{border:1px solid #b3cfde;border-radius:10px;background:white;color:#234b63;padding:7px 10px}button:disabled{opacity:.5}.actions{display:flex;align-items:center;gap:6px;margin:10px 0;flex-wrap:wrap}.numbers{display:flex;gap:10px}.numbers label{flex:1;min-width:0}.hint,.warning{margin:8px 0;padding:9px;border-radius:9px;overflow-wrap:anywhere}.hint{background:#e2f4ef;color:#286650}.warning{background:#fff0e5;color:#8d4a28}details details{margin-top:10px}.qr{text-align:center}.qr img{width:200px;max-width:100%;border-radius:10px}textarea{resize:vertical}
+.visual-settings{font-size:12px;line-height:1.7}summary{cursor:pointer;font-weight:600}small{display:block;color:#adcede;line-height:1.6;margin:6px 0}.field{display:flex;flex-direction:column;gap:4px}label{display:flex;gap:5px;margin:9px 0}input:not([type=checkbox]),textarea,select{box-sizing:border-box;width:100%;font:inherit;padding:8px;border:1px solid #3a657e;border-radius:7px;background:#092335;color:#eef8ff}input[type=file]{font-size:11px}button{border:0;border-radius:8px;background:#24516d;color:#edf8ff;padding:7px 10px;font:inherit;cursor:pointer}button:disabled{opacity:.5;cursor:default}.actions{display:flex;align-items:center;gap:6px;margin:10px 0;flex-wrap:wrap}.numbers{display:flex;gap:10px}.numbers label{flex:1;min-width:0}.hint,.warning{margin:8px 0;padding:9px;border-radius:9px;overflow-wrap:anywhere}.hint{background:#194e56;color:#d5f4ed}.warning{background:#67402e;color:#ffe3c8}.qr{text-align:center}.qr img{width:200px;max-width:100%;border-radius:10px}textarea{resize:vertical}
 </style>

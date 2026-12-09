@@ -1,22 +1,18 @@
 <script setup lang="ts">
 import {onBeforeUnmount,onMounted,ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-import type {ChatView,SyncDocument,SyncServer,SyncView} from '../lib/companionSync'
-import CompanionMind from './CompanionMind.vue'
-defineProps<{native:boolean;allowWorkChat:boolean}>()
-const emit=defineEmits<{changed:[SyncView,boolean];chat:[ChatView];workChat:[boolean]}>()
+import type {SyncDocument,SyncServer,SyncView} from '../lib/companionSync'
+const emit=defineEmits<{changed:[SyncView,boolean]}>()
 const view=ref<SyncView>(),host=ref(''),port=ref(22),username=ref(''),password=ref(''),namespace=ref('my-penguin')
-const fingerprint=ref(''),known=ref(false),trusted=ref(false),busy=ref(false),error=ref(''),info=ref(''),memory=ref(''),reason=ref('')
+const fingerprint=ref(''),known=ref(false),trusted=ref(false),busy=ref(false),error=ref(''),info=ref('')
 const preview=ref<{memories:number|null;conversations:number|null;mood:number|null;aiTools:boolean;aiToolsLocked:boolean}>()
 const archiveQuery=ref(''),archiveMessages=ref<SyncDocument['conversations']>([]),archiveOpen=ref(false)
-const sourceOf=(text:string)=>[...text.matchAll(/来源：([A-Za-z0-9_-]{1,80})/g)].pop()?.[1]
-async function searchArchive(sourceId=''){await run(async()=>{archiveOpen.value=true;archiveMessages.value=(await call('history',{query:archiveQuery.value,sourceId})).messages;if(!archiveMessages.value.length)info.value=sourceId?'本机没有这条历史原文。记忆已保留原话依据、时间和来源；较早原文可在采集电脑查找。':'没有找到匹配的已收录对话。'})}
+async function searchArchive(){await run(async()=>{archiveOpen.value=true;archiveMessages.value=(await call('history',{query:archiveQuery.value})).messages;if(!archiveMessages.value.length)info.value='没有找到匹配的已收录对话。'})}
 let timer:number|undefined,disposed=false
 const server=():SyncServer=>({host:host.value.trim(),port:Number(port.value),username:username.value.trim(),namespace:namespace.value.trim(),fingerprint:fingerprint.value})
 function clearPin(){fingerprint.value='';known.value=false;trusted.value=false}
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_sync',{action,payload})}
 function receive(value:SyncView,apply=false){if(disposed)return;view.value=value;emit('changed',value,apply)}
-function receiveMind(value:ChatView){receive(value.status);if(value.reply)emit('chat',value)}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work()}catch(e){error.value=String(e)}finally{busy.value=false}}
 async function refresh(){try{receive(await call('status'))}catch(e){error.value=String(e)}}
 async function probe(){const result=await call('probe',server());fingerprint.value=result.fingerprint;known.value=result.known;trusted.value=result.known}
@@ -40,8 +36,6 @@ async function importData(){
     else info.value='备份已导入。'
   })
 }
-async function addMemory(){if(!memory.value.trim())return;await action('memory',{text:memory.value});if(!error.value)memory.value=''}
-async function mood(delta:number){await action('mood',{delta,reason:reason.value});if(!error.value)reason.value=''}
 onMounted(async()=>{
   await refresh()
   if(view.value?.server){const s=view.value.server;host.value=s.host;port.value=s.port;username.value=s.username;namespace.value=s.namespace;fingerprint.value=s.fingerprint;trusted.value=true}
@@ -74,15 +68,7 @@ onBeforeUnmount(()=>{disposed=true;password.value='';window.clearInterval(timer)
     <p v-if="view?.captureWarning" class="error">对话联动收件队列曾满；自动扫描会从可读取的本机记录补收。</p>
     <div class="buttons"><button :disabled="busy" @click="install">安装 / 更新实时对话联动</button><button :disabled="busy||!view?.capture" @click="backfill">立即扫描下一批历史</button></div>
     <details><summary>已保存 {{view?.document.conversations.length??0}} 条 · 查看最近对话</summary><div class="history"><p v-for="m in view?.document.conversations.slice(-20)" :key="m.id"><b>{{m.role==='user'?'你':'助手'}} · {{new Date(m.at).toLocaleString()}}</b>{{m.text}}</p></div></details>
-    <h3>陪伴记忆与心情</h3>
-    <CompanionMind :view="view" :native="native" :allow-work-chat="allowWorkChat" @work-chat="emit('workChat',$event)" @received="receiveMind"/>
-    <textarea v-model="memory" rows="2" maxlength="2000" placeholder="记住一个喜好、约定或共同经历"/>
-    <button :disabled="busy||!memory.trim()" @click="addMemory">记下来</button>
-    <div class="memories"><div v-for="m in view?.document.memories.filter(m=>!m.deleted).slice(-20)" :key="m.id"><span>{{m.text}}</span><button v-if="sourceOf(m.text)" :disabled="busy" @click="searchArchive(sourceOf(m.text))">查原文</button><button :disabled="busy" @click="action('forget',{id:m.id})">遗忘</button></div></div>
     <details :open="archiveOpen"><summary>查找已收录的历史原文</summary><input v-model="archiveQuery" maxlength="100" placeholder="关键词；留空查看最新 30 条" @keydown.enter.prevent="searchArchive()"/><button :disabled="busy" @click="searchArchive()">查找</button><div class="history"><p v-for="m in archiveMessages" :key="m.id"><b>{{m.role==='user'?'你':'助手'}} · {{m.at?new Date(m.at).toLocaleString():'时间未知'}} · {{m.session.slice(0,8)}}</b>{{m.text}}</p></div></details>
-    <p>当前心情 {{Math.round(view?.document.pet.mood??70)}} · {{view?.document.pet.moodReason||'平稳陪伴'}}</p>
-    <input v-model="reason" maxlength="400" placeholder="记录这次心情变化的原因"/>
-    <div class="buttons"><button :disabled="busy" @click="mood(5)">开心了一点</button><button :disabled="busy" @click="mood(-5)">有点低落</button></div>
     <h3>导入与导出</h3>
     <small>备份包含宠物状态、记忆、心情、近期对话和桌宠管理的 AI 工具配置。AI 工具配置经 Windows 加密，可由导出时的 Windows 用户恢复。导入会合并记录并恢复养成数值。</small>
     <div class="buttons"><button :disabled="busy" @click="exportData">导出备份</button><button :disabled="busy" @click="previewImport">选择备份导入</button></div>
@@ -96,5 +82,5 @@ onBeforeUnmount(()=>{disposed=true;password.value='';window.clearInterval(timer)
   </div>
 </template>
 <style scoped>
-.sync{font-size:12px;line-height:1.7}.sync label{display:block;margin:9px 0;color:#c6e2f1}.sync input:not([type=checkbox]),textarea{box-sizing:border-box;width:100%;padding:9px;background:#092335;color:#eef8ff;border:1px solid #3a657e;border-radius:7px;font:inherit}.row,.buttons,.mode{display:flex;gap:8px}.row label{flex:1;min-width:0}.buttons{margin:12px 0;flex-wrap:wrap}.mode{align-items:center;margin-bottom:16px}.mode span,small,.note{font-size:10px;color:#adcede}button{border:0;border-radius:7px;padding:8px 10px;background:#24516d;color:#eff9ff;cursor:pointer;font:inherit}button:disabled{opacity:.45;cursor:default}.primary,.selected{background:#67c9eb;color:#092a3d}h3{font-size:13px;margin:20px 0 8px}.status,.pin{padding:10px;background:#163d52;border-radius:8px;overflow-wrap:anywhere}.pin code{font-size:10px;user-select:text}.check{display:flex!important;gap:6px;align-items:center}input[type=checkbox]{accent-color:#67c9eb}.error{background:#67402e;color:#ffe3c8;padding:10px;border-radius:8px}.history{max-height:250px;overflow:auto;user-select:text}.history p{white-space:pre-wrap;overflow-wrap:anywhere;border-bottom:1px solid #436075;padding:8px 0}.history b{display:block;color:#8bcceb;font-size:10px}.memories>div{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #436075}.memories span{flex:1;overflow-wrap:anywhere}.memories button{font-size:10px}summary{cursor:pointer;color:#a1d6ed}
+.sync{font-size:12px;line-height:1.7}.sync label{display:block;margin:9px 0;color:#c6e2f1}.sync input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:9px;background:#092335;color:#eef8ff;border:1px solid #3a657e;border-radius:7px;font:inherit}.row,.buttons,.mode{display:flex;gap:8px}.row label{flex:1;min-width:0}.buttons{margin:12px 0;flex-wrap:wrap}.mode{align-items:center;margin-bottom:16px}.mode span,small,.note{font-size:10px;color:#adcede}button{border:0;border-radius:7px;padding:8px 10px;background:#24516d;color:#eff9ff;cursor:pointer;font:inherit}button:disabled{opacity:.45;cursor:default}.primary,.selected{background:#67c9eb;color:#092a3d}h3{font-size:13px;margin:20px 0 8px}.status,.pin{padding:10px;background:#163d52;border-radius:8px;overflow-wrap:anywhere}.pin code{font-size:10px;user-select:text}.check{display:flex!important;gap:6px;align-items:center}input[type=checkbox]{accent-color:#67c9eb}.error{background:#67402e;color:#ffe3c8;padding:10px;border-radius:8px}.history{max-height:250px;overflow:auto;user-select:text}.history p{white-space:pre-wrap;overflow-wrap:anywhere;border-bottom:1px solid #436075;padding:8px 0}.history b{display:block;color:#8bcceb;font-size:10px}summary{cursor:pointer;color:#a1d6ed}
 </style>

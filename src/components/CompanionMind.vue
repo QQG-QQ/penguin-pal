@@ -3,12 +3,15 @@ import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import {mindConfig,emotionLabels,moodFace,type MindConfig} from '../lib/companionMind'
 import type {ChatRuntime,ChatView,SyncView} from '../lib/companionSync'
-const props=defineProps<{view:SyncView|null|undefined;native:boolean;allowWorkChat:boolean}>()
-const emit=defineEmits<{received:[ChatView];workChat:[boolean]}>()
-const busy=ref(false),error=ref(''),info=ref(''),tab=ref('outreach'),dirty=ref(false)
+const props=defineProps<{section:'model'|'memory'|'mood'|'outreach'|null;view:SyncView|null;native:boolean;allowWorkChat:boolean}>()
+const emit=defineEmits<{received:[ChatView];workChat:[boolean];sync:[SyncView]}>()
+const busy=ref(false),error=ref(''),info=ref(''),dirty=ref(false)
+const tab=computed(()=>props.section)
 const draft=ref(mindConfig());let original=mindConfig()
 watch(()=>props.view?.document.brain?.config,c=>{if(!dirty.value){original={...mindConfig(),...c};draft.value={...original}}},{immediate:true})
 const brain=computed(()=>props.view?.document.brain),face=computed(()=>moodFace(props.view?.document.pet.mood??70))
+const enabled=computed(()=>props.view?.document.social?.enabled??true)
+const proactive=computed(()=>props.view?.document.social?.proactive??false)
 const tendency=computed(()=>props.view?.tendency??null)
 const sceneLabels={working:'忙碌时',idle:'空闲时',after_work:'忙完后'}
 const habitLabels={wait:'安静陪伴',greet:'靠近问候',play:'轻松互动'}
@@ -23,16 +26,22 @@ const taskNames={reply:'回复聊天',manual:'准备手动气泡',interactive:'�
 const progress=computed(()=>runtime.value?.cancelling?'已取消，等待当前生成收尾':runtime.value?.queuedManual?`${runtime.value.active?taskNames[runtime.value.active]:'等待调度'}中，手动搭话已排队`:runtime.value?.active?`正在${taskNames[runtime.value.active]}…`:manualPending.value?'手动搭话已提交，等待调度':'')
 let runtimeTimer:ReturnType<typeof setInterval>|undefined,runtimeBusy=false,mounted=false
 async function refreshRuntime(){if(!props.native||runtimeBusy)return;runtimeBusy=true;try{const value=await call('runtime');if(mounted)runtime.value=value}catch{/* The action itself reports errors. */}finally{runtimeBusy=false}}
-onMounted(()=>{mounted=true;void loadLlm();void refreshRuntime();runtimeTimer=setInterval(()=>{void refreshRuntime()},500)})
+onMounted(()=>{mounted=true;if(props.native)void loadLlm();runtimeTimer=setInterval(()=>{if(tab.value==='outreach')void refreshRuntime()},500)})
 onBeforeUnmount(()=>{mounted=false;clearInterval(runtimeTimer);if(manualPending.value)void call('cancelOutreach').catch(()=>{})})
 const memories=computed(()=>[...(props.view?.document.memories??[])].filter(m=>!m.deleted&&(!query.value||m.text.includes(query.value))&&(filter.value==='all'||(brain.value?.memories[m.id]?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference'))===filter.value)).sort((a,b)=>order.value==='old'?a.at-b.at:b.at-a.at))
 const selected=ref<string>(),edit=ref({key:'',importance:.5,emotion:0,tags:'',kind:'recent'}),expected=ref('')
-const selectedMemory=computed(()=>props.view?.document.memories.find(m=>m.id===selected.value))
+const selectedMemory=computed(()=>props.view?.document.memories.find(m=>m.id===selected.value&&!m.deleted))
 watch(selected,id=>{const m=props.view?.document.memories.find(m=>m.id===id);if(m){expected.value=m.text;const meta=brain.value?.memories[m.id];edit.value={key:meta?.key??'',importance:meta?.importance??.5,emotion:meta?.emotion??0,tags:meta?.tags.join('、')??'',kind:meta?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference')}}})
 const candidates=ref<{id:string;session:string;role:string;text:string;at:number;name:string;checked:boolean}[]>([]),refined=ref<any>(),mode=ref<'import'|'enrich'>('import')
 const codexModels=ref<{model:string;displayName:string;description:string;isDefault:boolean}[]>([])
+const codexModel=ref('')
+watch(()=>brain.value?.config.model??'',(model,previous)=>{
+  if(previous===undefined||codexModel.value===previous)codexModel.value=model
+},{immediate:true})
 const llm=ref({provider:'codex',model:'',baseUrl:'https://api.deepseek.com/v1',hasKey:false}),apiKeyInput=ref('')
 const llmModels=ref<{model:string;displayName:string}[]>([])
+const sessions=ref<{id:string;name:string}[]>([]),selectedSession=ref('')
+const memoryInput=ref(''),moodReason=ref(''),originalMessages=ref<SyncView['document']['conversations']>()
 const numeric:Record<string,{key:keyof MindConfig;label:string;min:number;max:number;step?:number}[]>={
   outreach:[{key:'intervalMinutes',label:'随机检查间隔（分钟）',min:1,max:1440},{key:'cooldownMinutes',label:'搭话冷却（分钟，0可关闭）',min:0,max:1440},{key:'dailyLimit',label:'每日自动搭话上限',min:1,max:100},{key:'probability',label:'基础命中概率（%）',min:0,max:100},{key:'missBonus',label:'随机未命中加成（百分点）',min:0,max:100},{key:'bonusCap',label:'加成上限（百分点）',min:0,max:100},{key:'quietStart',label:'安静开始（小时）',min:0,max:23},{key:'quietEnd',label:'安静结束（小时，相同则关闭）',min:0,max:23},{key:'recentMinutes',label:'刚聊过多久内降低概率（分钟）',min:0,max:1440},{key:'distantMinutes',label:'隔多久后提高概率（分钟）',min:0,max:10080}],
   memory:[{key:'memoryHalfDays',label:'事件鲜活度半衰期（天）',min:1,max:3650},{key:'maxRecall',label:'每轮最多带入条数',min:1,max:24},{key:'recallChars',label:'每轮记忆总字数',min:200,max:12000},{key:'factsMax',label:'长期事实最多占几条',min:0,max:24},{key:'dailyMemories',label:'每天新增实时记忆上限',min:1,max:1000},{key:'evidence',label:'相关性门槛（0至1）',min:0,max:1,step:.05},{key:'freshnessWeight',label:'鲜活度权重',min:0,max:1,step:.05},{key:'importanceWeight',label:'重要度权重',min:0,max:1,step:.05},{key:'emotionWeight',label:'情绪权重',min:0,max:1,step:.05}],
@@ -41,6 +50,49 @@ const numeric:Record<string,{key:keyof MindConfig;label:string;min:number;max:nu
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work()}catch(e){error.value=String(e)}finally{busy.value=false}}
 async function action(type:string,data:Record<string,unknown>={}){const value:ChatView=await call('brain',{type,...data});emit('received',value);return value}
+async function syncAction(action:string,payload:unknown){
+  emit('sync',await invoke<SyncView>('companion_sync',{action,payload}))
+}
+async function setLearning(event:Event){
+  const input=event.target as HTMLInputElement
+  const next=input.checked
+  input.checked=enabled.value
+  await run(async()=>emit('received',await call('settings',{enabled:next,proactive:proactive.value})))
+}
+async function setProactive(event:Event){
+  const input=event.target as HTMLInputElement
+  const next=input.checked
+  input.checked=proactive.value
+  await run(async()=>emit('received',await call('settings',{enabled:enabled.value,proactive:next})))
+}
+async function learn(){
+  await run(async()=>{emit('received',await call('learn'));info.value='已处理下一批历史消息。'})
+}
+async function listSessions(){
+  await run(async()=>{sessions.value=(await call('sessions')).sessions;selectedSession.value='';if(!sessions.value.length)info.value='暂未找到可读取的聊天记录。'})
+}
+async function readSession(){
+  await run(async()=>{emit('received',await call('read',{threadId:selectedSession.value}));info.value='已带入选定会话的近期内容。'})
+}
+async function addMemory(){
+  await run(async()=>{await syncAction('memory',{text:memoryInput.value});memoryInput.value='';info.value='已保存记忆。'})
+}
+async function forgetMemory(id:string){
+  await run(async()=>{await syncAction('forget',{id});selected.value=undefined;originalMessages.value=undefined;info.value='已遗忘这条记忆。'})
+}
+const sourceId=computed(()=>[...(selectedMemory.value?.text??'').matchAll(/来源：([A-Za-z0-9_-]{1,80})/g)].pop()?.[1])
+watch(selected,()=>{originalMessages.value=undefined})
+async function findOriginal(){
+  const id=sourceId.value
+  if(!id)return
+  await run(async()=>{
+    originalMessages.value=(await call('history',{sourceId:id,query:''})).messages
+    if(!originalMessages.value?.length)info.value='本机没有保存这条历史原文。'
+  })
+}
+async function changeMood(delta:number){
+  await run(async()=>{await syncAction('mood',{delta,reason:moodReason.value});moodReason.value=''})
+}
 async function save(){await run(async()=>{const patch=Object.fromEntries(Object.entries(draft.value).filter(([k,v])=>v!==original[k as keyof MindConfig]));const value=await action('settings',{config:patch});dirty.value=false;original={...mindConfig(),...value.status.document.brain?.config};draft.value={...original};info.value='设置已保存，并进入现有同步队列。'})}
 async function rehearse(){if(rehearsing.value)return;rehearsing.value=true;error.value='';try{const value:ChatView=await call('rehearse');emit('received',value);preview.value=value.preview;info.value='演练只查看条件、动机和候选记忆；没有调用模型或发送气泡。'}catch(e){error.value=String(e)}finally{rehearsing.value=false}}
 async function outreach(){await run(async()=>{manualPending.value=true;try{const value:ChatView=await call('outreach');if(mounted){emit('received',value);info.value=value.reply?'已发出一轮气泡对话。':value.status.history?.outreachStatus??'本轮未发出。'}}finally{manualPending.value=false;void refreshRuntime()}})}
@@ -57,14 +109,58 @@ async function files(event:Event){await run(async()=>{const input=event.target a
 })}
 async function refine(enrich=false){await run(async()=>{mode.value=enrich?'enrich':'import';const sources=enrich?(props.view?.document.memories??[]).filter(m=>!m.deleted&&!brain.value?.memories[m.id]?.key).slice(0,8).map(m=>({id:m.id,session:'memory-refinement',role:'user',text:m.text.split('\n依据：')[0],at:m.at})):candidates.value.filter(c=>c.checked).map(({id,session,role,text,at})=>({id,session,role,text,at}));if(!sources.length||sources.length>8)throw Error('每批请选择1至8段资料。');refined.value=await call('previewMemories',{sources});info.value='提炼完成，请检查下方候选；尚未修改记忆。'})}
 async function loadLlm(){try{const value=await call('llmGet');llm.value={provider:value.provider,model:value.model,baseUrl:value.baseUrl,hasKey:value.hasKey}}catch{/* 读取失败时保持默认 Codex。 */}}
-async function saveLlm(){await run(async()=>{const value=await call('llmSet',{provider:llm.value.provider,model:llm.value.model,baseUrl:llm.value.baseUrl,apiKey:apiKeyInput.value});apiKeyInput.value='';llm.value={provider:value.provider,model:value.model,baseUrl:value.baseUrl,hasKey:value.hasKey};if(value.provider==='deepseek'){try{const list=await call('models');llmModels.value=list.models??[];if(!llm.value.model)llm.value.model=list.defaultModel??'deepseek-chat'}catch{}}info.value=value.provider==='deepseek'?`已切换到 DeepSeek（${value.model||'deepseek-chat'}）。`:'已切换到 Codex CLI。'})}
-async function loadModels(){await run(async()=>{if(llm.value.provider==='deepseek'){const saved=await call('llmSet',{provider:'deepseek',model:llm.value.model,baseUrl:llm.value.baseUrl,apiKey:apiKeyInput.value});apiKeyInput.value='';llm.value={provider:saved.provider,model:saved.model,baseUrl:saved.baseUrl,hasKey:saved.hasKey};const value=await call('models');llmModels.value=value.models??[];if(!llm.value.model||!llmModels.value.some(m=>m.model===llm.value.model)){llm.value.model=value.defaultModel??'deepseek-chat'}info.value=value.source==='api'?`已从 DeepSeek 获取 ${llmModels.value.length} 个模型，请在下拉框选择。`:'未能从 DeepSeek 获取模型列表（检查 API Key 与网络），先列出内置模型。';return}const value=await call('models');codexModels.value=value.models??[];if(!draft.value.model&&value.defaultModel){draft.value.model=value.defaultModel;dirty.value=true}info.value=codexModels.value.length?`已读取 ${codexModels.value.length} 个可用 Codex 模型。`: '当前 Codex 没有返回可用模型。'})}
+async function saveLlm(){
+  await run(async()=>{
+    const {provider,model,baseUrl}=llm.value
+    if(provider==='codex'&&codexModel.value!==(brain.value?.config.model??'')){
+      const value=await action('settings',{config:{model:codexModel.value}})
+      codexModel.value=value.status.document.brain?.config.model??''
+    }
+    llm.value=await call('llmSet',provider==='deepseek'?{provider,model,baseUrl,apiKey:apiKeyInput.value}:{provider})
+    apiKeyInput.value=''
+    info.value='模型设置已保存。'
+  })
+}
+async function loadModels(){
+  await run(async()=>{
+    const saved=await call('llmGet')
+    const deepseek=llm.value.provider==='deepseek'
+    if(saved.provider!==llm.value.provider||(deepseek&&(saved.baseUrl!==llm.value.baseUrl||apiKeyInput.value.trim()))){
+      throw Error('请先保存服务商和连接设置，再读取可用模型。')
+    }
+    const result=await call('models')
+    if(deepseek)llmModels.value=result.models??[]
+    else codexModels.value=result.models??[]
+    info.value=deepseek&&result.source!=='api'?'暂未取得 DeepSeek 的模型列表，已显示内置选项。':`已读取 ${result.models?.length??0} 个模型。`
+  })
+}
 async function applyRefined(){await run(async()=>{if(mode.value==='import'){const value=await call('importMemories',refined.value);emit('received',value)}else{for(const a of refined.value.analyses){const m=props.view?.document.memories.find(m=>m.id===a.sourceId),meta=a.memories[0];if(m&&meta)await action('editMemory',{id:m.id,expected:m.text,key:meta.key,kind:meta.kind,importance:meta.importance,emotion:meta.emotion,tags:meta.tags})}}refined.value=undefined;info.value='已保存选定结果，并进入同步队列。'})}
 </script>
 <template>
-  <section class="mind" aria-label="记忆心情与主动陪伴">
-    <nav><button v-for="item in [{id:'outreach',text:'主动搭话'},{id:'memory',text:'记忆'},{id:'mood',text:'心情'}]" :key="item.id" :class="{selected:tab===item.id}" @click="tab=item.id">{{item.text}}</button></nav>
+  <section class="mind">
+    <div v-if="tab==='model'" class="llm">
+      <label>服务商<select v-model="llm.provider" :disabled="busy||!native"><option value="codex">Codex CLI</option><option value="deepseek">DeepSeek API</option></select></label>
+      <template v-if="llm.provider==='deepseek'">
+        <label>DeepSeek 模型<input v-model="llm.model" list="companion-deepseek-models" maxlength="100" placeholder="deepseek-chat" :disabled="busy||!native"/></label>
+        <datalist id="companion-deepseek-models"><option v-for="model in llmModels" :key="model.model" :value="model.model">{{model.displayName}}</option></datalist>
+        <label>API Key<input v-model="apiKeyInput" type="password" maxlength="400" autocomplete="off" :placeholder="llm.hasKey?'已保存，留空则沿用':'输入 API Key'" :disabled="busy||!native"/></label>
+        <label>Base URL<input v-model="llm.baseUrl" maxlength="300" :disabled="busy||!native"/></label>
+      </template>
+      <label v-else>Codex 模型
+        <select v-if="codexModels.length" v-model="codexModel" :disabled="busy||!native">
+          <option value="">沿用 Codex CLI 当前模型</option>
+          <option v-if="codexModel&&!codexModels.some(model=>model.model===codexModel)" :value="codexModel">{{codexModel}}</option>
+          <option v-for="model in codexModels" :key="model.model" :value="model.model">{{model.displayName}}（{{model.model}}）</option>
+        </select>
+        <input v-else v-model="codexModel" maxlength="100" placeholder="留空则沿用 Codex CLI 当前模型" :disabled="busy||!native"/>
+      </label>
+      <small>聊天、记忆整理和主动搭话使用这里保存的模型。</small>
+      <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
+    </div>
     <div v-if="tab==='outreach'">
+      <label><input type="checkbox" :checked="proactive" :disabled="busy||!native" @change="setProactive"/>空闲时主动找我聊聊</label>
+      <small>冷却 {{brain?.config.cooldownMinutes??45}} 分钟，每天最多 {{brain?.config.dailyLimit??4}} 次。服务器离线时暂停自动搭话。</small>
+      <p v-if="view?.history?.outreachError" class="error" role="alert">{{view.history.outreachError}}</p>
       <p role="status">{{view?.history?.outreachStatus||'等待下一轮检查'}}<br/><small>下一次随机机会：{{date(brain?.nextCheckAt??0)}} · 连续随机未命中 {{brain?.misses??0}} 次</small></p>
       <div class="buttons"><button :disabled="rehearsing||!native" @click="rehearse">{{rehearsing?'正在演练…':'演练一次（不发话）'}}</button><button :disabled="busy||!native" @click="outreach">{{manualPending?'已提交真发':'真发一次（跳过等待）'}}</button><button v-if="manualPending" @click="cancelOutreach">取消本轮真发</button></div>
       <p v-if="progress" role="status">{{progress}}</p>
@@ -75,6 +171,22 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <details><summary>最近决策记录</summary><p v-for="(d,i) in [...(brain?.decisions??[])].reverse()" :key="i"><small>{{date(d.at)}}</small>{{d.reason}}<template v-if="d.nextAt"> · 抽到 {{d.roll.toFixed(1)}} / 命中线 {{d.chance.toFixed(1)}}%</template></p></details>
     </div>
     <div v-if="tab==='memory'">
+      <label><input type="checkbox" :checked="enabled" :disabled="busy||!native" @change="setLearning"/>自动整理历史聊天</label>
+      <small>分批提炼喜好、约定和近况。采集范围可在「同步与数据」查看。</small>
+      <p v-if="view?.history" role="status">已收录 {{view.history.archived}} 条 · 已整理 {{view.history.processed}} 条 · 待整理 {{view.history.pending}} 条</p>
+      <p v-if="view?.history?.learningError||view?.history?.scanError||view?.history?.fileErrors" class="error" role="alert">{{view?.history?.learningError||view?.history?.scanError||'部分对话文件暂不可读，后台会重试。'}}</p>
+      <div class="buttons"><button :disabled="busy||!native||!enabled" @click="learn">立即整理下一批</button></div>
+      <details>
+        <summary>带入指定会话</summary>
+        <div class="buttons"><button :disabled="busy||!native" @click="listSessions">读取历史会话</button></div>
+        <select v-if="sessions.length" v-model="selectedSession" aria-label="选择历史会话"><option value="" disabled>请选择</option><option v-for="session in sessions" :key="session.id" :value="session.id">{{session.name}}</option></select>
+        <div v-if="sessions.length" class="buttons"><button :disabled="busy||!selectedSession" @click="readSession">带入近期内容</button></div>
+      </details>
+      <details>
+        <summary>手动添加记忆</summary>
+        <textarea v-model="memoryInput" rows="2" maxlength="2000" aria-label="新记忆" placeholder="一个喜好、约定或共同经历"/>
+        <button :disabled="busy||!native||!memoryInput.trim()" @click="addMemory">记下来</button>
+      </details>
       <details>
         <summary>相处经历与习惯</summary>
         <p v-if="habits.length">{{habits.join('，')}}</p>
@@ -85,6 +197,11 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <input v-model="query" placeholder="查找记忆或测试一句话会想起什么" aria-label="搜索记忆"/><div class="buttons"><button :disabled="busy||!native" @click="lookup">测试召回</button><select v-model="filter" aria-label="记忆分类"><option value="all">全部</option><option value="preference">喜好</option><option value="agreement">约定</option><option value="recent">近况</option></select><select v-model="order" aria-label="记忆排序"><option value="new">新到旧</option><option value="old">旧到新</option></select></div>
       <details v-if="report"><summary>召回解释：选中 {{report.selected}} / {{report.total}} 条，{{report.chars}} 字</summary><p v-for="row in report.rows" :key="row.id"><b>{{row.selected?'✓':'—'}} {{row.reason}}</b><br/>{{row.text}}<small>相关性 {{Math.round(row.evidence*100)}}% · 鲜活度 {{Math.round(row.freshness*100)}}% · 重要度 {{Math.round(row.importance*100)}}%</small></p><small v-if="report.truncated">仅展示评分前80条。</small></details>
       <div class="memory-list"><button v-for="m in memories.slice(0,100)" :key="m.id" @click="selected=m.id"><small>{{date(m.at)}}</small>{{m.text.split('\n')[0]}}</button></div>
+      <div v-if="selectedMemory" class="buttons">
+        <button v-if="sourceId" :disabled="busy||!native" @click="findOriginal">查原文</button>
+        <button :disabled="busy||!native" @click="forgetMemory(selectedMemory.id)">遗忘选中记忆</button>
+      </div>
+      <div v-if="originalMessages?.length" class="source"><p v-for="message in originalMessages" :key="message.id"><small>{{date(message.at)}}</small>{{message.text}}</p></div>
       <details v-if="selectedMemory" open><summary>编辑选中记忆</summary><p class="source">{{selectedMemory.text}}</p><label>分类<select v-model="edit.kind"><option value="preference">喜好</option><option value="agreement">约定</option><option value="recent">近况</option></select></label><label>事实键<input v-model="edit.key" maxlength="60"/></label><label>重要度<input v-model.number="edit.importance" type="number" min="0" max="1" step="0.1"/></label><label>情绪权重<input v-model.number="edit.emotion" type="number" min="0" max="1" step="0.1"/></label><label>检索词（顿号分隔）<input v-model="edit.tags"/></label><div class="buttons"><button :disabled="busy||!native" @click="editMemory()">保存属性</button><button :disabled="busy||!native||!brain?.memories[selectedMemory.id]?.versions.length" @click="editMemory(true)">撤销到上一版本</button></div><p v-for="(v,i) in brain?.memories[selectedMemory.id]?.versions??[]" :key="i"><small>旧版本 {{date(v.at)}}</small>{{v.text}}</p></details>
       <details><summary>旧文本档案导入 / 补充旧记忆检索词</summary><small>支持 Markdown、TXT、LOG、RST、ORG。文件夹向下最多两层；先预览，再确认保存。提炼使用当前模型，可能产生调用费用。</small><label>选择文本文件<input type="file" multiple accept=".md,.markdown,.txt,.text,.log,.rst,.org" :disabled="busy||!native" @change="files"/></label><label>选择文件夹<input type="file" multiple webkitdirectory :disabled="busy||!native" @change="files"/></label><div class="candidates"><label v-for="c in candidates" :key="c.id"><input v-model="c.checked" type="checkbox"/>{{c.name}}：{{c.text.slice(0,180)}}<input type="date" :value="dateOnly(c.at)" @change="setCandidateDate(c,($event.target as HTMLInputElement).value)"/></label></div><div class="buttons"><button :disabled="busy||!native" @click="refine()">提炼勾选资料（最多8段）</button><button :disabled="busy||!native" @click="refine(true)">试补旧记忆（最多8条）</button></div><div v-if="refined"><p v-for="a in refined.analyses" :key="a.sourceId">{{a.memories.map((m:any)=>m.text+'；键：'+m.key+'；词：'+m.tags.join('、')).join('\n')||'未提取可信事实，跳过'}}</p><button :disabled="busy" @click="applyRefined">确认保存以上结果</button><button @click="refined=undefined">取消</button></div></details>
     </div>
@@ -95,19 +212,31 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <div class="emotions"><label v-for="(label,key) in emotionLabels" :key="key">{{label}}<meter min="0" max="100" :value="brain?.emotions[key]??0"/>{{(brain?.emotions[key]??0).toFixed(1)}}</label></div>
       <details><summary>心情时间线</summary><p v-for="event in [...(brain?.timeline??[])].reverse()" :key="event.id"><small>{{date(event.at)}} · {{event.source==='speak-up'?'主动找你':'你的消息'}} · 把握 {{event.confidence}}%</small>{{event.delta>0?'+':''}}{{event.delta}}：{{event.reason}}<small>{{Object.entries(event.dims).filter(([,v])=>v>=1).map(([k,v])=>emotionLabels[k]+' '+v.toFixed(1)).join(' · ')}}</small></p><small v-if="!brain?.timeline.length">旧版总分记录仍保留在备份；新增互动将在这里展示细分情绪。</small></details>
       <details><summary>它会听到什么</summary><p>当前方式：{{draft.injectMode==='off'?'不影响回复':draft.injectMode==='state'?'当前状态':'新事件只带入一次'}}</p><p v-if="brain?.event">最新判断：{{brain.event.reason}} · 把握 {{brain.event.confidence}}%<br/>{{brain.event.confidence<draft.confidence?'可信度不足，只留后台':(brain.event.id===brain.consumed||brain.consumedIds?.includes(brain.event.id))?'已经带入过':'等待下一轮带入'}}</p><p v-if="brain?.injection">实际带入（{{date(brain.injectedAt)}}）：{{brain.injection}}</p></details>
-      <button :disabled="busy||!native" @click="run(async()=>{await action('resetMood');info='心情已重置，时间线已清空。'})">重置到平稳心情</button>
+      <details>
+        <summary>手动调整心情</summary>
+        <label>原因<input v-model="moodReason" maxlength="400"/></label>
+        <div class="buttons">
+          <button :disabled="busy||!native" @click="changeMood(5)">开心了一点</button>
+          <button :disabled="busy||!native" @click="changeMood(-5)">有点低落</button>
+          <button :disabled="busy||!native" @click="run(async()=>{await action('resetMood');info='心情已重置，时间线已清空。'})">重置到平稳心情</button>
+        </div>
+      </details>
     </div>
-<div v-if="tab==='mood'" class="llm"><p><strong>模型来源</strong><br/><small>默认 Codex CLI；切到 DeepSeek 后气泡聊天、记忆整理、主动搭话都走 DeepSeek API。</small></p><label>Provider<select v-model="llm.provider"><option value="codex">Codex CLI</option><option value="deepseek">DeepSeek API</option></select></label><template v-if="llm.provider==='deepseek'"><label>DeepSeek API Key<input v-model="apiKeyInput" type="password" maxlength="400" :placeholder="llm.hasKey?'已保存，留空则沿用':'sk-...'"/></label><label>Base URL<input v-model="llm.baseUrl" maxlength="300"/></label><label>DeepSeek 模型<select v-if="llmModels.length" v-model="llm.model"><option v-for="m in llmModels" :key="m.model" :value="m.model">{{m.displayName||m.model}}</option></select><input v-else v-model="llm.model" maxlength="100" placeholder="deepseek-chat"/></label></template><div class="buttons"><button :disabled="busy||!native" @click="loadModels">获取可用模型</button><button :disabled="busy||!native" @click="saveLlm">保存模型来源</button></div></div>
-    <details @input="dirty=true"><summary>调整{{tab==='outreach'?'搭话节奏':tab==='memory'?'记忆参数':'心情设置'}}</summary>
+    <details v-if="tab&&tab!=='model'" @input="dirty=true"><summary>调整{{tab==='outreach'?'搭话节奏':tab==='memory'?'记忆参数':'心情设置'}}</summary>
       <label v-for="n in numeric[tab]" :key="n.key">{{n.label}}<input v-model.number="draft[n.key]" type="number" :min="n.min" :max="n.max" :step="n.step??1"/></label>
       <template v-if="tab==='outreach'"><label><input v-model="draft.dryRun" type="checkbox"/>试运行：自动命中只记记录</label><label>起话动机<textarea v-model="draft.motive" maxlength="400"/></label><small>刚聊过时概率×0.15，隔很久后×1.5；未命中加成只作用于随机抽取。</small></template>
-      <template v-if="tab==='memory'"><label>你的称呼<input v-model="draft.userName" maxlength="40"/></label><label>桌宠名字<input v-model="draft.petName" maxlength="40"/></label><label>记忆中你的代称<input v-model="draft.pronoun" maxlength="40"/></label><small>长期喜好和约定保持稳定；日常事件连续淡化，重复提及会强化。每日新增配额不阻止历史档案补全。</small></template>
-      <template v-if="tab==='mood'"><label><input v-model="draft.moodEnabled" type="checkbox"/>实时判断心情</label><label>心情如何影响回复<select v-model="draft.injectMode"><option value="off">不影响回复</option><option value="state">提供当前状态</option><option value="event">新感受只带入一次</option></select></label><label><input v-model="draft.romance" type="checkbox"/>允许甜蜜和吃醋倾向</label><label><input v-model="draft.animations" type="checkbox"/>心情变化联动动作</label><label><input v-model="draft.badge" type="checkbox"/>显示桌宠心情标记</label><label>Codex / 记忆整理模型<small v-if="llm.provider==='deepseek'">（仅 Codex 模式生效；DeepSeek 用上面的 DeepSeek 模型）</small><select v-if="codexModels.length" v-model="draft.model" :disabled="llm.provider==='deepseek'"><option value="">自动选择</option><option v-for="model in codexModels" :key="model.model" :value="model.model">{{model.displayName}}（{{model.model}}）{{model.isDefault?' · 默认':''}}</option></select><input v-else v-model="draft.model" maxlength="100" :disabled="llm.provider==='deepseek'" placeholder="点击下方按钮读取可用模型；留空自动选择"/></label><div class="buttons"><button :disabled="busy||!native" @click="loadModels">{{llm.provider==='deepseek'?'读取 DeepSeek 可用模型':'读取 Codex 可用模型'}}</button></div><small v-if="codexModels.length">列表来自当前 Codex 账户；选择后点击“保存设置”生效。</small></template>
+      <small v-if="tab==='memory'">每日新增配额只限制实时记忆。历史资料按批继续整理。</small>
+      <template v-if="tab==='mood'">
+        <label>你的称呼<input v-model="draft.userName" maxlength="40"/></label>
+        <label>桌宠名字<input v-model="draft.petName" maxlength="40"/></label>
+        <label>记忆中你的代称<input v-model="draft.pronoun" maxlength="40"/></label>
+        <label><input v-model="draft.moodEnabled" type="checkbox"/>实时判断心情</label><label>心情如何影响回复<select v-model="draft.injectMode"><option value="off">不影响回复</option><option value="state">提供当前状态</option><option value="event">新感受只带入一次</option></select></label><label><input v-model="draft.romance" type="checkbox"/>允许甜蜜和吃醋倾向</label><label><input v-model="draft.animations" type="checkbox"/>心情变化联动动作</label><label><input v-model="draft.badge" type="checkbox"/>显示桌宠心情标记</label>
+      </template>
     </details>
-    <div v-if="dirty" class="save"><span>设置有改动</span><button :disabled="busy||!native" @click="save">保存设置</button><button @click="dirty=false;draft={...mindConfig(),...brain?.config};original={...draft}">放弃</button></div>
+    <div v-if="dirty&&tab&&tab!=='model'" class="save"><span>设置有改动</span><button :disabled="busy||!native" @click="save">保存设置</button><button @click="dirty=false;draft={...mindConfig(),...brain?.config};original={...draft}">放弃</button></div>
     <p v-if="busy" role="status">正在处理…</p><p v-if="info" role="status">{{info}}</p><p v-if="error" class="error" role="alert">{{error}}</p>
   </section>
 </template>
 <style scoped>
-.mind{line-height:1.7;font-size:12px}.mind nav,.buttons,.save{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.mind button,.mind input,.mind select,.mind textarea{font:inherit;border:1px solid #658fa6;border-radius:7px;padding:7px;background:transparent;color:inherit}.mind button{cursor:pointer}.mind button:disabled{opacity:.45;cursor:default}.mind .selected{background:#327394;color:white}.mind label{display:block;margin:8px 0}.mind label>input:not([type=checkbox]),.mind select,.mind textarea{box-sizing:border-box;width:100%}.mind input[type=checkbox]{margin-right:7px}.mind small{display:block;font-size:10px;opacity:.8}.mind details{padding:8px 0;border-bottom:1px solid #7195a044}.mind summary{cursor:pointer;font-weight:600}.mind p{overflow-wrap:anywhere;white-space:pre-wrap}.memory-list,.candidates{max-height:220px;overflow:auto}.memory-list button{display:block;text-align:left;width:100%;margin:4px 0}.source{font-size:10px;user-select:text;max-height:180px;overflow:auto}.save{position:sticky;bottom:0;background:#1e5068;color:white;padding:8px;border-radius:8px;align-items:center}.emotions label{display:flex;gap:8px;align-items:center}.emotions meter{flex:1}.error{background:#7b412d;color:#fff0dc;padding:8px;border-radius:8px}
+.mind{line-height:1.7;font-size:12px}.buttons,.save{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.mind button,.mind input,.mind select,.mind textarea{font:inherit;border:1px solid #658fa6;border-radius:7px;padding:7px;background:#092335;color:#edf8ff}.mind button{cursor:pointer}.mind button:disabled{opacity:.45;cursor:default}.mind label{display:block;margin:8px 0}.mind label>input:not([type=checkbox]),.mind select,.mind textarea{box-sizing:border-box;width:100%}.mind input[type=checkbox]{margin-right:7px}.mind small{display:block;font-size:10px;opacity:.8}.mind details{padding:8px 0;border-bottom:1px solid #7195a044}.mind summary{cursor:pointer;font-weight:600}.mind p{overflow-wrap:anywhere;white-space:pre-wrap}.memory-list,.candidates{max-height:220px;overflow:auto}.memory-list button{display:block;text-align:left;width:100%;margin:4px 0}.source{font-size:10px;user-select:text;max-height:180px;overflow:auto}.save{position:sticky;bottom:0;background:#1e5068;color:white;padding:8px;border-radius:8px;align-items:center}.emotions label{display:flex;gap:8px;align-items:center}.emotions meter{flex:1}.error{background:#7b412d;color:#fff0dc;padding:8px;border-radius:8px}.llm .buttons button:first-child{background:#59bfe4;color:#072c43;border-color:#59bfe4}.mind :is(input,button,select,textarea):focus-visible{outline:2px solid #79d6fa;outline-offset:2px}
 </style>
