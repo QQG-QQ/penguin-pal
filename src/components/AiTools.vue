@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import LocalAI from './LocalAI.vue'
 import AiAntigravity from './AiAntigravity.vue'
 import AiUsage from './AiUsage.vue'
 import AiMcpForm from './AiMcpForm.vue'
@@ -10,7 +11,7 @@ import type { Account, AccountStatus } from './AiAccounts.vue'
 import type { Report } from './AiUsage.vue'
 
 type Client = string
-type Page = 'tools' | 'accounts' | 'extensions' | 'projects' | 'sessions' | 'usage' | 'backups'
+type Page = 'local' | 'tools' | 'accounts' | 'extensions' | 'projects' | 'sessions' | 'usage' | 'backups'
 
 interface Provider { id: string; name: string; official: boolean; model?: string; host?: string; inUse?: boolean; modelChoice?: boolean; savedDirect?: boolean; installed?: boolean }
 interface QuotaWindow { remainingPercent: number; resetsAt: number | null }
@@ -53,6 +54,7 @@ type Operation =
 
 const pages: { id: Page; label: string }[] = [
   { id: 'tools', label: '工具与模型' },
+  { id: 'local', label: '本地 AI' },
   { id: 'accounts', label: '授权中心' },
   { id: 'extensions', label: '扩展与提示词' },
   { id: 'projects', label: '项目配置' },
@@ -141,6 +143,7 @@ async function loadHistory() {
 }
 
 async function loadPage() {
+  if(page.value==='local')return
   const app = client.value
   if (managesAntigravity.value) {
     antigravityRefresh.value++
@@ -529,10 +532,10 @@ onMounted(refresh)
     <main class="workspace">
       <header class="workspace-header">
         <h1>{{ pageTitle }}</h1>
-        <button class="quiet" :disabled="busy" @click="refresh">{{ busy ? '处理中…' : '刷新' }}</button>
+        <button v-if="page!=='local'" class="quiet" :disabled="busy" @click="refresh" >{{ busy ? '处理中…' : '刷新' }}</button>
       </header>
 
-      <div v-if="page !== 'backups'" class="clients" aria-label="选择客户端">
+      <div v-if="page !== 'backups' && page !== 'local'"  class="clients" aria-label="选择客户端">
         <button v-for="item in visibleClients" :key="item.id" :disabled="busy"
           :title="item.executable ? '已找到客户端程序' : item.configured ? '已找到客户端配置' : '未找到客户端程序或配置'"
           :aria-pressed="client === item.id" @click="focusClient(item.id)">
@@ -547,7 +550,8 @@ onMounted(refresh)
       <p v-else-if="infoNote" class="banner neutral" role="status">{{ infoNote }}</p>
       <p v-else-if="notice" class="banner" role="status">{{ notice }}</p>
 
-      <AiAntigravity v-if="managesAntigravity" :refresh="antigravityRefresh" :accounts-only="page === 'accounts'" />
+      <LocalAI v-if="page==='local'" />
+      <AiAntigravity v-else-if="managesAntigravity"  :refresh="antigravityRefresh" :accounts-only="page === 'accounts'" />
       <template v-else-if="page === 'tools' && detail">
         <section class="card highlighted">
           <div class="spread">

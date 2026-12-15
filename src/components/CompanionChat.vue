@@ -9,15 +9,18 @@ const text=ref(''),busy=ref(false),error=ref(''),info=ref(''),history=ref<HTMLEl
 const broken=ref<string[]>([])
 const attachments=(id:string)=>props.visual?.entries.filter(x=>x.messageId===id)??[]
 watch(()=>props.visual?.entries.length,async()=>{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})})
-const llm=ref({provider:'codex',model:''})
-async function loadLlm(){try{const value=await call('llmGet');llm.value={provider:value.provider,model:value.model}}catch{/* 保留上次读取的来源 */}}
-async function switchProvider(provider:string){await run(async()=>{const value=await call('llmSet',{provider});llm.value={provider:value.provider,model:value.model};info.value=value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
+const llm=ref({provider:'codex',model:'',localModel:'penguin-auto'})
+const localChoices=[['penguin-auto','本地 · 自动'],['gemma4:12b-it-q4_K_M','Gemma 4 12B'],['qwen3.5:9b-q8_0','Qwen3.5 9B']]
+const selected=computed(()=>llm.value.provider==='ollama'?llm.value.localModel:llm.value.provider)
+const localLabel=computed(()=>localChoices.find(c=>c[0]===selected.value)?.[1])
+async function loadLlm(){try{const value=await call('llmGet');llm.value=value}catch{/* 保留上次读取的来源 */}}
+async function switchProvider(provider:string){await run(async()=>{const local=localChoices.some(c=>c[0]===provider);const value=await call('llmSet',local?{provider:'ollama',localModel:provider}:{provider});llm.value=value;info.value=local?'已切换到 '+localLabel.value+'。':value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
 watch(()=>props.active,active=>{if(active&&props.native)void loadLlm()},{immediate:true})
 const messages=computed(()=>props.view?.document.conversations.filter(m=>m.session===props.session)??[])
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
-async function send(){if(!text.value.trim())return;await run(async()=>{const value:ChatView=await call('send',{text:text.value});emit('received',value);text.value=''})}
+async function send(){if(!text.value.trim())return;await run(async()=>{const value:ChatView=await call('send',{text:text.value});emit('received',value);const actual=localChoices.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
 </script>
 
 <template>
@@ -25,8 +28,8 @@ async function send(){if(!text.value.trim())return;await run(async()=>{const val
     <header>
       <div>
         <strong>和{{petName}}聊聊</strong>
-        <small>{{llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI')}}</small>
-        <select class="provider" :value="llm.provider" :disabled="busy||!native" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option></select>
+        <small>{{localLabel || (llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI'))}}</small>
+        <select class="provider" :value="selected" :disabled="busy||!native" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
         <small>{{view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
       </div>
       <div class="header-actions">

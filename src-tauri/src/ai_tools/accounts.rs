@@ -993,7 +993,19 @@ mod tests {
         let visible = status(&archive, &user, Client::Dsh).unwrap();
         assert_eq!(visible["accounts"][0]["active"], true);
         assert!(!visible.to_string().contains("fixture-grant-a"));
-        storage::rollback(&archive, &backup, &user).unwrap();
+        // No real DSH process owns the fixture's temporary credentials. Exercise both
+        // a blocked rollback and a successful rollback without closing the user's app.
+        let stopped = std::cell::Cell::new(false);
+        assert!(storage::rollback_checked(&archive, &backup, &user, |client| {
+            assert_eq!(client, Client::Dsh);
+            Err("fixture client running".into())
+        }).is_err());
+        storage::rollback_checked(&archive, &backup, &user, |client| {
+            assert_eq!(client, Client::Dsh);
+            stopped.set(true);
+            Ok(())
+        }).unwrap();
+        assert!(stopped.get());
         assert_eq!(
             status(&archive, &user, Client::Dsh).unwrap()["accounts"][1]["active"],
             true

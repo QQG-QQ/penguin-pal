@@ -1,4 +1,4 @@
-//! 气泡陪伴的模型来源配置（Codex CLI 或 DeepSeek API）。
+//! 气泡陪伴的模型来源配置（Codex CLI、DeepSeek API 或本地 Ollama）。
 //!
 //! 配置只保存在本机 companion 目录的 llm.json，不进入同步文档，
 //! 避免 API Key 被跨端同步。
@@ -16,6 +16,8 @@ pub struct LlmConfig {
     pub provider: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub local_model: String,
     #[serde(default = "tool_base_url")]
     pub base_url: String,
     #[serde(default)]
@@ -35,6 +37,7 @@ impl Default for LlmConfig {
         Self {
             provider: tool_provider(),
             model: String::new(),
+            local_model: "penguin-auto".into(),
             base_url: tool_base_url(),
             api_key: String::new(),
         }
@@ -43,7 +46,8 @@ impl Default for LlmConfig {
 
 impl LlmConfig {
     pub fn normalized(mut self) -> Self {
-        self.provider = if self.provider.trim().eq_ignore_ascii_case("deepseek") {
+        if !matches!(self.local_model.as_str(),"gemma4:12b-it-q4_K_M"|"qwen3.5:9b-q8_0"|"penguin-auto"){self.local_model="penguin-auto".into();}
+        self.provider = if self.provider.trim()=="ollama" { "ollama".into() } else if self.provider.trim().eq_ignore_ascii_case("deepseek") {
             "deepseek".to_string()
         } else {
             "codex".to_string()
@@ -224,6 +228,7 @@ pub fn bridge_value(config: &LlmConfig) -> Value {
 pub fn public_view(config: &LlmConfig) -> Value {
     json!({
         "provider": config.provider,
+        "localModel": config.local_model,
         "model": config.model,
         "baseUrl": config.base_url,
         "hasKey": !config.api_key.is_empty(),
@@ -232,6 +237,21 @@ pub fn public_view(config: &LlmConfig) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_does_not_overwrite_cloud_settings() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path();
+        let mut c:super::LlmConfig=serde_json::from_str(r#"{"provider":"deepseek","model":"deepseek-chat","apiKey":"fake-test"}"#).unwrap();
+        c.provider="ollama".into();
+        c.local_model="qwen3.5:9b-q8_0".into();
+        super::save(path,&c).unwrap();
+        let saved=super::load(path);
+        assert_eq!(saved.provider,"ollama");
+        assert_eq!(saved.api_key,"fake-test");
+        assert_eq!(saved.model,"deepseek-chat");
+        assert_eq!(saved.local_model,"qwen3.5:9b-q8_0");
+        assert!(!super::public_view(&saved).to_string().contains("fake-test"));
+    }
     #[test]
     fn dpapi_roundtrip() {
         let sealed = super::seal("sk-test-123");

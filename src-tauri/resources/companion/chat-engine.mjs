@@ -109,6 +109,7 @@ let extra='context.knownFacts列出已有事实键：同一属性必须沿用已
   extra+=' 普通表情遵循 context.visual.style。普通表情统一二维动漫画风，使用清晰线条、平涂或赛璐璐上色，不用立体、写实照片、塑料玩偶或3D渲染。题材可用猫、小鸟或Q版卡通角色，表达呆萌、嫌弃、震惊、委屈、开心等当下情绪；每次只选一个主体、一种画法和一个动作，用英文具体描述，不把这些候选全列入 description，不生成收藏拼贴或整套表情。用户明确指定的主体和画法优先。caption 显示在图片外，不让绘图模型写中文。'
   extra+=' context.habit 是当前场景的倾向，wait 安静等待、greet 靠近问候、play 轻松互动，只影响表达。experiences 中 vague=true 只记得大意，不补造日期、原话或细节。analyses 的 experience 默认 null。仅在 mode=reply、learnExperiences=true 且来源明确评价企鹅行为，或明确回顾一件共同经历时填写。scene 为 working（忙碌）、idle（空闲）、after_work（忙完），优先原话场景，其次当前场景。action 为用户评价的 wait、greet 或 play，feedback 为支持 1、反对 -1。只回顾经历时 action=none、feedback=0。gist 为一句大意，cues 至多四个具体场景词或同义线索，quote 逐字复制原话。只有用户明确表示难忘或重要时才设 important=true。同一事件避免再写成近况记忆。'
   extra+=' reply 模式使用最后一条 sources 用户消息作为当前问题。knownFacts 中 id 对应 memories 的 id。'
+  if(request.provider?.kind==='ollama')return ollama(request,instruction,extra+(tone?'\n'+tone:''))
   if(request.provider?.kind==='deepSeek')return deepseek(request,instruction,extra+(tone?'\n'+tone:''))
   const args=['app-server',...disabled.flatMap(x=>['-c',`features.${x}=false`]),'-c','web_search="disabled"']
   const rpc=factory?factory():new Rpc(request.command,args)
@@ -218,4 +219,34 @@ async function deepseek(request,instruction,extra){
     if(choice?.finish_reason==='length')budget=6144
   }
   throw Error('模型没有返回有效的陪伴数据：'+(lastError||'未知原因'))
+}
+
+// Local chat shares the exact same memory and mood validation as the online providers.
+async function ollama(request,instruction,extra){
+  const {selectModel,localModels}=await import('./local-router.mjs')
+  const {baseUrl,model:choice}=request.provider
+  if(!/^http:\/\/127\.0\.0\.1:(11434|11439)$/.test(baseUrl))throw Error('仅允许本机 Ollama')
+  let available
+  try{available=await localModels(baseUrl)}catch{throw Error('本机 Ollama 未响应，请在 AI 工具 → 本地 AI 中检查服务。')}
+  const sources=(request.sources??[]).filter(x=>x.role==='user').slice(-10)
+  const model=selectModel(choice,available,request.prompt||'')
+  const {recalled,mood,input}=prepareInput(request,sources)
+  const messages=[{role:'system',content:instruction+'\n'+extra+'\n请输出单个 JSON 对象。每条分析必须引用对应用户 sourceId 和连续原话，无法确认时 memories 留空。没有图片需求时 visual 选择 none。'},{role:'user',content:input}]
+  for(let attempt=0;attempt<2;attempt++){
+    const res=await fetch(baseUrl+'/api/chat',{method:'POST',redirect:'error',
+      headers:{'content-type':'application/json'},signal:AbortSignal.timeout(180000),
+      body:JSON.stringify({model,stream:false,think:false,format:resultSchema,messages,keep_alive:'5m',
+        options:{num_ctx:16384,num_predict:4096,temperature:attempt?0:0.35}})})
+    if(!res.ok)throw Error('本地模型请求失败（'+res.status+'），请检查引擎版本与可用显存。')
+    const data=await res.json()
+    try{
+      const validated=validateResult(JSON.parse(data.message.content),sources,request.action==='reply'&&request.learnExperiences===true)
+      if(request.action==='analysis'&&sources.some(s=>!validated.analyses.some(a=>a.sourceId===s.id)))throw Error('分析不完整')
+      if(request.action!=='analysis'&&!validated.reply.trim())throw Error('回复为空')
+      return {...validated,localModel:model,recallReport:recalled.report,usedMoodEventId:request.action==='analysis'?'':mood.eventId,moodText:request.action==='analysis'?'':mood.text}
+    }catch{
+      messages.push({role:'user',content:'请检查 JSON 格式、sourceId 和每段原话，重新输出简短且完整的结果。'})
+    }
+  }
+  throw Error('本地模型输出未通过陪伴数据校验。未写入本轮推断的记忆，也未切换到云端。')
 }

@@ -390,6 +390,7 @@ fn trim_gallery(path: &Path, value: &mut Value) -> Result<(), String> {
     Ok(())
 }
 pub fn schedule(service: &Service, prompt: &str, output: &Value, target: Option<Value>) {
+    if service.chat_root().is_ok_and(|p|crate::local_ai::offline(&p)){return}
     let visual = output.get("visual").cloned().unwrap_or(Value::Null);
     let explicit = [
         "给我画",
@@ -717,13 +718,17 @@ pub async fn dispatch(
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move||{
         let path=root(&service)?;
+        let offline=crate::local_ai::offline(&service.chat_root()?);
+        if offline && matches!(action.as_str(),"visualCheck"|"visualLogin"|"visualLoginPoll"|"visualRuntimeInstall"|"visualRuntimeStart"){
+            return Err("离线模式已暂停微信、绘图和下载。".into())
+        }
         match action.as_str(){
             "visualStatus"=>snapshot(&service,true),
             "visualRuntimeInstall"=>{if DRAWING.load(Ordering::Acquire){return Err("请先取消或等待当前绘图。".into());}crate::companion_comfy::install()?;snapshot(&service,true)},
             "visualRuntimeStart"=>{crate::companion_comfy::start()?;snapshot(&service,true)},
             "visualRuntimeStop"=>{if DRAWING.load(Ordering::Acquire){return Err("请先取消或等待当前绘图。".into());}crate::companion_comfy::stop()?;snapshot(&service,true)},
             "visualTick"=>{
-                wechat_tick(&service,&chat);
+                if !offline {wechat_tick(&service,&chat);}
                 let mut value=json!({"visual":snapshot(&service,false)?});
                 if let Ok(mut pending)=CHAT.get_or_init(||Mutex::new(None)).lock(){if let Some(reply)=pending.take(){value["chat"]=reply;}}
                 Ok(value)

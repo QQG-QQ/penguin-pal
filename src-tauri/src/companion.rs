@@ -558,7 +558,7 @@ fn companion_poll(
     static MIGRATE_LLM: std::sync::Once = std::sync::Once::new();
     MIGRATE_LLM.call_once(|| crate::companion_llm::migrate(&root));
     let provider = crate::companion_llm::load(&root).provider;
-    if prefs.codex_events && provider != "deepseek" {
+    if prefs.codex_events && provider == "codex" {
         store.bridge.observe(desk_working, now());
         bridge = store.bridge.poll(&root, prefs.codex_events);
     }
@@ -935,6 +935,7 @@ async fn companion_update(
     action: UpdateAction,
 ) -> Result<serde_json::Value, String> {
     main_only(&window)?;
+    if crate::local_ai::offline(&store.lock().map_err(|_|"状态忙")?.root){return Err("离线模式已暂停更新。".into())}
     match action {
         UpdateAction::Check => {
             let (info, package) = companion_updates::check().await?;
@@ -1147,6 +1148,7 @@ pub fn run() {
             let crash_root = root.clone();
             app.manage(crate::companion_sync::Service::new(&root, serde_json::to_value(&state)?).map_err(std::io::Error::other)?);
             app.manage(crate::ai_tools::AiTools::new(&root));
+            if !smoke_preview {crate::local_ai::restore(root.clone());}
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 companion_runtime::record(&crash_root, "panic", now());
@@ -1240,6 +1242,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            crate::local_ai::companion_local_ai,
             crate::ai_tools::companion_open_ai_tools,
             crate::ai_tools::companion_ai_tools,
             crate::companion_chat::companion_chat,
@@ -1267,6 +1270,7 @@ pub fn run() {
         .expect("PenguinPal companion failed");
     application.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            crate::local_ai::shutdown();
             crate::companion_comfy::shutdown();
             if let Some(music) = app.try_state::<MusicService>() { music.stop(); }
             if let Some(store) = app.try_state::<Mutex<Store>>() {

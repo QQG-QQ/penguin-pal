@@ -77,7 +77,7 @@ const menu = ref(false), expanded = ref(false), food = ref(false), message = ref
 const tools=ref(false),toolsFromChat=ref(false),safeMode=ref(false),dock=ref<DockEdge>('none'),dockHidden=ref(false)
 const codexStatus = ref('idle'), lastEvent = ref(0), connected = ref(false), visible = ref(true)
 const llmProvider = ref('codex')
-const deepSeek = computed(() => llmProvider.value === 'deepseek')
+const deepSeek = computed(() => llmProvider.value !== 'codex')
 const activeCodexStatus = computed(() => deepSeek.value ? 'idle' : codexStatus.value)
 const fxStatus = computed(() => state.value.preferences.statusAnimations ? activeCodexStatus.value : 'idle')
 watch(activity, (next, previous) => {
@@ -155,7 +155,7 @@ async function importPack(){if(!native||importing.value)return;importing.value=t
 async function openPackFolder(){if(native)try{await invoke('companion_media_folder')}catch(e){error.value=String(e)}}
 const hiddenForFullscreen = computed(() => fullscreen.value && state.value.preferences.fullscreenHide && !menu.value)
 const statusLabel = computed(() => (!deepSeek.value&&busy.value) ? presentation.value.label.replace('Codex ','') : musicScene.value.showing?'音乐打碟':({greet:'挥手',happy:'开心',pat:'摸摸',poke:'戳戳',tail:'尾巴',eat:'吃鱼',rest:'休息',wake:'醒来',sweep:'扫地',think:'发呆',look:'张望',blink:'眨眼',talk:'说话',annoyed:'小脾气',perform:'表演',walk:'散步'} as Record<string,string>)[activity.value] ?? '待机')
-const connection = computed(() => deepSeek.value ? 'DeepSeek 模式：不做工作感知' : !state.value.preferences.codexEvents ? '工作感知已关闭' : lastEvent.value ? '已收到工作状态事件' : connected.value ? '等待事件（Codex 首次安装需在 Codex 中信任 hooks）' : native ? '本地连接中' : '浏览器预览')
+const connection = computed(() => deepSeek.value ? (llmProvider.value==='ollama'?'本地模型模式':'DeepSeek 模式：不做工作感知') : !state.value.preferences.codexEvents ? '工作感知已关闭' : lastEvent.value ? '已收到工作状态事件' : connected.value ? '等待事件（Codex 首次安装需在 Codex 中信任 hooks）' : native ? '本地连接中' : '浏览器预览')
 const unit = computed(() => state.value.preferences.size)
 const stageStyle = computed(() => ({left:`${stage.value.x}px`,top:`${stage.value.y}px`,transform:`scale(${unit.value})`}))
 let bounds: Bounds = {left:0,top:0,right:1920,bottom:1080}, workArea = {...bounds}

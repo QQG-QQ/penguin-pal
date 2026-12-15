@@ -604,6 +604,7 @@ impl Service {
         Ok(())
     }
     fn synchronize(&self, manual: bool) -> Result<(), String> {
+        if crate::local_ai::offline(&self.chat_root()?){return Ok(())}
         self.ingest()?;
         if !manual && self.inner.lock().map_err(|_| "同步状态忙。")?.next_attempt > now() {
             return Ok(());
@@ -1053,6 +1054,10 @@ pub async fn companion_sync(
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move||{
         let data=payload.unwrap_or(Value::Null);
+        if matches!(action.as_str(),"sync"|"configure"|"probe")&&crate::local_ai::offline(&service.chat_root()?){
+            if action=="sync"{return service.status()}
+            return Err("离线模式已暂停服务器连接。".into())
+        }
         match action.as_str(){
             "status"=>return service.status(),
             "probe"=>{

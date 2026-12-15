@@ -243,6 +243,15 @@ pub(super) fn backups(root: &Path) -> Result<Vec<BackupInfo>, String> {
 }
 
 pub(super) fn rollback(root: &Path, id: &str, user: &Path) -> Result<Option<String>, String> {
+    rollback_checked(root, id, user, super::accounts::ensure_stopped)
+}
+
+/// Keep production checks for every credential change, including rollback. Tests with
+/// an isolated home can supply a process probe that belongs to that fixture.
+pub(super) fn rollback_checked(
+    root: &Path, id: &str, user: &Path,
+    ensure_stopped: impl Fn(super::providers::Client) -> Result<(), String>,
+) -> Result<Option<String>, String> {
     let backup = backup(root, id)?;
     let codex_switch = backup
         .title
@@ -253,10 +262,10 @@ pub(super) fn rollback(root: &Path, id: &str, user: &Path) -> Result<Option<Stri
     for change in backup.changes.iter().rev() {
         #[cfg(windows)]
         if change.path == user.join(".gemini/antigravity-cli/settings.json") {
-            super::accounts::ensure_stopped(super::providers::Client::Agy)?;
+            ensure_stopped(super::providers::Client::Agy)?;
         }
         if let Some(client) = super::accounts::credential_client(&change.path) {
-            super::accounts::ensure_stopped(client)?;
+            ensure_stopped(client)?;
         }
         let current = read_config(&change.path)?;
         if current == change.before {

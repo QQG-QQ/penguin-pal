@@ -38,7 +38,7 @@ const codexModel=ref('')
 watch(()=>brain.value?.config.model??'',(model,previous)=>{
   if(previous===undefined||codexModel.value===previous)codexModel.value=model
 },{immediate:true})
-const llm=ref({provider:'codex',model:'',baseUrl:'https://api.deepseek.com/v1',hasKey:false}),apiKeyInput=ref('')
+const llm=ref({provider:'codex',localModel:'penguin-auto',model:'',baseUrl:'https://api.deepseek.com/v1',hasKey:false}),apiKeyInput=ref('')
 const llmModels=ref<{model:string;displayName:string}[]>([])
 const sessions=ref<{id:string;name:string}[]>([]),selectedSession=ref('')
 const memoryInput=ref(''),moodReason=ref(''),originalMessages=ref<SyncView['document']['conversations']>()
@@ -108,7 +108,7 @@ async function files(event:Event){await run(async()=>{const input=event.target a
   candidates.value=rows;refined.value=undefined;mode.value='import';info.value=`找到 ${rows.length} 段候选。时间默认取文中日期或文件修改时间，可手动更正；只导入你勾选并确认的内容。`;input.value=''
 })}
 async function refine(enrich=false){await run(async()=>{mode.value=enrich?'enrich':'import';const sources=enrich?(props.view?.document.memories??[]).filter(m=>!m.deleted&&!brain.value?.memories[m.id]?.key).slice(0,8).map(m=>({id:m.id,session:'memory-refinement',role:'user',text:m.text.split('\n依据：')[0],at:m.at})):candidates.value.filter(c=>c.checked).map(({id,session,role,text,at})=>({id,session,role,text,at}));if(!sources.length||sources.length>8)throw Error('每批请选择1至8段资料。');refined.value=await call('previewMemories',{sources});info.value='提炼完成，请检查下方候选；尚未修改记忆。'})}
-async function loadLlm(){try{const value=await call('llmGet');llm.value={provider:value.provider,model:value.model,baseUrl:value.baseUrl,hasKey:value.hasKey}}catch{/* 读取失败时保持默认 Codex。 */}}
+async function loadLlm(){try{const value=await call('llmGet');llm.value=value}catch{/* 读取失败时保持默认 Codex。 */}}
 async function saveLlm(){
   await run(async()=>{
     const {provider,model,baseUrl}=llm.value
@@ -116,7 +116,7 @@ async function saveLlm(){
       const value=await action('settings',{config:{model:codexModel.value}})
       codexModel.value=value.status.document.brain?.config.model??''
     }
-    llm.value=await call('llmSet',provider==='deepseek'?{provider,model,baseUrl,apiKey:apiKeyInput.value}:{provider})
+    llm.value=await call('llmSet',provider==='deepseek'?{provider,model,baseUrl,apiKey:apiKeyInput.value}:provider==='ollama'?{provider,localModel:llm.value.localModel}:{provider})
     apiKeyInput.value=''
     info.value='模型设置已保存。'
   })
@@ -139,12 +139,19 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
 <template>
   <section class="mind">
     <div v-if="tab==='model'" class="llm">
-      <label>服务商<select v-model="llm.provider" :disabled="busy||!native"><option value="codex">Codex CLI</option><option value="deepseek">DeepSeek API</option></select></label>
+      <label>服务商<select v-model="llm.provider" :disabled="busy||!native"><option value="codex">Codex CLI</option><option value="deepseek">DeepSeek API</option><option value="ollama">本机 Ollama</option></select></label>
       <template v-if="llm.provider==='deepseek'">
         <label>DeepSeek 模型<input v-model="llm.model" list="companion-deepseek-models" maxlength="100" placeholder="deepseek-chat" :disabled="busy||!native"/></label>
         <datalist id="companion-deepseek-models"><option v-for="model in llmModels" :key="model.model" :value="model.model">{{model.displayName}}</option></datalist>
         <label>API Key<input v-model="apiKeyInput" type="password" maxlength="400" autocomplete="off" :placeholder="llm.hasKey?'已保存，留空则沿用':'输入 API Key'" :disabled="busy||!native"/></label>
         <label>Base URL<input v-model="llm.baseUrl" maxlength="300" :disabled="busy||!native"/></label>
+      </template>
+      <template v-else-if="llm.provider==='ollama'">
+        <label>本地模型<select v-model="llm.localModel" :disabled="busy||!native">
+          <option value="penguin-auto">自动选择</option><option value="gemma4:12b-it-q4_K_M">Gemma 4 12B · Q4</option>
+          <option value="qwen3.5:9b-q8_0">Qwen3.5 9B · Q8</option>
+        </select></label>
+        <small>在「AI 工具 → 本地 AI」下载安装模型。选择本机推理不会关闭已配置的服务器同步。</small>
       </template>
       <label v-else>Codex 模型
         <select v-if="codexModels.length" v-model="codexModel" :disabled="busy||!native">
@@ -155,7 +162,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <input v-else v-model="codexModel" maxlength="100" placeholder="留空则沿用 Codex CLI 当前模型" :disabled="busy||!native"/>
       </label>
       <small>聊天、记忆整理和主动搭话使用这里保存的模型。</small>
-      <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
+      <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
     </div>
     <div v-if="tab==='outreach'">
       <label><input type="checkbox" :checked="proactive" :disabled="busy||!native" @change="setProactive"/>空闲时主动找我聊聊</label>

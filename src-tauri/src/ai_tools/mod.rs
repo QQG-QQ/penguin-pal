@@ -1,4 +1,6 @@
 mod accounts;
+mod local_dsh;
+pub(crate) use local_dsh::{gateway_key,local_dsh};
 #[cfg(windows)]
 mod antigravity;
 mod codex_models;

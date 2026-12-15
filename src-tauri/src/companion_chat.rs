@@ -59,7 +59,7 @@ impl Drop for Running {
     }
 }
 
-fn executable(name: &str) -> Option<PathBuf> {
+pub(crate) fn executable(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
@@ -241,6 +241,8 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
             include_bytes!("../resources/companion/conversation-events.mjs").as_slice(),
         ),
         (
+            &root.join("local-router.mjs"),crate::local_ai::ROUTER,
+        ),(
             &root.join("visual-engine.mjs"),
             include_bytes!("../resources/companion/visual-engine.mjs").as_slice(),
         ),
@@ -262,9 +264,15 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
         }
     }
     drop(files);
+    let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
-        if llm.is_deepseek() {
+        if llm.provider=="ollama" {
+            let (provider,slot)=crate::local_ai::chat(&service.chat_root()?,&llm.local_model)?;
+            _local_slot=slot;
+            request["provider"]=provider;
+        } else if crate::local_ai::offline(&service.chat_root()?){return Err("离线模式仅允许本地推理。".into())}
+        else if llm.is_deepseek() {
             request["provider"] = crate::companion_llm::bridge_value(&llm);
         } else {
             request["command"] = json!(codex()?);
@@ -681,6 +689,7 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     remember_output(service,&output,true)?;
     let _=sync_if_server(service,&view);
     let mut response=result(service,Some(reply))?;
+    if let Some(model)=output["localModel"].as_str(){response["localModel"]=json!(model)}
     let document=response["status"]["document"].clone();
     let message_id=document["conversations"].as_array().and_then(|items|items.iter().rev().find(|m|m["role"]=="assistant"&&m["session"]==session)).map(|m|m["id"].clone()).unwrap_or(Value::Null);
     let intent=json!({"visual":output["visual"],"messageId":message_id,"visualDocument":document});
@@ -715,7 +724,16 @@ pub async fn companion_chat(
     }
     if action == "llmSet" {
         let mut llm = crate::companion_llm::load(&service.chat_root()?);
-        if let Some(value) = data["provider"].as_str() { llm.provider = value.to_string(); }
+        if let Some(value) = data["provider"].as_str() {
+            if !matches!(value,"codex"|"deepseek"|"ollama"){return Err("未知模型来源。".into())}
+            if value!="ollama" && crate::local_ai::offline(&service.chat_root()?){return Err("请先在 AI 工具中关闭离线模式。".into())}
+            llm.provider = value.to_string();
+        }
+        if let Some(model)=data["localModel"].as_str(){
+            let root=service.chat_root()?;
+            crate::local_ai::check_selection(&root,model).await?;
+            llm.local_model=model.to_string();
+        }
         if let Some(value) = data["model"].as_str() { llm.model = value.to_string(); }
         if let Some(value) = data["baseUrl"].as_str() { llm.base_url = value.to_string(); }
         if let Some(value) = data["apiKey"].as_str() {
@@ -728,13 +746,15 @@ pub async fn companion_chat(
     }
     if action == "models" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
+        if llm.provider=="ollama"{return crate::local_ai::catalog(&service.chat_root()?).await}
+        if crate::local_ai::offline(&service.chat_root()?){return Err("离线模式已关闭云端模型列表。".into())}
         if llm.is_deepseek() {
             return deepseek_models(&llm).await;
         }
     }
     if action == "sessions" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
-        if llm.is_deepseek() {
+        if llm.is_deepseek() || llm.provider=="ollama" {
             return deepseek_sessions(&service);
         }
     }
@@ -778,7 +798,7 @@ pub async fn companion_chat(
             "read"=>{
                 let id=data["threadId"].as_str().ok_or("请选择聊天。")?;
                 let llm = crate::companion_llm::load(&service.chat_root()?);
-                let output=if llm.is_deepseek(){deepseek_read(&service,id)?}else{bridge(&service,json!({"action":"read","threadId":id}))?};
+                let output=if llm.is_deepseek()||llm.provider=="ollama"{deepseek_read(&service,id)?}else{bridge(&service,json!({"action":"read","threadId":id}))?};
                 let known: std::collections::HashSet<String> = view["document"]["conversations"].as_array().map(|items| items.iter().filter_map(|m| m["id"].as_str().map(|id| id.to_string())).collect()).unwrap_or_default();
                 for m in output["messages"].as_array().ok_or("聊天历史无效。")?{service.record("conversation",m.clone())?;}
                 view=service.status()?;
@@ -816,6 +836,10 @@ pub async fn companion_chat(
                 // Archive and learning are independent of the gate for visible proactive bubbles.
                 // A server outage leaves extracted memories in the existing durable sync queue.
                 let _=scan(&service);
+                if crate::companion_llm::load(&service.chat_root()?).provider=="ollama" &&
+                    (crate::local_ai::background_blocked()||chat.gate.lock().map_err(|_|"状态忙")?.fullscreen){
+                    return result(&service,None)
+                }
                 view=service.status()?;
                 let state=social(&view)?;
                 let mut outreach_error=None;
@@ -855,6 +879,58 @@ pub async fn companion_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn local_chat_through_rust_node_and_a_loopback_fixture() {
+        use std::io::{BufRead,BufReader,Read,Write};
+        use std::net::TcpListener;
+        let Ok(listener)=TcpListener::bind(("127.0.0.1",11434)) else {
+            // Never contact a user's actual Ollama service.
+            return;
+        };
+        let root=tempfile::tempdir().unwrap();
+        let service=Service::new(root.path(),json!({})).unwrap();
+        fs::write(root.path().join("local-ai.json"),json!({"parent":root.path(),"external":true,"offline":true}).to_string()).unwrap();
+        let llm=crate::companion_llm::LlmConfig{provider:"ollama".into(),api_key:"mock-cloud-only".into(),..Default::default()};
+        crate::companion_llm::save(root.path(),&llm).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server=std::thread::spawn(move||{
+            let start=Instant::now();
+            let mut requests=0;
+            while start.elapsed()<Duration::from_secs(20){
+                let Ok((mut stream,_))=listener.accept() else {std::thread::sleep(Duration::from_millis(10));continue};
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader=BufReader::new(stream.try_clone().unwrap());
+                let mut line=String::new();
+                if reader.read_line(&mut line).unwrap()==0 {continue}
+                let mut length=0usize;
+                for h in reader.by_ref().lines(){
+                    let h=h.unwrap().to_lowercase();if h.is_empty(){break}
+                    assert!(!h.contains("authorization:"));
+                    if let Some(n)=h.strip_prefix("content-length:"){length=n.trim().parse().unwrap()}
+                }
+                let data=if line.starts_with("GET /api/tags"){
+                    json!({"models":[{"name":crate::local_ai::QWEN},{"name":crate::local_ai::GEMMA}]})
+                }else{
+                    assert!(line.starts_with("POST /api/chat"));
+                    let mut buf=vec![0u8;length];reader.read_exact(&mut buf).unwrap();
+                    assert!(!String::from_utf8_lossy(&buf).contains("mock-cloud-only"));
+                    let body:Value=serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(body["model"],crate::local_ai::GEMMA);
+                    let reply=json!({"reply":"本地测试成功","topic":"编译","analyses":[]});
+                    json!({"message":{"content":reply.to_string()}})
+                }.to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
+                requests+=1;
+                if requests==2{return}
+            }
+            panic!("missing local requests")
+        });
+        let response=reply_text(&service,&ChatService::new(),"分析编译报错",false).unwrap();
+        assert_eq!(response["reply"],"本地测试成功");
+        assert_eq!(response["localModel"],crate::local_ai::GEMMA);
+        server.join().unwrap();
+    }
     #[test]
     fn explicit_manual_opener_bypasses_work_policy_but_not_hidden_or_fullscreen() {
         let config = crate::companion_brain::Config::default();
