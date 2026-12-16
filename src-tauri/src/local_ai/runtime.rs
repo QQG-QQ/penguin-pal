@@ -102,6 +102,52 @@ fn close(state: &Mutex<Option<ManagedChild>>) {
         service.take();
     }
 }
+// Use the job's kernel-maintained member list so unrelated Ollama instances
+// and games never contribute to PenguinPal's process memory counter.
+#[cfg(windows)]
+pub(super) fn server_members() -> Option<Vec<u32>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::JobObjects::{JobObjectBasicProcessIdList, QueryInformationJobObject},
+    };
+    #[repr(C)]
+    struct Members {
+        assigned: u32,
+        count: u32,
+        pids: [usize; 128],
+    }
+    let server = SERVER.lock().ok()?;
+    let job = &server.as_ref()?._job;
+    let mut list = Members {
+        assigned: 0,
+        count: 0,
+        pids: [0; 128],
+    };
+    // SAFETY: the guard keeps the handle alive. The fixed buffer has the
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST layout, including its trailing array.
+    unsafe {
+        QueryInformationJobObject(
+            Some(HANDLE(job.as_raw_handle())),
+            JobObjectBasicProcessIdList,
+            std::ptr::addr_of_mut!(list).cast(),
+            std::mem::size_of::<Members>() as u32,
+            None,
+        )
+        .ok()?;
+    }
+    if list.count != list.assigned {
+        return None;
+    }
+    Some(
+        list.pids
+            .get(..list.count as usize)?
+            .iter()
+            .map(|id| *id as u32)
+            .collect(),
+    )
+}
+
 pub(super) fn agent_active() -> bool {
     AGENT.load(Ordering::Acquire) && gateway_up()
 }
@@ -372,7 +418,13 @@ mod tests {
             } else {
                 fixture()
             };
-            let mut child = ManagedChild::spawn(cmd.env(ROLE, "listener")).unwrap();
+            let child = ManagedChild::spawn(cmd.env(ROLE, "listener")).unwrap();
+            let pid = child.process.id();
+            *SERVER.lock().unwrap() = Some(child);
+            let members = server_members().expect("managed job should be queryable");
+            assert!(members.contains(&pid));
+            assert!(!members.contains(&std::process::id()));
+            let mut child = SERVER.lock().unwrap().take().unwrap();
             let start = Instant::now();
             while !open(port) {
                 assert!(start.elapsed() < Duration::from_secs(12));

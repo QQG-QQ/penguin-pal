@@ -1,6 +1,8 @@
 # PenguinPal
 
-**1.4.0 · 本地模型商店与智能调度**　从系统托盘打开「AI 工具 → 本地 AI」，可浏览 Ollama 和 Hugging Face 的 GGUF 模型，按本机配置选版本、对比评测、安装多个模型，让桌宠与 DeepSeek Harness 按任务自动选择。保留 Codex 和 DeepSeek。见[升级、部署与卸载说明](docs/local-ai.md)。
+**1.4.1 · 后台学习与显存管理**　自动整理等待 20 条记录或 30 分钟，专用引擎在整理结束后释放模型。智能调度支持单独选择学习模型、调整聊天保留时间，并显示当前任务和预计卸载时间。
+
+**本地模型商店与智能调度**　从系统托盘打开「AI 工具 → 本地 AI」，可浏览 Ollama 和 Hugging Face 的 GGUF 模型，按本机配置选版本、对比评测、安装多个模型，让桌宠与 DeepSeek Harness 按任务自动选择。保留 Codex 和 DeepSeek。见[升级、部署与卸载说明](docs/local-ai.md)。
 
 PenguinPal 基于 Tauri 2 + Vue 3 + Rust。默认以 **Codex 附属桌宠** 启动，提供本地互动、散步、拖放物理、音乐律动和任务状态提示。「聊聊」可在气泡中选择 Codex、DeepSeek 或本地模型对话，并联动陪伴记忆、心情、主动搭话与可选服务器同步；也可打开现有 Codex 窗口继续工作。
 

@@ -2,8 +2,9 @@
 import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
-import {type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,tag,dateText,capabilities,spec,estimate,useCase} from '../lib/localModels'
+import {type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,tag,expiryText,dateText,capabilities,spec,estimate,useCase} from '../lib/localModels'
 interface Snapshot {
+  task?:string; dedicated?:number
   policy:Policy; gaming:boolean; dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null; systemProxy:boolean
   models:Entry[]; running:Entry[]|null; busy:boolean; progress:{stage:string;done:number;total:number}|null
   offline:boolean; gateway:boolean; gatewayUp:boolean; agent:boolean; paused:boolean; selected:string
@@ -11,7 +12,7 @@ interface Snapshot {
 const state=ref<Snapshot>(), hardware=ref<Hardware>({}), pending=ref(''), message=ref(''), error=ref('')
 const confirm=ref<{title:string;body:string;action:string;model?:string;enabled?:boolean}>()
 const active=computed(()=>!!(state.value?.busy || pending.value))
-const busy=computed(()=>active.value||!!state.value?.agent)
+const busy=computed(()=>active.value||!!state.value?.agent||!!state.value?.task)
 const canDownload=computed(()=>!busy.value&&!state.value?.external&&!state.value?.offline)
 
 const tabs=['模型商店','已安装模型','智能调度','引擎管理']
@@ -32,7 +33,29 @@ const caps=(v:Entry)=>capabilities(full(v).caps||group(v.name)?.caps)
 const context=(v:Entry)=>full(v).context||'未知'
 const selected=(id:string)=>compare.value.some(v=>v.name===id)
 const testable=computed(()=>compare.value.filter(m=>installed(m.name)).map(m=>m.name))
-const reclaim=computed(()=>state.value?.external?0:state.value?.running?.reduce((s,v)=>s+(v.size_vram||0),0)||0)
+const reclaim=computed(()=>state.value?.external?0:state.value?.dedicated||state.value?.running?.reduce((s,v)=>s+(v.size_vram||0),0)||0)
+const now=ref(Date.now())
+const attached=computed(()=>state.value?.running||[])
+const activity=computed(()=>state.value?.agent?'DSH 正在调用':state.value?.task||'')
+const resident=computed(()=>state.value?.dedicated?gb(state.value.dedicated)+' · Windows 专用进程':gb(attached.value.reduce((n,m)=>n+(m.size_vram||0),0))+' · Ollama 估算')
+const keep=computed(()=>state.value?.policy.keepMinutes??5)
+const presets=[0,1,5,15]
+const custom=ref(false), minutes=ref(10)
+const learningOptions=computed(()=>state.value?.models.filter(m=>rule(m.name).enabled!==false)||[])
+function changeKeep(e:Event){
+  const v=(e.target as HTMLSelectElement).value
+  custom.value=v==='custom'
+  if(!custom.value)void save({keepMinutes:Number(v)})
+}
+async function applyMinutes(){
+  if(!Number.isInteger(minutes.value)||minutes.value<1||minutes.value>120)return
+  await save({keepMinutes:minutes.value})
+  if(!error.value)custom.value=false
+}
+function loadedText(id:string){
+  if(!running(id))return newer(id)?'有新版本':'已安装'
+  return '已加载 · '+(state.value?.dedicated&&attached.value.length===1?gb(state.value.dedicated)+' 专用显存':gb(running(id)?.size_vram)+' 估算')
+}
 const fit=(v:Entry)=>estimate(full(v),hardware.value,reclaim.value,!!installed(v.name),ctx.value)
 const url=(id:string)=>id.startsWith('hf.co/')?'https://huggingface.co/'+family(id).slice(6):'https://ollama.com/library/'+id
 function newer(id:string){
@@ -100,6 +123,9 @@ async function save(change:Partial<Policy>,id?:string,model?:Rule){
   const p=s.policy
   const models=Object.fromEntries(s.models.map(m=>[m.name,{role:rule(m.name).role||'auto',enabled:rule(m.name).enabled!==false,...(m.name===id?model:{})}]))
   try{
+    if(p.learningModel&&models[p.learningModel]?.enabled===false&&change.learningModel===undefined){
+      change.learningModel=''
+    }
     const next=await command<Policy>('preferences',undefined,undefined,{strategy:p.strategy,game:p.game,daily:p.daily,models,...change})
     if(state.value)state.value.policy=next
   }catch(e){error.value=String(e)}finally{saving.value=false}
@@ -185,7 +211,8 @@ async function run(action:string,model?:string,enabled?:boolean){
     const result=await command<{text?:string;speed?:number;load?:number;cancelled?:boolean}>(action,model,enabled)
     if(result?.cancelled)return
     message.value=action==='dsh'?'配置已备份，请重启 DSH 并在新会话中选择模型。':
-      action==='release'?'已释放模型。下次手动聊天会恢复推理。':
+      action==='release'?'已释放模型，后台推理暂停至手动聊天或点击恢复。':
+      action==='resume'?'已恢复后台推理。有待处理任务时才会加载模型。':
       action==='select'?'已设为桌宠聊天模型，重新打开气泡可查看。':
       action==='deploy'?'两个模型均已通过推理测试。在智能调度启用「自动选择」即可用于桌宠。':
       action==='import-engine'?'本地引擎已校验并启动。可选择「一键部署双模型」继续。':
@@ -201,11 +228,13 @@ function toggleGateway(){
   const on=!state.value?.gateway
   ask(on?'接入 DeepSeek Harness？':'移除本地接入？',on?'先退出 DSH。将备份并更新桌面配置及凭据，添加本地网关和已下载模型，保留默认模型。YAML 注释与排版可能变化。':'先在 DSH 改选其他模型并退出。只移除 PenguinPal 本地提供商和对应凭据。','dsh',undefined,on)
 }
+let ticker:number|undefined
 onMounted(()=>{
+  ticker=window.setInterval(()=>now.value=Date.now(),1000)
   void refresh(true)
   timer=window.setInterval(()=>void refresh(),2000)
 })
-onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
+onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval(timer)})
 </script>
 
 <template>
@@ -239,6 +268,18 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
         <button v-else-if="tab!==3&&!state.external&&!state.online" :disabled="busy" @click="run('start')">启动引擎</button>
         <button v-else-if="tab!==3&&state.online&&!state.external" :disabled="busy||!state.running?.length" @click="run('release')">释放显存</button>
         <button @click="refresh(true)">刷新状态</button>
+      </div>
+      <div v-if="state.online&&(attached.length||activity)" class="runtime">
+        <div class="row"><strong>{{activity||(state.busy?state.progress?.stage||'运行中':'模型待机')}}</strong>
+          <span v-if="attached.length">显存 {{resident}}</span>
+        </div>
+        <div class="row" v-for="m in attached" :key="m.name"><span>{{m.name}}</span>
+          <strong v-if="!activity&&!state.busy">{{expiryText(m.expires_at,now)}}</strong>
+        </div>
+      </div>
+      <div v-if="state.paused" class="row runtime pause">
+        <div><strong>后台推理已暂停</strong><small>重启后仍保留。手动聊天、启动引擎或点击恢复后继续。DSH 请求独立运行。</small></div>
+        <button :disabled="busy" @click="run('resume')">恢复后台推理</button>
       </div>
       <small v-if="state.offline||state.external||state.agent" class="warning">{{state.offline?'离线模式 · 只显示缓存，联网与下载已关闭。':state.external?'共享引擎 · 仅推理，安装和删除请切回专用引擎。':'DSH 正在调用模型，结束后可继续操作。'}}</small>
       <div v-if="compare.length" class="row tray">
@@ -298,7 +339,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
         <small v-if="state.gateway">添加模型后可在智能调度刷新 DSH 接入。删除前请先断开接入。</small>
         <section v-if="!state.models.length">暂无可用的本地对话模型。<button @click="tab=0">打开商店</button></section>
         <section v-for="m in state.models" :key="m.name" :class="{chosen:state.selected===m.name}">
-          <div class="row"><h2>{{m.name}}</h2><strong class="positive">{{running(m.name)?'已加载 · '+gb(running(m.name)?.size_vram):newer(m.name)?'有新版本':'已安装'}}</strong></div>
+          <div class="row"><h2>{{m.name}}</h2><strong class="positive">{{loadedText(m.name)}}</strong></div>
           <p>{{spec(m)}} · {{gb(m.size)}} · {{caps(m)}} · {{rule(m.name).enabled===false?'不参与调度':'参与调度'}}</p>
           <small>{{grade(m)}} {{rule(m.name).bench?.speed?.toFixed(1)}} {{rule(m.name).bench?'tokens/s':''}}</small>
           <div class="buttons">
@@ -331,6 +372,25 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
           </div>
         </section>
         <section class="policies">
+          <div class="row"><div><strong>聊天后释放显存</strong>
+            <small>下次桌宠对话生效。聊天等待期间不启动自动整理，DSH 和手动加载沿用引擎默认值。</small></div>
+            <select aria-label="聊天后释放显存" :disabled="busy||saving||state.external" :value="custom?'custom':keep" @change="changeKeep">
+              <option v-for="n in presets" :key="n" :value="n">{{n?n+' 分钟':'立即释放'}}</option>
+              <option v-if="!presets.includes(keep)" :value="keep">{{keep}} 分钟</option>
+              <option value="custom">自定义</option>
+            </select>
+            <template v-if="custom">
+              <input type="number" aria-label="自定义分钟数" min="1" max="120" step="1" v-model.number="minutes">
+              <button :disabled="busy||saving||!Number.isInteger(minutes)||minutes<1||minutes>120" @click="applyMinutes">保存分钟数</button>
+            </template>
+          </div>
+          <div class="row"><div><strong>自动整理模型</strong>
+            <small>累计 20 条或等待 30 分钟后分批整理，专用引擎在最后一批完成后释放模型。可单独指定参与调度的小模型。</small></div>
+            <select class="learning" aria-label="自动整理模型" :disabled="busy||saving" :value="learningOptions.some(m=>m.name===state?.policy.learningModel)?state.policy.learningModel:''" @change="save({learningModel:($event.target as HTMLSelectElement).value})">
+              <option value="">跟随桌宠选择</option>
+              <option v-for="m in learningOptions" :key="m.name" :value="m.name">{{m.name}} · {{gb(m.size)}}</option>
+            </select>
+          </div>
           <div class="row"><div><strong>全屏节省资源</strong><small>全屏游戏或视频期间，暂停后台推理，空闲后释放专用引擎显存。{{state.gaming?'全屏中':''}}</small></div>
             <button :disabled="saving||busy||state.external" role="switch" :aria-checked="state.policy.game" @click="save({game:!state.policy.game})">{{state.policy.game?'已开启':'开启'}}</button></div>
         <div class="row"><div><strong>DSH 桌面版</strong><small>{{state.gateway?(state.agent?'正在调用模型':state.gatewayUp?'网关已启动 · 127.0.0.1:11440':'网关未连接，请重试'):'添加本地选项，保留原来的 DSH 默认模型。'}}</small></div>
@@ -349,7 +409,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
           <button class="quiet" @click="refresh(true)">刷新</button>
         </div>
         <p v-if="state.external&&!state.online" class="warning">未检测到共享服务。请先启动外部 Ollama，或切回桌宠专用。</p>
-        <p>{{state.external?'使用已有服务 · 127.0.0.1:11434 · 仅推理':'桌宠专用 · 127.0.0.1:11439 · 空闲 5 分钟后释放模型'}}</p>
+        <p>{{state.external?'使用已有服务 · 127.0.0.1:11434 · 仅推理':'桌宠专用 · 127.0.0.1:11439 · 聊天后释放时间可在智能调度中设置'}}</p>
         <small v-if="!state.external">{{state.systemProxy?'已检测到系统本机代理。更改代理后请重启引擎。':'下载使用官方仓库。'}}官方模型下载中断时会重试，必要时切换为分段下载。</small>
         <div v-if="!state.external" class="location"><code>{{state.dir}}</code>
           <button v-if="!state.installed" :disabled="busy" @click="run('folder')">选择目录</button>
@@ -373,7 +433,6 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
         <div class="row"><div><strong>陪伴离线模式</strong><small>仅允许本机模型，暂停服务器同步、微信、绘图与下载。DSH 独立工具不受此开关控制。</small></div>
           <button :disabled="busy||(!state.offline&&!state.models.length)" role="switch" :aria-checked="state.offline" @click="run('offline',undefined,!state.offline)">{{state.offline?'已开启':'开启'}}</button></div>
         <small v-if="state.offline">若之后切回云端，桌宠记忆和对话摘要可能随上下文发送给所选服务商。</small>
-        <small v-if="state.paused">后台推理已暂停。手动聊天可恢复。</small>
       </section>
       <details v-if="!state.external"><summary>维护与卸载</summary>
         <p>先在气泡里切回 Codex 或 DeepSeek，再断开本地 DSH 接入。不会删除聊天与记忆。</p>
@@ -408,7 +467,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
             <button class="primary" :disabled="busy||!testable.length" @click="evaluate(testable)">评测已安装项 ({{testable.length}})</button>
             <button autofocus @click="showCompare=false">关闭</button>
           </div>
-          <p>估算基于 {{ctx/1024}}K 上下文。实测记录首次有效输出、加载耗时、平均生成速度与引擎报告的模型显存采样峰值。热加载会影响结果。</p>
+          <p>估算基于 {{ctx/1024}}K 上下文。实测记录首次有效输出、加载耗时、平均生成速度与专用进程显存采样峰值（不可用时采用引擎估算）。热加载会影响结果。</p>
           <div class="scroll"><table>
             <thead><tr><th>版本</th><th v-for="m in compare" :key="m.name">{{m.name}} <button @click="toggle(m)" :aria-label="'移除 '+m.name">×</button></th></tr></thead>
             <tbody>
@@ -508,4 +567,10 @@ thead th{position:sticky;top:0;background:#e1eff3;z-index:1}
 thead th:first-child{z-index:2}
 thead button{padding:1px 5px}
 @media(max-width:790px){.catalog{grid-template-columns:1fr}.switches button{padding:6px 3px}}
+.runtime{padding:11px 15px;border:1px solid #c5e6df;border-radius:11px;background:#e9f7f3;color:#14624f;font-size:13px}
+.runtime .row+.row{margin-top:4px}
+.runtime .row span{color:#305967}
+.runtime.pause{background:#fff8eb;border-color:#efdfb9;color:#865013}
+.local .learning{max-width:min(100%,300px)}
+.local input[type=number]{width:76px}
 </style>

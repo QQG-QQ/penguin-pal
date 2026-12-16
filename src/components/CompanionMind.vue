@@ -178,7 +178,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
     </div>
     <div v-if="tab==='memory'">
       <label><input type="checkbox" :checked="enabled" :disabled="busy||!native" @change="setLearning"/>自动整理历史聊天</label>
-      <small>分批提炼喜好、约定和近况。采集范围可在「同步与数据」查看。</small>
+      <small>有待整理记录时，累计 20 条或距上次整理满 30 分钟后分批处理。首次从最早待整理消息计时。采集范围见「同步与数据」。</small>
       <p v-if="view?.history" role="status">已收录 {{view.history.archived}} 条 · 已整理 {{view.history.processed}} 条 · 待整理 {{view.history.pending}} 条</p>
       <p v-if="view?.history?.learningError||view?.history?.scanError||view?.history?.fileErrors" class="error" role="alert">{{view?.history?.learningError||view?.history?.scanError||'部分对话文件暂不可读，后台会重试。'}}</p>
       <div class="buttons"><button :disabled="busy||!native||!enabled" @click="learn">立即整理下一批</button></div>

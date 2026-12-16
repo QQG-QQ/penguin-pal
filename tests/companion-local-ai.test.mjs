@@ -110,3 +110,25 @@ test('gateway discovers approved third-party local models without exposing remot
   const res=await fetch(base+'/v1/models',{headers:{Authorization:'Bearer test'}})
   assert.deepEqual((await res.json()).data.map(m=>m.id),[auto,hf])
 })
+
+test('automatic learning releases on the last batch and does not change the chat model',async t=>{
+  const light='tiny:1b',requests=[]
+  const policy={learningModel:light,models:{[light]:{enabled:true,caps:['completion']}}}
+  const provider={...req.provider,policy,model:qwen,automaticLearning:true,keepSeconds:0}
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen},{name:light}]})
+    assert.equal(url,'http://127.0.0.1:11439/api/chat')
+    const {model,keep_alive}=JSON.parse(init.body)
+    requests.push([model,keep_alive])
+    return Response.json({message:{content:JSON.stringify({reply:'好的',topic:'饮食',analyses:[{sourceId:'u1',memories:[],delta:0}]})}})
+  })
+  const learn={...req,provider,action:'analysis'}
+  await run({...learn,provider:{...provider,keepSeconds:30}})
+  await run(learn)
+  await run({...req,provider:{...provider,keepSeconds:900}})
+  policy.models[light].enabled=false
+  await run(learn)
+  policy.learningModel='missing:3b'
+  await run(learn)
+  assert.deepEqual(requests,[[light,'30s'],[light,0],[qwen,'900s'],[qwen,0],[qwen,0]])
+})

@@ -36,7 +36,7 @@ pub struct ChatService {
     tick_running: Arc<AtomicBool>,
     gate: Arc<Mutex<Gate>>,
     started: Instant,
-    last_learn: Arc<Mutex<Option<Instant>>>,
+    retry_learning_at: Arc<Mutex<Option<Instant>>>,
 }
 impl ChatService {
     fn scene(&self) -> &'static str {
@@ -48,7 +48,7 @@ impl ChatService {
             tick_running: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(Mutex::new(Gate::default())),
             started: Instant::now(),
-            last_learn: Arc::new(Mutex::new(None)),
+            retry_learning_at: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -268,7 +268,8 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
         if llm.provider=="ollama" {
-            let (provider,slot)=crate::local_ai::chat(&service.chat_root()?,&llm.local_model)?;
+            let (provider,slot)=crate::local_ai::chat(&service.chat_root()?, &llm.local_model,
+                request["action"].as_str().unwrap_or(""),request["background"]==true,request["moreBatches"]==true)?;
             _local_slot=slot;
             request["provider"]=provider;
         } else if crate::local_ai::offline(&service.chat_root()?){return Err("离线模式仅允许本地推理。".into())}
@@ -368,13 +369,35 @@ fn learn(
     }
     Ok(())
 }
-fn learn_batch(service: &Service, view: &Value) -> Result<(), String> {
+// Time the next run from a real learning pass (also survives restarting the pet).
+// On a fresh install, use the timestamp of the first unprocessed message.
+const LEARNING_THRESHOLD: u64 = 20;
+const LEARNING_INTERVAL_MS: i64 = 30 * 60 * 1000;
+fn learning_due(history: &Value, now: i64) -> bool {
+    let pending = history["pending"].as_u64().unwrap_or(0);
+    if pending == 0 {
+        return false;
+    }
+    if pending >= LEARNING_THRESHOLD {
+        return true;
+    }
+    let last = history["lastLearn"]
+        .as_str()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|at| *at > 0 && *at <= now)
+        .or_else(|| history["oldestPending"].as_i64().filter(|at| *at > 0));
+    last.is_some_and(|at| now.saturating_sub(at) >= LEARNING_INTERVAL_MS)
+}
+fn learn_batch(service: &Service, view: &Value, automatic: bool, more: bool) -> Result<(), String> {
+    if view["history"]["pending"] == 0 {
+        return Ok(());
+    }
     let work = || {
         let items = service.history_sources()?;
         if !items.is_empty() {
             let output = bridge(
                 service,
-                json!({"action":"analysis","document":view["document"],"sources":items}),
+                json!({"action":"analysis","background":automatic,"moreBatches":more,"document":view["document"],"sources":items}),
             )?;
             if social(&service.status()?)?.enabled {
                 learn(service, &output, &items, true)?;
@@ -396,7 +419,6 @@ fn learn_batch(service: &Service, view: &Value) -> Result<(), String> {
     }
     result
 }
-
 pub(crate) fn learn_selected_session(
     service: &Service,
     chat: &ChatService,
@@ -614,7 +636,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     let scene = chat.scene();
     let generated = bridge(
         service,
-        json!({"action":"opener","document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene]}),
+        json!({"action":"opener","background":!manual,"document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene]}),
     );
     let output = match generated {
         Ok(v) => v,
@@ -831,7 +853,7 @@ pub async fn companion_chat(
                 scan(&service)?;
                 view=service.status()?;
                 if !social(&view)?.enabled { return Err("请先开启自动学习。".into()); }
-                learn_batch(&service,&view)?;
+                learn_batch(&service,&view,false,false)?;
             }
             "tick"=>{
                 // Archive and learning are independent of the gate for visible proactive bubbles.
@@ -852,12 +874,39 @@ pub async fn companion_chat(
                         Err(error) => { service.history_note("outreachError",&error)?; outreach_error=Some(error); }
                     }
                 }
-                let should_learn=state.enabled&&chat.last_learn.lock().map_err(|_|"陪伴状态忙。")?.is_none_or(|t|Instant::now().checked_duration_since(t).is_some_and(|d|d>Duration::from_secs(60)));
-                if let Some(_slot)=should_learn.then(||chat.scheduler.try_acquire(Task::Learning)).flatten(){
-                    *chat.last_learn.lock().map_err(|_|"陪伴状态忙。")?=Some(Instant::now());
-                    if learn_batch(&service,&view).is_err() {
-                        // Persist a visible error and back off inference failures for five minutes.
-                        *chat.last_learn.lock().map_err(|_|"陪伴状态忙。")?=Some(Instant::now()+Duration::from_secs(240));
+                let retry = *chat.retry_learning_at.lock().map_err(|_| "陪伴状态忙。")?;
+                let due = retry.map_or_else(
+                    || learning_due(&view["history"], chrono::Utc::now().timestamp_millis()),
+                    |at| Instant::now() >= at,
+                );
+                if state.enabled && due {
+                    // The inference protocol accepts eight sources at once. A cycle
+                    // can drain 20 queued items without waiting 30 min between chunks.
+                    for pass in 0..3 {
+                        let Some(_slot) = chat.scheduler.try_acquire(Task::Learning) else {
+                            break;
+                        };
+                        view = service.status()?;
+                        let pending = view["history"]["pending"].as_u64().unwrap_or(0);
+                        if pending == 0 || !social(&view)?.enabled {
+                            break;
+                        }
+                        if crate::companion_llm::load(&service.chat_root()?).provider == "ollama"
+                            && (crate::local_ai::background_blocked()
+                                || chat.gate.lock().map_err(|_| "状态忙")?.fullscreen)
+                        {
+                            break;
+                        }
+                        let more = pending > 8 && pass < 2;
+                        if learn_batch(&service, &view, true, more).is_err() {
+                            *chat.retry_learning_at.lock().map_err(|_| "陪伴状态忙。")? =
+                                Some(Instant::now() + Duration::from_secs(300));
+                            break;
+                        }
+                        *chat.retry_learning_at.lock().map_err(|_| "陪伴状态忙。")? = None;
+                        if !more {
+                            break;
+                        }
                     }
                 }
                 // Recheck after a long learning batch; queued manual work goes first.
@@ -881,74 +930,151 @@ pub async fn companion_chat(
 mod tests {
     use super::*;
     #[test]
+    fn automatic_learning_thresholds_and_restart() {
+        let now = 10_000_000;
+        let mut h = json!({"pending":0,"lastLearn":"3000000"});
+        assert!(!learning_due(&h, now));
+        h["pending"] = json!(19);
+        assert!(learning_due(&h, now));
+        h["lastLearn"] = json!((now - LEARNING_INTERVAL_MS + 1).to_string());
+        assert!(!learning_due(&h, now));
+        assert!(learning_due(&h, now + 1));
+        h["pending"] = json!(20);
+        assert!(learning_due(&h, now));
+        assert!(!learning_due(
+            &json!({"pending":1,"oldestPending":now}),
+            now
+        ));
+        assert!(learning_due(
+            &json!({"pending":1,"oldestPending":now-LEARNING_INTERVAL_MS}),
+            now
+        ));
+    }
+
+    #[test]
     #[cfg(windows)]
     fn local_chat_through_rust_node_and_a_loopback_fixture() {
-        use std::io::{BufRead,BufReader,Read,Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
-        let Ok(listener)=TcpListener::bind(("127.0.0.1",11434)) else {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", 11434)) else {
             // Never contact a user's actual Ollama service.
             return;
         };
-        let root=tempfile::tempdir().unwrap();
-        let service=Service::new(root.path(),json!({})).unwrap();
-        fs::write(root.path().join("local-ai.json"),json!({"parent":root.path(),"external":true,"offline":true}).to_string()).unwrap();
-        let llm=crate::companion_llm::LlmConfig{provider:"ollama".into(),api_key:"mock-cloud-only".into(),..Default::default()};
-        crate::companion_llm::save(root.path(),&llm).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::new(root.path(), json!({})).unwrap();
+        fs::write(
+            root.path().join("local-ai.json"),
+            json!({"parent":root.path(),"external":true,"offline":true}).to_string(),
+        )
+        .unwrap();
+        let llm = crate::companion_llm::LlmConfig {
+            provider: "ollama".into(),
+            api_key: "mock-cloud-only".into(),
+            ..Default::default()
+        };
+        crate::companion_llm::save(root.path(), &llm).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let server=std::thread::spawn(move||{
-            let start=Instant::now();
-            let mut requests=0;
-            while start.elapsed()<Duration::from_secs(20){
-                let Ok((mut stream,_))=listener.accept() else {std::thread::sleep(Duration::from_millis(10));continue};
+        let server = std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut requests = 0;
+            while start.elapsed() < Duration::from_secs(20) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
                 // Winsock inherits nonblocking mode from the listening socket.
                 stream.set_nonblocking(false).unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut reader=BufReader::new(stream.try_clone().unwrap());
-                let mut line=String::new();
-                if reader.read_line(&mut line).unwrap()==0 {continue}
-                let mut length=0usize;
-                for h in reader.by_ref().lines(){
-                    let h=h.unwrap().to_lowercase();if h.is_empty(){break}
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    continue;
+                }
+                let mut length = 0usize;
+                for h in reader.by_ref().lines() {
+                    let h = h.unwrap().to_lowercase();
+                    if h.is_empty() {
+                        break;
+                    }
                     assert!(!h.contains("authorization:"));
-                    if let Some(n)=h.strip_prefix("content-length:"){length=n.trim().parse().unwrap()}
+                    if let Some(n) = h.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap()
+                    }
                 }
                 // A running AI Tools window polls 11434 while the test owns this port.
                 // Don't advertise the fixture as a real Ollama service or count probes.
                 if line.starts_with("GET /api/version ") {
-                    let _ = stream.write_all(b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    );
                     continue;
                 }
-                let data=if line.starts_with("GET /api/tags"){
+                let data = if line.starts_with("GET /api/tags") {
                     json!({"models":[{"name":crate::local_ai::QWEN},{"name":crate::local_ai::GEMMA}]})
-                }else{
+                } else {
                     assert!(line.starts_with("POST /api/chat"));
-                    let mut buf=vec![0u8;length];reader.read_exact(&mut buf).unwrap();
+                    let mut buf = vec![0u8; length];
+                    reader.read_exact(&mut buf).unwrap();
                     assert!(!String::from_utf8_lossy(&buf).contains("mock-cloud-only"));
-                    let body:Value=serde_json::from_slice(&buf).unwrap();
-                    assert_eq!(body["model"],crate::local_ai::GEMMA);
-                    let reply=json!({"reply":"本地测试成功","topic":"编译","analyses":[]});
+                    let body: Value = serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(body["model"], crate::local_ai::GEMMA);
+                    let reply = json!({"reply":"本地测试成功","topic":"编译","analyses":[]});
                     json!({"message":{"content":reply.to_string()}})
-                }.to_string();
+                }
+                .to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
-                requests+=1;
-                if requests==2{return}
+                requests += 1;
+                if requests == 2 {
+                    return;
+                }
             }
             panic!("missing local requests")
         });
-        let response=reply_text(&service,&ChatService::new(),"分析编译报错",false).unwrap();
-        assert_eq!(response["reply"],"本地测试成功");
-        assert_eq!(response["localModel"],crate::local_ai::GEMMA);
+        let response = reply_text(&service, &ChatService::new(), "分析编译报错", false).unwrap();
+        assert_eq!(response["reply"], "本地测试成功");
+        assert_eq!(response["localModel"], crate::local_ai::GEMMA);
         server.join().unwrap();
     }
     #[test]
     fn explicit_manual_opener_bypasses_work_policy_but_not_hidden_or_fullscreen() {
         let config = crate::companion_brain::Config::default();
-        let gate = Gate { working: true, quiet: true, visible: true, ..Default::default() };
+        let gate = Gate {
+            working: true,
+            quiet: true,
+            visible: true,
+            ..Default::default()
+        };
         assert!(policy_reason(&gate, &config, true, 23, 0).is_none());
-        assert_eq!(policy_reason(&gate, &config, false, 12, 120), Some("Codex 正在工作，已开启工作免打扰"));
-        assert!(policy_reason(&Gate { visible: false, ..gate.clone() }, &config, true, 12, 120).is_some());
-        assert!(policy_reason(&Gate { fullscreen: true, ..gate }, &config, true, 12, 120).is_some());
+        assert_eq!(
+            policy_reason(&gate, &config, false, 12, 120),
+            Some("Codex 正在工作，已开启工作免打扰")
+        );
+        assert!(policy_reason(
+            &Gate {
+                visible: false,
+                ..gate.clone()
+            },
+            &config,
+            true,
+            12,
+            120
+        )
+        .is_some());
+        assert!(policy_reason(
+            &Gate {
+                fullscreen: true,
+                ..gate
+            },
+            &config,
+            true,
+            12,
+            120
+        )
+        .is_some());
     }
+
     #[test]
     #[cfg(windows)]
     fn local_rehearsal_succeeds_during_learning_without_reservation_or_inference() {

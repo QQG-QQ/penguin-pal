@@ -5,11 +5,13 @@ mod install;
 pub(crate) mod policy;
 mod runtime;
 mod store;
+mod vram;
 pub fn shutdown() {
     stop_gateway();
     stop()
 }
 pub fn restore(root: PathBuf) {
+    PAUSED.store(policy::load(&root)["paused"] == true, Ordering::Release);
     store::sync_background(root.clone());
     policy::monitor(root.clone());
     if let Ok(cfg) = Settings::load(&root) {
@@ -159,8 +161,44 @@ fn verify_child(dir: &Path, name: &str) -> Result<(), String> {
 pub fn offline(root: &Path) -> bool {
     Settings::load(root).map(|c| c.offline).unwrap_or(true)
 }
+static ACTIVE_TASK: Mutex<&'static str> = Mutex::new("");
+static CHAT_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+fn pause(root: &Path, paused: bool) -> Result<(), String> {
+    if PAUSED.load(Ordering::Acquire) != paused {
+        policy::update(root, |p| p["paused"] = json!(paused))?;
+        PAUSED.store(paused, Ordering::Release);
+    }
+    if paused {
+        clear_chat_hold();
+    }
+    Ok(())
+}
+fn clear_chat_hold() {
+    if let Ok(mut until) = CHAT_UNTIL.lock() {
+        *until = None
+    }
+}
+pub struct Inference {
+    _guard: Guard,
+    hold: Option<Duration>,
+}
+impl Drop for Inference {
+    fn drop(&mut self) {
+        if let Ok(mut task) = ACTIVE_TASK.lock() {
+            *task = ""
+        }
+        if let Some(hold) = self.hold {
+            if let Ok(mut until) = CHAT_UNTIL.lock() {
+                *until = Instant::now().checked_add(hold);
+            }
+        }
+    }
+}
 pub fn background_blocked() -> bool {
     PAUSED.load(Ordering::Acquire)
+        || CHAT_UNTIL
+            .lock()
+            .is_ok_and(|v| v.is_some_and(|until| until > Instant::now()))
         || policy::gaming()
         || INFERENCE.load(Ordering::Acquire)
         || BUSY.load(Ordering::Acquire)
@@ -198,7 +236,27 @@ fn take(flag: &'static AtomicBool) -> Result<Guard, String> {
         .map_err(|_| "本地 AI 正忙，请等待当前任务完成。")?;
     Ok(Guard(flag))
 }
-pub fn chat(root: &Path, model: &str) -> Result<(Value, Guard), String> {
+fn retention(p: &Value, automatic: bool, more: bool) -> u64 {
+    if automatic {
+        if more {
+            30
+        } else {
+            0
+        }
+    } else {
+        p["keepMinutes"].as_u64().filter(|v| *v <= 120).unwrap_or(5) * 60
+    }
+}
+pub fn chat(
+    root: &Path,
+    model: &str,
+    action: &str,
+    automatic: bool,
+    more: bool,
+) -> Result<(Value, Inference), String> {
+    if automatic && background_blocked() {
+        return Err("后台任务已暂停".into());
+    }
     let guard = take(&INFERENCE)?;
     if BUSY.load(Ordering::Acquire) || agent_active() {
         return Err("本地服务正在管理模型或处理 DSH 请求，请稍后重试。".into());
@@ -207,11 +265,38 @@ pub fn chat(root: &Path, model: &str) -> Result<(Value, Guard), String> {
         return Err("未知的本地模型".into());
     }
     let cfg = Settings::load(root)?;
+    let p = policy::routing(root);
+    if automatic && p["game"] == true && crate::companion_platform::desktop(false, false).fullscreen
+    {
+        return Err("全屏期间暂停后台推理".into());
+    }
+    let hold = retention(&p, automatic, more);
+    let label = match (action, automatic) {
+        ("reply", _) => "桌宠聊天",
+        ("analysis", true) => "自动整理历史聊天",
+        ("analysis", false) => "手动整理记忆",
+        ("opener", _) => "主动搭话",
+        _ => "桌宠推理",
+    };
+    if let Ok(mut task) = ACTIVE_TASK.lock() {
+        *task = label
+    }
+    let mut slot = Inference {
+        _guard: guard,
+        hold: None,
+    };
     ensure_up(&cfg)?;
-    PAUSED.store(false, Ordering::Release);
+    if !automatic && action == "reply" {
+        pause(root, false)?;
+    }
+    if !automatic {
+        slot.hold = Some(Duration::from_secs(hold));
+    }
     Ok((
-        json!({"kind":"ollama","model":model,"baseUrl":cfg.base(),"policy":policy::routing(root)}),
-        guard,
+        json!({"kind":"ollama","model":model,"baseUrl":cfg.base(),"policy":p,
+            "automaticLearning":automatic && action=="analysis",
+            "keepSeconds":if cfg.external{300}else{hold}}),
+        slot,
     ))
 }
 fn http() -> reqwest::Client {
@@ -371,6 +456,12 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
     } else {
         Value::Null
     };
+    let dedicated = if !cfg.external && loaded.as_array().is_some_and(|v| !v.is_empty()) {
+        vram::sample().await
+    } else {
+        None
+    };
+    let task = ACTIVE_TASK.lock().map(|t| *t).unwrap_or("");
     let external = if cfg.external {
         version.is_some()
     } else {
@@ -379,7 +470,7 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
     let active = crate::companion_llm::load(root);
     Ok(
         json!({"dir":cfg.dir(),"external":cfg.external,"detected":external,"installed":cfg.dir().join("runtime/ollama.exe").is_file(),
-        "policy":policy::load(root),"gaming":policy::gaming(),"online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,
+        "policy":policy::load(root),"gaming":policy::gaming(),"online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,"dedicated":dedicated,"task":task,
         "busy":BUSY.load(Ordering::Acquire),"progress":PROGRESS.lock().map_err(|_|"进度忙")?.clone(),
         "systemProxy": !cfg.external && download::windows_proxy().is_some(),
         "offline":cfg.offline,"gateway":cfg.gateway,"agent":agent_active(),"gatewayUp":gateway_up(),"paused":PAUSED.load(Ordering::Acquire),
@@ -426,6 +517,10 @@ pub async fn companion_local_ai(
     }
     let name = model.as_deref().unwrap_or("");
     let base = cfg.base();
+    if op == "resume" {
+        pause(&root, false)?;
+        return Ok(json!({"ok":true}));
+    }
     if op == "preferences" {
         return policy::preferences(&root, payload.unwrap_or_default());
     }
@@ -554,7 +649,7 @@ pub async fn companion_local_ai(
             if cfg.gateway {
                 return Err("请先断开 DSH 接入。".into());
             }
-            PAUSED.store(true, Ordering::Release);
+            pause(&root, true)?;
             stop()
         }
         "dsh" if enabled == Some(false) => {
@@ -649,8 +744,8 @@ pub async fn companion_local_ai(
             if !cfg.external {
                 cfg.verify()?
             }
-            if op != "release" {
-                PAUSED.store(false, Ordering::Release)
+            if op == "start" {
+                pause(&root, false)?;
             }
             match op {
                 "dsh" => {
@@ -703,8 +798,8 @@ pub async fn companion_local_ai(
                     return Ok(result);
                 }
                 "release" => {
-                    PAUSED.store(true, Ordering::Release);
                     policy::release(base).await?;
+                    pause(&root, true)?;
                 }
                 "benchmark" => {
                     let models = policy::inventory(&root, base).await?;
@@ -748,6 +843,9 @@ pub async fn companion_local_ai(
                         if let Some(models) = p["models"].as_object_mut() {
                             models.remove(name);
                         }
+                        if p["learningModel"] == name {
+                            p["learningModel"] = json!("");
+                        }
                     })?;
                 }
                 "test" | "load" => {
@@ -767,6 +865,15 @@ pub async fn companion_local_ai(
 #[cfg(test)]
 mod local_tests {
     use super::*;
+    #[test]
+    fn chat_retention_defaults_and_final_batch_unloads() {
+        assert_eq!(retention(&json!({}), false, false), 300);
+        let p = json!({"keepMinutes":15});
+        assert_eq!(retention(&p, false, false), 900);
+        assert_eq!(retention(&p, true, true), 30);
+        assert_eq!(retention(&p, true, false), 0);
+        assert_eq!(retention(&json!({"keepMinutes":0}), false, false), 0);
+    }
     #[test]
     fn only_managed_paths_can_be_removed() {
         let root = tempfile::tempdir().unwrap();

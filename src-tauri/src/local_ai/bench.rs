@@ -142,7 +142,8 @@ pub(super) async fn run(base: &str, entry: &Value) -> Result<Value, String> {
               _=ticker.tick()=>{cancelled()?;
                  if let Ok(ps)=get(base,"ps").await{
                     if let Some(m)=ps["models"].as_array().and_then(|v|v.iter().find(|v|v["name"]==name)){
-                       peak=peak.max(m["size_vram"].as_u64().unwrap_or(0));
+                       let bytes=vram::sample().await.unwrap_or_else(||m["size_vram"].as_u64().unwrap_or(0));
+                       peak=peak.max(bytes);
                     }
                  }
               }

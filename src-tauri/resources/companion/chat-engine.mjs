@@ -230,13 +230,21 @@ async function ollama(request,instruction,extra){
   try{available=await localModels(baseUrl)}catch{throw Error('本机 Ollama 未响应，请在 AI 工具 → 本地 AI 中检查服务。')}
   const sources=(request.sources??[]).filter(x=>x.role==='user').slice(-10)
   const policy=request.provider.policy||{}
-  const model=selectModel(choice,available,request.prompt||'',false,qwen,policy,{background:request.action==='analysis',...(request.provider.policy&&available.length>1&&policy.capacity?.time?await running(baseUrl):{})})
+  // An explicitly selected learning model only applies to automatic history
+  // batches. Fall back to the normal choice when removed, disabled or unavailable.
+  const preferred=policy.learningModel
+  const useLearning=request.provider.automaticLearning===true && request.action==='analysis'
+    && available.includes(preferred) && policy.models?.[preferred]?.enabled!==false
+    && (!policy.models?.[preferred]?.caps?.length || policy.models[preferred].caps.includes('completion'))
+  const seconds=request.provider.keepSeconds
+  const keepAlive=Number.isInteger(seconds)&&seconds>=0&&seconds<=7200?(seconds===0?0:seconds+'s'):'5m'
+  const model=selectModel(useLearning?preferred:choice,available,request.prompt||'',false,qwen,policy,{background:request.action==='analysis',...(request.provider.policy&&available.length>1&&policy.capacity?.time?await running(baseUrl):{})})
   const {recalled,mood,input}=prepareInput(request,sources)
   const messages=[{role:'system',content:instruction+'\n'+extra+'\n请输出单个 JSON 对象。每条分析必须引用对应用户 sourceId 和连续原话，无法确认时 memories 留空。没有图片需求时 visual 选择 none。'},{role:'user',content:input}]
   for(let attempt=0;attempt<2;attempt++){
     const res=await fetch(baseUrl+'/api/chat',{method:'POST',redirect:'error',
       headers:{'content-type':'application/json'},signal:AbortSignal.timeout(180000),
-      body:JSON.stringify({model,stream:false,...([gemma,qwen].includes(model)||policy.models?.[model]?.caps?.includes('thinking')?{think:false}:{}),format:resultSchema,messages,keep_alive:'5m',
+      body:JSON.stringify({model,stream:false,...([gemma,qwen].includes(model)||policy.models?.[model]?.caps?.includes('thinking')?{think:false}:{}),format:resultSchema,messages,keep_alive:keepAlive,
         options:{num_ctx:16384,num_predict:4096,temperature:attempt?0:0.35}})})
     if(!res.ok)throw Error('本地模型请求失败（'+res.status+'），请检查引擎版本与可用显存。')
     const data=await res.json()

@@ -55,7 +55,30 @@ pub(super) fn preferences(root: &Path, v: Value) -> Result<Value, String> {
     if !models.is_empty() && models.values().all(|m| m["enabled"] == false) {
         return Err("至少保留一款参与自动选择的对话模型。".into());
     }
+    let minutes = v
+        .get("keepMinutes")
+        .map(|n| {
+            n.as_u64()
+                .filter(|v| *v <= 120)
+                .ok_or("保留时间应为 0 到 120 分钟的整数")
+        })
+        .transpose()?;
+    let learning = v
+        .get("learningModel")
+        .map(|s| s.as_str().ok_or("请选择可用的学习模型"))
+        .transpose()?;
+    if let Some(id) = learning.filter(|id| !id.is_empty()) {
+        if !models.get(id).is_some_and(|m| m["enabled"] == true) {
+            return Err("学习模型需参与调度，请先选择其他模型或自动选择。".into());
+        }
+    }
     update(root, |p| {
+        if let Some(n) = minutes {
+            p["keepMinutes"] = json!(n);
+        }
+        if let Some(id) = learning {
+            p["learningModel"] = json!(id);
+        }
         p["strategy"] = json!(strategy);
         p["daily"] = json!(v["daily"] != false);
         p["game"] = json!(v["game"] == true);
@@ -204,6 +227,7 @@ pub(super) async fn release(base: &str) -> Result<(), String> {
         }
         generate(base, tag, "release").await?;
     }
+    clear_chat_hold();
     Ok(())
 }
 pub(super) fn monitor(root: PathBuf) {
@@ -259,6 +283,16 @@ mod tests {
         let mut v = json!({"strategy":"eco","game":true,"models":{"test:4b":{"enabled":true,"role":"code"}}});
         preferences(r, v.clone()).unwrap();
         assert_eq!(load(r)["models"]["test:4b"]["bench"]["speed"], 21);
+        v["keepMinutes"] = json!(0);
+        v["learningModel"] = json!("test:4b");
+        let saved = preferences(r, v.clone()).unwrap();
+        assert_eq!(saved["keepMinutes"], 0);
+        assert_eq!(saved["learningModel"], "test:4b");
+        v["keepMinutes"] = json!(121);
+        assert!(preferences(r, v.clone()).is_err());
+        v["keepMinutes"] = json!(5);
+        v["learningModel"] = json!("uninstalled:1b");
+        assert!(preferences(r, v.clone()).is_err());
         v["models"]["test:4b"]["enabled"] = json!(false);
         assert!(preferences(r, v).is_err());
     }

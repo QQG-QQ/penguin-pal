@@ -168,6 +168,7 @@ impl History {
         };
         let mut state = json!({"archived":count("SELECT count(*) FROM messages")?,
             "pending":count("SELECT count(*) FROM messages WHERE done=0")?,
+            "oldestPending":count("SELECT coalesce(min(at),0) FROM messages WHERE done=0")?,
             "processed":count("SELECT count(*) FROM messages WHERE role='user' AND done=1")?,
             "files":count("SELECT count(*) FROM files")?,
             "pendingFiles":count("SELECT count(*) FROM files WHERE size!=read_size OR stamp!=read_stamp")?,
