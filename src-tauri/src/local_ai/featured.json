@@ -1,0 +1,538 @@
+[
+  {
+    "id": "gemma4",
+    "source": "Ollama",
+    "publisher": "Google",
+    "caps": [
+      "vision",
+      "tools",
+      "thinking",
+      "code"
+    ],
+    "summary": "图片理解、代码分析与工具调用",
+    "versions": [
+      {
+        "name": "gemma4:e2b-it-q4_K_M",
+        "digest": "b37049369adf",
+        "size": 4600000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma4:e2b-it-q8_0",
+        "digest": "8cb19ff6df84",
+        "size": 6000000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma4:e4b-it-q4_K_M",
+        "digest": "dc35e8d9c606",
+        "size": 6600000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma4:e4b-it-q8_0",
+        "digest": "3721c8128dc2",
+        "size": 9000000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma4:12b-it-q4_K_M",
+        "digest": "6114515d63c1",
+        "size": 8000000000,
+        "context": "256K"
+      },
+      {
+        "name": "gemma4:12b-it-q8_0",
+        "digest": "41c402fdddc2",
+        "size": 13000000000,
+        "context": "256K"
+      },
+      {
+        "name": "gemma4:26b-a4b-it-q4_K_M",
+        "digest": "5571076f3d70",
+        "size": 18000000000,
+        "context": "256K"
+      },
+      {
+        "name": "gemma4:26b-a4b-it-q8_0",
+        "digest": "0755fafe4094",
+        "size": 28000000000,
+        "context": "256K"
+      },
+      {
+        "name": "gemma4:31b-it-q4_K_M",
+        "digest": "17ba34c06c80",
+        "size": 20000000000,
+        "context": "256K"
+      },
+      {
+        "name": "gemma4:31b-it-q8_0",
+        "digest": "ac97b596ee1f",
+        "size": 34000000000,
+        "context": "256K"
+      }
+    ]
+  },
+  {
+    "id": "qwen3.5",
+    "source": "Ollama",
+    "publisher": "阿里巴巴",
+    "caps": [
+      "vision",
+      "tools",
+      "thinking",
+      "writing"
+    ],
+    "summary": "中文写作、翻译和多模态问答",
+    "versions": [
+      {
+        "name": "qwen3.5:0.8b-q8_0",
+        "digest": "7c00f78aed0f",
+        "size": 1000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:2b-q4_K_M",
+        "digest": "1e2d21a4f03a",
+        "size": 1900000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:2b-q8_0",
+        "digest": "0689d44085e0",
+        "size": 2700000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:4b-q4_K_M",
+        "digest": "d8b0f5e9760c",
+        "size": 3300000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:4b-q8_0",
+        "digest": "e15635ee9312",
+        "size": 5200000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:9b-q4_K_M",
+        "digest": "56671c2ab938",
+        "size": 6600000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:9b-q8_0",
+        "digest": "a8ee95bc3592",
+        "size": 10000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:27b-q4_K_M",
+        "digest": "64ae5b1d651f",
+        "size": 17000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:27b-q8_0",
+        "digest": "59b47cf42256",
+        "size": 30000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:35b-a3b-q4_K_M",
+        "digest": "72aac7c28be8",
+        "size": 22000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:35b-a3b-q8_0",
+        "digest": "1fa6ef720fcb",
+        "size": 39000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3.5:122b-a10b-q4_K_M",
+        "digest": "8b9d11d807c5",
+        "size": 81000000000,
+        "context": "256K"
+      }
+    ]
+  },
+  {
+    "id": "deepseek-r1",
+    "source": "Ollama",
+    "publisher": "DeepSeek",
+    "caps": [
+      "thinking"
+    ],
+    "summary": "数学推理与逻辑分析，含多种蒸馏版本",
+    "versions": [
+      {
+        "name": "deepseek-r1:1.5b-qwen-distill-q4_K_M",
+        "digest": "e0979632db5a",
+        "size": 1100000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:1.5b-qwen-distill-q8_0",
+        "digest": "21c9dbd320fa",
+        "size": 1900000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:7b-qwen-distill-q4_K_M",
+        "digest": "755ced02ce7b",
+        "size": 4700000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:7b-qwen-distill-q8_0",
+        "digest": "1b1708b22a5f",
+        "size": 8100000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:8b-0528-qwen3-q4_K_M",
+        "digest": "6995872bfe4c",
+        "size": 5200000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:8b-0528-qwen3-q8_0",
+        "digest": "cade62fd2850",
+        "size": 8900000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:8b-llama-distill-q4_K_M",
+        "digest": "9e54bf95550c",
+        "size": 4900000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:8b-llama-distill-q8_0",
+        "digest": "744d1ee47c3d",
+        "size": 8500000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:14b-qwen-distill-q4_K_M",
+        "digest": "c333b7232bdb",
+        "size": 9000000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:14b-qwen-distill-q8_0",
+        "digest": "b3c61716272d",
+        "size": 16000000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:32b-qwen-distill-q4_K_M",
+        "digest": "edba8017331d",
+        "size": 20000000000,
+        "context": "128K"
+      },
+      {
+        "name": "deepseek-r1:32b-qwen-distill-q8_0",
+        "digest": "b177522350a4",
+        "size": 35000000000,
+        "context": "128K"
+      }
+    ]
+  },
+  {
+    "id": "qwen2.5-coder",
+    "source": "Ollama",
+    "publisher": "阿里巴巴",
+    "caps": [
+      "code"
+    ],
+    "summary": "代码补全、编程和重构，优先选择 Instruct",
+    "versions": [
+      {
+        "name": "qwen2.5-coder:0.5b-instruct-q4_K_M",
+        "digest": "4ff64a7f502a",
+        "size": 398000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:0.5b-instruct-q8_0",
+        "digest": "4270293369d4",
+        "size": 531000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:1.5b-instruct-q4_K_M",
+        "digest": "d7372fd82851",
+        "size": 986000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:1.5b-instruct-q8_0",
+        "digest": "00f372390c1d",
+        "size": 1600000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:3b-instruct-q4_K_M",
+        "digest": "f72c60cabf62",
+        "size": 1900000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:3b-instruct-q8_0",
+        "digest": "0dbd6230e2a1",
+        "size": 3300000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:7b-instruct-q4_K_M",
+        "digest": "dae161e27b0e",
+        "size": 4700000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:7b-instruct-q8_0",
+        "digest": "7e480bd46127",
+        "size": 8100000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:14b-instruct-q4_K_M",
+        "digest": "9ec8897f747e",
+        "size": 9000000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:14b-instruct-q8_0",
+        "digest": "bd9a836c38a9",
+        "size": 16000000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:32b-instruct-q4_K_M",
+        "digest": "b92d6a0bd47e",
+        "size": 20000000000,
+        "context": "32K"
+      },
+      {
+        "name": "qwen2.5-coder:32b-instruct-q8_0",
+        "digest": "17c822ec821d",
+        "size": 35000000000,
+        "context": "32K"
+      }
+    ]
+  },
+  {
+    "id": "gemma3",
+    "source": "Ollama",
+    "publisher": "Google",
+    "caps": [
+      "vision"
+    ],
+    "summary": "通用对话和图文理解，部分小版本仅支持文本",
+    "versions": [
+      {
+        "name": "gemma3:270m-it-q8_0",
+        "digest": "e7d36fb2c3b3",
+        "size": 292000000,
+        "context": "32K"
+      },
+      {
+        "name": "gemma3:1b-it-q4_K_M",
+        "digest": "97558784bdc9",
+        "size": 806000000,
+        "context": "32K"
+      },
+      {
+        "name": "gemma3:1b-it-q8_0",
+        "digest": "e3acf9b8e078",
+        "size": 1100000000,
+        "context": "32K"
+      },
+      {
+        "name": "gemma3:4b-it-q4_K_M",
+        "digest": "68ceab7e468a",
+        "size": 3400000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma3:4b-it-q8_0",
+        "digest": "69f0d5459ab0",
+        "size": 5000000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma3:12b-it-q4_K_M",
+        "digest": "b92b218582c5",
+        "size": 8199999999,
+        "context": "128K"
+      },
+      {
+        "name": "gemma3:12b-it-q8_0",
+        "digest": "88c2e99b4a44",
+        "size": 13000000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma3:27b-it-q4_K_M",
+        "digest": "6be2e2ba6843",
+        "size": 17000000000,
+        "context": "128K"
+      },
+      {
+        "name": "gemma3:27b-it-q8_0",
+        "digest": "62dc427fec6b",
+        "size": 30000000000,
+        "context": "128K"
+      }
+    ]
+  },
+  {
+    "id": "qwen3",
+    "source": "Ollama",
+    "publisher": "阿里巴巴",
+    "caps": [
+      "thinking",
+      "tools",
+      "writing"
+    ],
+    "summary": "多语言对话、推理与工具使用",
+    "versions": [
+      {
+        "name": "qwen3:0.6b-q4_K_M",
+        "digest": "7df6b6e09427",
+        "size": 523000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:0.6b-q8_0",
+        "digest": "f6358994266d",
+        "size": 832000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:1.7b-q4_K_M",
+        "digest": "8f68893c685c",
+        "size": 1400000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:1.7b-q8_0",
+        "digest": "29b6a7a420a4",
+        "size": 2200000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:4b-instruct-2507-q4_K_M",
+        "digest": "0edcdef34593",
+        "size": 2500000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:4b-instruct-2507-q8_0",
+        "digest": "aa7252f68dda",
+        "size": 4300000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:4b-thinking-2507-q4_K_M",
+        "digest": "359d7dd4bcda",
+        "size": 2500000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:4b-thinking-2507-q8_0",
+        "digest": "446474631042",
+        "size": 4300000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:4b-q4_K_M",
+        "digest": "2bfd38a7daaf",
+        "size": 2600000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:4b-q8_0",
+        "digest": "6461746fd6b5",
+        "size": 4400000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:8b-q4_K_M",
+        "digest": "500a1f067a9f",
+        "size": 5200000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:8b-q8_0",
+        "digest": "e56358ca25dd",
+        "size": 8900000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:14b-q4_K_M",
+        "digest": "bdbd181c33f2",
+        "size": 9300000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:14b-q8_0",
+        "digest": "304bf7349c71",
+        "size": 16000000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:30b-a3b-instruct-2507-q4_K_M",
+        "digest": "19e422b02313",
+        "size": 19000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:30b-a3b-q4_K_M",
+        "digest": "0b28110b7a33",
+        "size": 19000000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:30b-a3b-instruct-2507-q8_0",
+        "digest": "528dfe43328b",
+        "size": 32000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:30b-a3b-thinking-2507-q4_K_M",
+        "digest": "ad815644918f",
+        "size": 19000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:30b-a3b-q8_0",
+        "digest": "a43c3bd181ce",
+        "size": 33000000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:30b-a3b-thinking-2507-q8_0",
+        "digest": "67e5f89a2a5d",
+        "size": 32000000000,
+        "context": "256K"
+      },
+      {
+        "name": "qwen3:32b-q4_K_M",
+        "digest": "030ee887880f",
+        "size": 20000000000,
+        "context": "40K"
+      },
+      {
+        "name": "qwen3:32b-q8_0",
+        "digest": "a46beca077e5",
+        "size": 35000000000,
+        "context": "40K"
+      }
+    ]
+  }
+]

@@ -718,6 +718,7 @@ pub async fn companion_chat(
         return tauri::async_runtime::spawn_blocking(move||reply_text(&service,&chat,&prompt,true)).await.map_err(|_|"聊天后台中断。".to_string())?;
     }
 
+    if action == "localChoices" {return Ok(crate::local_ai::policy::choices(&service.chat_root()?).await.into());}
     if action == "llmGet" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
         return Ok(crate::companion_llm::public_view(&llm));

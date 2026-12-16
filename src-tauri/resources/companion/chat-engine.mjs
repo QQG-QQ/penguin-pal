@@ -223,19 +223,20 @@ async function deepseek(request,instruction,extra){
 
 // Local chat shares the exact same memory and mood validation as the online providers.
 async function ollama(request,instruction,extra){
-  const {selectModel,localModels}=await import('./local-router.mjs')
+  const {selectModel,localModels,running,qwen,gemma}=await import('./local-router.mjs')
   const {baseUrl,model:choice}=request.provider
   if(!/^http:\/\/127\.0\.0\.1:(11434|11439)$/.test(baseUrl))throw Error('仅允许本机 Ollama')
   let available
   try{available=await localModels(baseUrl)}catch{throw Error('本机 Ollama 未响应，请在 AI 工具 → 本地 AI 中检查服务。')}
   const sources=(request.sources??[]).filter(x=>x.role==='user').slice(-10)
-  const model=selectModel(choice,available,request.prompt||'')
+  const policy=request.provider.policy||{}
+  const model=selectModel(choice,available,request.prompt||'',false,qwen,policy,{background:request.action==='analysis',...(request.provider.policy&&available.length>1&&policy.capacity?.time?await running(baseUrl):{})})
   const {recalled,mood,input}=prepareInput(request,sources)
   const messages=[{role:'system',content:instruction+'\n'+extra+'\n请输出单个 JSON 对象。每条分析必须引用对应用户 sourceId 和连续原话，无法确认时 memories 留空。没有图片需求时 visual 选择 none。'},{role:'user',content:input}]
   for(let attempt=0;attempt<2;attempt++){
     const res=await fetch(baseUrl+'/api/chat',{method:'POST',redirect:'error',
       headers:{'content-type':'application/json'},signal:AbortSignal.timeout(180000),
-      body:JSON.stringify({model,stream:false,think:false,format:resultSchema,messages,keep_alive:'5m',
+      body:JSON.stringify({model,stream:false,...([gemma,qwen].includes(model)||policy.models?.[model]?.caps?.includes('thinking')?{think:false}:{}),format:resultSchema,messages,keep_alive:'5m',
         options:{num_ctx:16384,num_predict:4096,temperature:attempt?0:0.35}})})
     if(!res.ok)throw Error('本地模型请求失败（'+res.status+'），请检查引擎版本与可用显存。')
     const data=await res.json()

@@ -1,12 +1,17 @@
 //! Companion-owned Ollama instance. Unmanaged services are inference-only.
+mod bench;
 mod download;
 mod install;
+pub(crate) mod policy;
 mod runtime;
+mod store;
 pub fn shutdown() {
     stop_gateway();
     stop()
 }
 pub fn restore(root: PathBuf) {
+    store::sync_background(root.clone());
+    policy::monitor(root.clone());
     if let Ok(cfg) = Settings::load(&root) {
         if cfg.gateway {
             std::thread::spawn(move || {
@@ -36,7 +41,7 @@ use tauri_plugin_dialog::DialogExt;
 pub const GEMMA: &str = "gemma4:12b-it-q4_K_M";
 pub const QWEN: &str = "qwen3.5:9b-q8_0";
 pub const AUTO: &str = "penguin-auto";
-const CATALOG: [&str; 2] = [GEMMA, QWEN];
+const STARTER: [&str; 2] = [GEMMA, QWEN];
 const OWN: &str = "http://127.0.0.1:11439";
 const SHARED: &str = "http://127.0.0.1:11434";
 const CONTAINER: &str = "PenguinPal-LocalAI";
@@ -156,6 +161,7 @@ pub fn offline(root: &Path) -> bool {
 }
 pub fn background_blocked() -> bool {
     PAUSED.load(Ordering::Acquire)
+        || policy::gaming()
         || INFERENCE.load(Ordering::Acquire)
         || BUSY.load(Ordering::Acquire)
         || agent_active()
@@ -164,7 +170,7 @@ pub fn configured(root: &Path) -> bool {
     Settings::load(root).is_ok_and(|c| c.external || c.dir().join("runtime/ollama.exe").is_file())
 }
 pub fn valid(model: &str) -> bool {
-    CATALOG.contains(&model) || model == AUTO
+    store::local(model) || model == AUTO
 }
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -204,7 +210,7 @@ pub fn chat(root: &Path, model: &str) -> Result<(Value, Guard), String> {
     ensure_up(&cfg)?;
     PAUSED.store(false, Ordering::Release);
     Ok((
-        json!({"kind":"ollama","model":model,"baseUrl":cfg.base()}),
+        json!({"kind":"ollama","model":model,"baseUrl":cfg.base(),"policy":policy::routing(root)}),
         guard,
     ))
 }
@@ -235,8 +241,8 @@ async fn installed(base: &str) -> Result<Vec<Value>, String> {
         .as_array()
         .ok_or("模型清单无效")?
         .iter()
-        .filter(|m| CATALOG.contains(&m["name"].as_str().unwrap_or("")))
-        .map(|m| json!({"name":m["name"],"size":m["size"]}))
+        .filter(|m| store::local(m["name"].as_str().unwrap_or("")) && m["remote_host"].as_str().unwrap_or("").is_empty() && m["remote_model"].as_str().unwrap_or("").is_empty())
+        .map(|m| json!({"name":m["name"],"size":m["size"],"details":m["details"],"digest":m["digest"]}))
         .collect())
 }
 pub async fn check_selection(root: &Path, name: &str) -> Result<(), String> {
@@ -249,7 +255,7 @@ pub async fn check_selection(root: &Path, name: &str) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || ensure_up(&cfg))
         .await
         .map_err(error)??;
-    let tags = installed(base).await?;
+    let tags = policy::inventory(root, base).await?;
     if tags.is_empty() || name != AUTO && !tags.iter().any(|tag| tag["name"] == name) {
         return Err("请先在 AI 工具 → 本地 AI 中下载选定模型。".into());
     }
@@ -257,7 +263,7 @@ pub async fn check_selection(root: &Path, name: &str) -> Result<(), String> {
 }
 pub async fn catalog(root: &Path) -> Result<Value, String> {
     let cfg = Settings::load(root)?;
-    Ok(json!({"models":installed(cfg.base()).await?,"defaultModel":AUTO}))
+    Ok(json!({"models":policy::inventory(root, cfg.base()).await?,"defaultModel":AUTO}))
 }
 async fn pull_once(base: &str, model: &str) -> Result<(), String> {
     let mut response = http()
@@ -309,7 +315,22 @@ async fn generate(base: &str, model: &str, kind: &str) -> Result<Value, String> 
     let mut body = json!({"model":model,"stream":false,"keep_alive":if kind=="release"{json!(0)}else{json!("5m")}});
     if kind == "test" {
         body["prompt"] = json!("用一句简短中文介绍你自己。");
-        body["think"] = json!(false);
+        if STARTER.contains(&model)
+            || http()
+                .post(format!("{base}/api/show"))
+                .timeout(Duration::from_secs(6))
+                .json(&json!({"model":model}))
+                .send()
+                .await
+                .map_err(error)?
+                .json::<Value>()
+                .await
+                .map_err(error)?["capabilities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "thinking"))
+        {
+            body["think"] = json!(false);
+        }
         body["options"] = json!({"num_ctx":16384,"num_predict":96});
     }
     let result: Value = http()
@@ -341,9 +362,9 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
         None
     };
     let models = if version.is_some() {
-        installed(cfg.base()).await?
+        policy::inventory(root, cfg.base()).await?
     } else {
-        vec![]
+        policy::cached(root, &cfg)
     };
     let loaded = if version.is_some() {
         get(cfg.base(), "ps").await.unwrap_or_default()["models"].clone()
@@ -358,7 +379,7 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
     let active = crate::companion_llm::load(root);
     Ok(
         json!({"dir":cfg.dir(),"external":cfg.external,"detected":external,"installed":cfg.dir().join("runtime/ollama.exe").is_file(),
-        "online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,
+        "policy":policy::load(root),"gaming":policy::gaming(),"online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,
         "busy":BUSY.load(Ordering::Acquire),"progress":PROGRESS.lock().map_err(|_|"进度忙")?.clone(),
         "systemProxy": !cfg.external && download::windows_proxy().is_some(),
         "offline":cfg.offline,"gateway":cfg.gateway,"agent":agent_active(),"gatewayUp":gateway_up(),"paused":PAUSED.load(Ordering::Acquire),
@@ -372,6 +393,7 @@ pub async fn companion_local_ai(
     action: String,
     model: Option<String>,
     enabled: Option<bool>,
+    payload: Option<Value>,
 ) -> Result<Value, String> {
     if window.label() != "ai-tools" {
         return Err("仅 AI 工具窗口可管理本机模型。".into());
@@ -380,6 +402,9 @@ pub async fn companion_local_ai(
     let mut cfg = Settings::load(&root)?;
     let dir = cfg.dir();
     match action.as_str() {
+        "store" | "versions" | "refreshStore" | "license" => {
+            return store::market(&root, &action, model.as_deref().unwrap_or("")).await
+        }
         "status" => return status(&root, &cfg).await,
         "hardware" => {
             return tauri::async_runtime::spawn_blocking(move || hardware(&dir))
@@ -401,7 +426,10 @@ pub async fn companion_local_ai(
     }
     let name = model.as_deref().unwrap_or("");
     let base = cfg.base();
-    if matches!(op, "pull" | "load" | "test" | "delete") && !CATALOG.contains(&name) {
+    if op == "preferences" {
+        return policy::preferences(&root, payload.unwrap_or_default());
+    }
+    if matches!(op, "pull" | "load" | "test" | "delete" | "benchmark") && !store::local(name) {
         return Err("请选择模型库中的模型。".into());
     }
     if matches!(op, "pull" | "install" | "deploy" | "import-engine") && cfg.offline {
@@ -423,6 +451,22 @@ pub async fn companion_local_ai(
         )
     {
         return Err("共享服务只允许推理，请在原应用中管理。".into());
+    }
+    // Installed entries may come from disk while Ollama is stopped.
+    // Start and verify our own service before querying a cached selection.
+    if op == "select" || (op == "offline" && enabled == Some(true)) {
+        let copy = cfg.clone();
+        tauri::async_runtime::spawn_blocking(move || ensure_up(&copy))
+            .await
+            .map_err(error)??;
+    }
+    if op == "pull"
+        && !store::allowed(&root, name)
+        && !policy::cached(&root, &cfg)
+            .iter()
+            .any(|v| v["name"] == name)
+    {
+        return Err("请先打开商店并获取该模型的量化版本。".into());
     }
     match op {
         "folder" => {
@@ -469,7 +513,7 @@ pub async fn companion_local_ai(
                     return Err("请先在同步设置切换为本地保存，避免暂存的消息日后上传。".into());
                 }
                 let mut llm = crate::companion_llm::load(&root);
-                let current = installed(base).await?;
+                let current = policy::inventory(&root, base).await?;
                 if current.is_empty() {
                     return Err("请先安装本地模型。".into());
                 }
@@ -485,7 +529,7 @@ pub async fn companion_local_ai(
             if !valid(name) {
                 return Err("未知的本地模型".into());
             }
-            let models = installed(base).await?;
+            let models = policy::inventory(&root, base).await?;
             if models.is_empty() || name != AUTO && !models.iter().any(|m| m["name"] == name) {
                 return Err("请先安装该模型。".into());
             }
@@ -502,6 +546,9 @@ pub async fn companion_local_ai(
             }
             stop();
             remove_owned(&cfg, op == "purge")?;
+            if op == "purge" {
+                store::save(&root, "installed-local.json", &json!([]))?;
+            }
         }
         "stop" => {
             if cfg.gateway {
@@ -517,8 +564,39 @@ pub async fn companion_local_ai(
             cfg.save(&root)?;
         }
         "dsh" | "start" | "test" | "load" | "release" | "delete" | "deploy" | "install"
-        | "pull" | "import-engine" => {
-            if matches!(op, "deploy" | "install" | "import-engine") {
+        | "benchmark" | "pull" | "import-engine" => {
+            let needs_runtime = !dir.join("runtime/ollama.exe").is_file();
+            if op == "pull" {
+                let family = name.split_once(':').unwrap().0;
+                let index = store::cache(&root);
+                let bytes = index["versions"][family]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|v| v["name"] == name))
+                    .and_then(|v| v["size"].as_u64())
+                    .unwrap_or(0);
+                if bytes > 0
+                    && !policy::cached(&root, &cfg)
+                        .iter()
+                        .any(|m| m["name"] == name)
+                {
+                    let required =
+                        bytes
+                            .saturating_add(bytes / 10)
+                            .saturating_add(if needs_runtime {
+                                9_000_000_000
+                            } else {
+                                1 << 30
+                            });
+                    if free_space(&dir).is_some_and(|size| size < required) {
+                        return Err(format!(
+                            "安装盘空间不足，建议至少预留 {:.1} GiB。",
+                            required as f64 / 1073741824.
+                        ));
+                    }
+                }
+            }
+            if matches!(op, "deploy" | "install" | "import-engine") || op == "pull" && needs_runtime
+            {
                 let local = if op == "import-engine" {
                     if dir.join("runtime").exists() {
                         return Err("已有引擎，请使用更新引擎。".into());
@@ -576,7 +654,7 @@ pub async fn companion_local_ai(
             }
             match op {
                 "dsh" => {
-                    let available = installed(base).await?;
+                    let available = policy::inventory(&root, base).await?;
                     if available.is_empty() {
                         return Err("请先下载本地模型。".into());
                     }
@@ -596,41 +674,65 @@ pub async fn companion_local_ai(
                 }
                 "deploy" | "pull" => {
                     let mut result = json!({});
-                    for &tag in &CATALOG {
-                        if op == "pull" && tag != name {
-                            continue;
-                        }
+                    let chosen = if op == "pull" {
+                        vec![name]
+                    } else {
+                        STARTER.to_vec()
+                    };
+                    for tag in chosen {
                         cancelled()?;
                         if op != "deploy"
                             || !installed(base).await?.iter().any(|v| v["name"] == tag)
                         {
                             progress(&format!("准备下载 {tag}"), 0, 0);
                             download::pull(tag).await?;
+                            policy::record_revision(&root, tag, base).await?;
                         }
                         cancelled()?;
                         progress(&format!("验证 {tag} 推理"), 0, 0);
-                        result = generate(base, tag, "test").await?;
+                        result = match generate(base, tag, "test").await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                policy::update(&root, |p| {
+                                    p["models"][tag]["enabled"] = json!(false)
+                                })?;
+                                return Err(format!("{tag} 已下载，但推理测试失败，已暂停该模型的自动调度。可在已安装模型中重试，成功后在智能调度重新启用。{e}"));
+                            }
+                        };
                     }
                     return Ok(result);
                 }
                 "release" => {
                     PAUSED.store(true, Ordering::Release);
-                    let loaded = get(base, "ps").await?;
-                    for tag in CATALOG {
-                        if loaded["models"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|m| m["name"] == tag))
-                        {
-                            generate(base, tag, "release").await?;
-                        }
-                    }
+                    policy::release(base).await?;
+                }
+                "benchmark" => {
+                    let models = policy::inventory(&root, base).await?;
+                    let entry = models
+                        .iter()
+                        .find(|m| m["name"] == name)
+                        .ok_or("请先安装该模型。")?;
+                    let result = bench::run(base, entry).await?;
+                    policy::update(&root, |p| p["models"][name]["bench"] = result.clone())?;
+                    return Ok(result);
                 }
                 "delete" => {
+                    let inventory = policy::inventory(&root, base).await?;
+                    if !inventory.iter().any(|m| m["name"] == name) {
+                        return Err("该模型未安装。".into());
+                    }
                     let llm = crate::companion_llm::load(&root);
+                    let rules = policy::load(&root);
                     if cfg.gateway
                         || llm.provider == "ollama"
                             && (llm.local_model == name
-                                || llm.local_model == AUTO && installed(base).await?.len() < 2)
+                                || llm.local_model == AUTO
+                                    && !inventory.iter().any(|m| {
+                                        m["name"] != name
+                                            && rules["models"][m["name"].as_str().unwrap_or("")]
+                                                ["enabled"]
+                                                != false
+                                    }))
                     {
                         return Err("模型仍被引用，请先切换聊天模型并断开 DSH 本地接入。".into());
                     }
@@ -642,6 +744,11 @@ pub async fn companion_local_ai(
                         .map_err(error)?
                         .error_for_status()
                         .map_err(error)?;
+                    policy::update(&root, |p| {
+                        if let Some(models) = p["models"].as_object_mut() {
+                            models.remove(name);
+                        }
+                    })?;
                 }
                 "test" | "load" => {
                     if !installed(base).await?.iter().any(|m| m["name"] == name) {

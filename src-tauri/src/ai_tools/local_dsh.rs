@@ -89,7 +89,7 @@ fn plan(home: &Path, link: Option<(&str, &[Value])>, key: &str) -> Result<Vec<Ch
     }
     if let Some((_, installed)) = link {
         let models:Vec<_>=std::iter::once(crate::local_ai::AUTO).chain(installed.iter().filter_map(|v|v["name"].as_str()))
-           .map(|m|json!({"id":m,"name":if m==crate::local_ai::AUTO{"本地自动选择"}else{m},"contextWindow":16384,"maxTokens":4096,"input":["text","image"]})).collect();
+           .map(|m|json!({"id":m,"name":if m==crate::local_ai::AUTO{"本地自动选择"}else{m},"contextWindow":16384,"maxTokens":4096,"input":if installed.iter().any(|v|(m==crate::local_ai::AUTO||v["name"]==m)&&v["caps"].as_array().is_some_and(|a|a.iter().any(|v|v=="vision"))){vec!["text","image"]}else{vec!["text"]}})).collect();
         let provider = json!({"displayName":"PenguinPal 本地","api":"openai-completions","baseURL":"http://127.0.0.1:11440/v1","apiKeyEnv":KEY,"models":models});
         providers.insert(
             Yaml::from(ID),

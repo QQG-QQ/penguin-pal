@@ -38,6 +38,7 @@ const codexModel=ref('')
 watch(()=>brain.value?.config.model??'',(model,previous)=>{
   if(previous===undefined||codexModel.value===previous)codexModel.value=model
 },{immediate:true})
+const localChoices=ref<string[]>([])
 const llm=ref({provider:'codex',localModel:'penguin-auto',model:'',baseUrl:'https://api.deepseek.com/v1',hasKey:false}),apiKeyInput=ref('')
 const llmModels=ref<{model:string;displayName:string}[]>([])
 const sessions=ref<{id:string;name:string}[]>([]),selectedSession=ref('')
@@ -108,7 +109,7 @@ async function files(event:Event){await run(async()=>{const input=event.target a
   candidates.value=rows;refined.value=undefined;mode.value='import';info.value=`找到 ${rows.length} 段候选。时间默认取文中日期或文件修改时间，可手动更正；只导入你勾选并确认的内容。`;input.value=''
 })}
 async function refine(enrich=false){await run(async()=>{mode.value=enrich?'enrich':'import';const sources=enrich?(props.view?.document.memories??[]).filter(m=>!m.deleted&&!brain.value?.memories[m.id]?.key).slice(0,8).map(m=>({id:m.id,session:'memory-refinement',role:'user',text:m.text.split('\n依据：')[0],at:m.at})):candidates.value.filter(c=>c.checked).map(({id,session,role,text,at})=>({id,session,role,text,at}));if(!sources.length||sources.length>8)throw Error('每批请选择1至8段资料。');refined.value=await call('previewMemories',{sources});info.value='提炼完成，请检查下方候选；尚未修改记忆。'})}
-async function loadLlm(){try{const value=await call('llmGet');llm.value=value}catch{/* 读取失败时保持默认 Codex。 */}}
+async function loadLlm(){try{const value=await call('llmGet');llm.value=value;localChoices.value=await call("localChoices")}catch{/* 读取失败时保持默认 Codex。 */}}
 async function saveLlm(){
   await run(async()=>{
     const {provider,model,baseUrl}=llm.value
@@ -148,9 +149,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       </template>
       <template v-else-if="llm.provider==='ollama'">
         <label>本地模型<select v-model="llm.localModel" :disabled="busy||!native">
-          <option value="penguin-auto">自动选择</option><option value="gemma4:12b-it-q4_K_M">Gemma 4 12B · Q4</option>
-          <option value="qwen3.5:9b-q8_0">Qwen3.5 9B · Q8</option>
-        </select></label>
+          <option value="penguin-auto">自动选择</option><option v-for="m in localChoices" :value="m" :key="m">{{m}}</option></select></label>
         <small>在「AI 工具 → 本地 AI」下载安装模型。选择本机推理不会关闭已配置的服务器同步。</small>
       </template>
       <label v-else>Codex 模型

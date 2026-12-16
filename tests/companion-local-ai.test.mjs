@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {run} from '../src-tauri/resources/companion/chat-engine.mjs'
-import {auto,gemma,qwen,selectModel,gateway} from '../src-tauri/resources/companion/local-router.mjs'
+import {auto,gemma,qwen,selectModel,gateway,taskType,localId} from '../src-tauri/resources/companion/local-router.mjs'
 const both=[gemma,qwen]
 test('local router chooses installed models, pins overrides, and rejects cloud tags',()=>{
   assert.equal(selectModel(auto,both,'帮我修复编译报错'),gemma)
@@ -64,7 +64,8 @@ test('DSH localhost gateway protects endpoint and preserves streamed tool calls'
     res.writeHead(200,{'content-type':'text/event-stream'})
     res.end('data: {"choices":[{"delta":{"tool_calls":[]}}]}\n\ndata: [DONE]\n\n')
   }),t)
-  const base=await listen(gateway({base:upstream,token:'test'}),t)
+  const policy={models:{}}
+  const base=await listen(gateway({base:upstream,token:'test',getPolicy:async()=>policy}),t)
   assert.equal((await fetch(base+'/v1/models')).status,401)
   const headers={Authorization:'Bearer test'}
   assert.equal((await fetch(base+'/v1/models',{headers:{...headers,Origin:'https://example.org'}})).status,401)
@@ -76,7 +77,36 @@ test('DSH localhost gateway protects endpoint and preserves streamed tool calls'
   }
   assert.equal((await send('other:cloud')).status,400)
   assert.match(await (await send(auto)).text(),/tool_calls/)
+  policy.models[qwen]={role:'code'}
   messages.push({role:'assistant',content:''},{role:'tool',content:'翻译摘要'})
   assert.match(await (await send(auto)).text(),/DONE/)
   assert.deepEqual(routed,[gemma,gemma])
+})
+
+test('dynamic routing respects installed capability, preference, measured performance and memory',()=>{
+  const hf='hf.co/example/Kite-GGUF:Q4_K_M',code='starcoder:3b',g=2**30
+  const models={[gemma]:{size:8*g,caps:['completion','vision']},[qwen]:{size:10*g,caps:['completion','tools']},[hf]:{role:'writing',size:2*g,caps:['completion'],bench:{speed:72}},[code]:{size:3*g,caps:['completion','tools']}}
+  const route=(text,strategy='balanced',capacity={},opts={})=>selectModel(auto,Object.keys(models),text,false,qwen,{strategy,models,capacity},opts)
+  assert.equal(taskType('C++'), 'code')
+  assert.equal(route('翻译中文'),hf)
+  assert.equal(route('调试 STM32'),code)
+  assert.equal(route('闲聊','speed'),hf)
+  assert.equal(route('闲聊','eco'),hf)
+  assert.equal(route('闲聊','quality'),qwen)
+  assert.equal(route('闲聊','balanced',{vram:16*g,vfree:4*g,available:3*g}),hf)
+  assert.equal(route('闲聊','balanced',{vram:16*g,vfree:4*g,available:3*g},{loaded:[qwen],reclaim:10*g}),qwen)
+  assert.equal(selectModel(auto,Object.keys(models),'',true,qwen,{models}),gemma)
+  assert.throws(()=>selectModel(auto,[hf],'',true,qwen,{models}))
+  models[hf].enabled=false
+  assert.equal(route('翻译'),qwen)
+  assert.equal(selectModel(hf,Object.keys(models),'',false,qwen,{models}),hf)
+  assert.equal(route('翻译','balanced',{},{tools:true}),qwen)
+  assert.equal(selectModel(auto,['x:2b','y:3b'],'计算',false,qwen,{models:{'y:3b':{bench:{scores:{thinking:{ok:true}}}}}}),'y:3b')
+  for(const bad of ['../model:tag','x:cloud','hf.co/a/b:remote','http://a:b','a:b/c','a:tag?x',''])assert.equal(localId(bad),false)
+})
+test('gateway discovers approved third-party local models without exposing remote targets',async t=>{
+  const hf='hf.co/example/Kite-GGUF:Q4_K_M'
+  const base=await listen(gateway({base:'http://127.0.0.1:11439',token:'test',fetchModels:async()=>[hf,'m:cloud','bad','embedding:1b'],getPolicy:async()=>({models:{'embedding:1b':{caps:['embedding']}}})}),t)
+  const res=await fetch(base+'/v1/models',{headers:{Authorization:'Bearer test'}})
+  assert.deepEqual((await res.json()).data.map(m=>m.id),[auto,hf])
 })

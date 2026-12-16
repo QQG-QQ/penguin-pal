@@ -190,7 +190,7 @@ pub(super) fn start_gateway(root: &Path, base: &str) -> Result<String, String> {
             .stdout(Stdio::piped())
             .env(
                 "PENGUIN_GATEWAY",
-                json!({"base":base,"token":key,"port":11440}).to_string(),
+                json!({"base":base,"token":key,"port":11440,"root":root}).to_string(),
             ),
     )?;
     let mut stdout = BufReader::new(child.process.stdout.take().ok_or("网关进程没有输出")?);

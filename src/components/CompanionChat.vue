@@ -10,17 +10,18 @@ const broken=ref<string[]>([])
 const attachments=(id:string)=>props.visual?.entries.filter(x=>x.messageId===id)??[]
 watch(()=>props.visual?.entries.length,async()=>{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})})
 const llm=ref({provider:'codex',model:'',localModel:'penguin-auto'})
-const localChoices=[['penguin-auto','本地 · 自动'],['gemma4:12b-it-q4_K_M','Gemma 4 12B'],['qwen3.5:9b-q8_0','Qwen3.5 9B']]
+const localChoices=ref([['penguin-auto','本地 · 自动']])
+async function readLocal(){localChoices.value=[['penguin-auto','本地 · 自动'],...(await call('localChoices') as string[]).map(v=>[v,v])]}
 const selected=computed(()=>llm.value.provider==='ollama'?llm.value.localModel:llm.value.provider)
-const localLabel=computed(()=>localChoices.find(c=>c[0]===selected.value)?.[1])
-async function loadLlm(){try{const value=await call('llmGet');llm.value=value}catch{/* 保留上次读取的来源 */}}
-async function switchProvider(provider:string){await run(async()=>{const local=localChoices.some(c=>c[0]===provider);const value=await call('llmSet',local?{provider:'ollama',localModel:provider}:{provider});llm.value=value;info.value=local?'已切换到 '+localLabel.value+'。':value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
+const localLabel=computed(()=>localChoices.value.find(c=>c[0]===selected.value)?.[1])
+async function loadLlm(){try{const value=await call('llmGet');llm.value=value;await readLocal()}catch{/* 保留上次读取的来源 */}}
+async function switchProvider(provider:string){await run(async()=>{const local=localChoices.value.some(c=>c[0]===provider);const value=await call('llmSet',local?{provider:'ollama',localModel:provider}:{provider});llm.value=value;info.value=local?'已切换到 '+localLabel.value+'。':value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
 watch(()=>props.active,active=>{if(active&&props.native)void loadLlm()},{immediate:true})
 const messages=computed(()=>props.view?.document.conversations.filter(m=>m.session===props.session)??[])
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
-async function send(){if(!text.value.trim())return;await run(async()=>{const value:ChatView=await call('send',{text:text.value});emit('received',value);const actual=localChoices.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
+async function send(){if(!text.value.trim())return;await run(async()=>{const value:ChatView=await call('send',{text:text.value});emit('received',value);const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
 </script>
 
 <template>

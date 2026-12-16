@@ -46,7 +46,8 @@ impl Default for LlmConfig {
 
 impl LlmConfig {
     pub fn normalized(mut self) -> Self {
-        if !matches!(self.local_model.as_str(),"gemma4:12b-it-q4_K_M"|"qwen3.5:9b-q8_0"|"penguin-auto"){self.local_model="penguin-auto".into();}
+        #[cfg(not(feature="legacy-assistant"))]
+        if !crate::local_ai::valid(&self.local_model){self.local_model="penguin-auto".into();}
         self.provider = if self.provider.trim()=="ollama" { "ollama".into() } else if self.provider.trim().eq_ignore_ascii_case("deepseek") {
             "deepseek".to_string()
         } else {

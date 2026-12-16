@@ -193,12 +193,12 @@ async fn manifest(client: &Client, url: &str) -> Result<Vec<Layer>, String> {
     parsed.layers.push(parsed.config);
     let mut total = 0;
     for item in &parsed.layers {
-        if !valid_digest(&item.digest) || item.size == 0 || item.size > 12_000_000_000 {
+        if !valid_digest(&item.digest) || item.size == 0 || item.size > 96_000_000_000 {
             return Err("模型文件摘要或大小无效。".into());
         }
         total += item.size;
     }
-    if total > 16_000_000_000 {
+    if total > 128_000_000_000 {
         return Err("模型总大小超出预期。".into());
     }
     Ok(parsed.layers)
@@ -380,7 +380,7 @@ async fn recover(base: &str, net: Client, registry: &str, model: &str) -> Result
 }
 
 async fn run(model: &str) -> Result<(), String> {
-    if !CATALOG.contains(&model) || !owned() {
+    if !store::local(model) || !owned() {
         return Err("请先启动桌宠专用引擎。".into());
     }
     match pull_once(OWN, model).await {
@@ -399,6 +399,9 @@ async fn run(model: &str) -> Result<(), String> {
     cancelled()?;
     if !owned() {
         return Err("桌宠引擎已停止。".into());
+    }
+    if model.starts_with("hf.co/") {
+        return Err("Hugging Face 下载中断，请检查代理或 GGUF 兼容性后重试。".into());
     }
     progress("常规下载失败，正在核对官方文件清单", 0, 0);
     recover(OWN, remote()?, REGISTRY, model).await?;
