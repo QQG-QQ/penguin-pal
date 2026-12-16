@@ -1,4 +1,5 @@
 //! Companion-owned Ollama instance. Unmanaged services are inference-only.
+mod download;
 mod install;
 mod runtime;
 pub fn shutdown() {
@@ -258,20 +259,19 @@ pub async fn catalog(root: &Path) -> Result<Value, String> {
     let cfg = Settings::load(root)?;
     Ok(json!({"models":installed(cfg.base()).await?,"defaultModel":AUTO}))
 }
-async fn pull(base: &str, model: &str) -> Result<(), String> {
+async fn pull_once(base: &str, model: &str) -> Result<(), String> {
     let mut response = http()
         .post(format!("{base}/api/pull"))
         .json(&json!({"model":model,"stream":true}))
         .timeout(Duration::from_secs(14400))
         .send()
         .await
-        .map_err(error)?
-        .error_for_status()
-        .map_err(error)?;
+        .map_err(|e| error(e.without_url()))?;
+    let status = response.status();
     let mut buffer = Vec::new();
     loop {
         cancelled()?;
-        let part = response.chunk().await.map_err(error)?;
+        let part = response.chunk().await.map_err(|_| "Ollama 下载中断")?;
         if let Some(bytes) = &part {
             buffer.extend_from_slice(bytes)
         } else {
@@ -282,9 +282,13 @@ async fn pull(base: &str, model: &str) -> Result<(), String> {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let data: Value = serde_json::from_slice(&line).map_err(error)?;
+            let data: Value = serde_json::from_slice(&line)
+                .map_err(|_| format!("Ollama 返回无效下载状态（HTTP {}）", status.as_u16()))?;
             if let Some(msg) = data["error"].as_str() {
-                return Err(msg.chars().take(260).collect());
+                return Err(msg.to_owned());
+            }
+            if !status.is_success() {
+                return Err(format!("Ollama HTTP {}", status.as_u16()));
             }
             let label = data["status"].as_str().unwrap_or("下载中");
             if label == "success" {
@@ -356,6 +360,7 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
         json!({"dir":cfg.dir(),"external":cfg.external,"detected":external,"installed":cfg.dir().join("runtime/ollama.exe").is_file(),
         "online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,
         "busy":BUSY.load(Ordering::Acquire),"progress":PROGRESS.lock().map_err(|_|"进度忙")?.clone(),
+        "systemProxy": !cfg.external && download::windows_proxy().is_some(),
         "offline":cfg.offline,"gateway":cfg.gateway,"agent":agent_active(),"gatewayUp":gateway_up(),"paused":PAUSED.load(Ordering::Acquire),
         "selected":if active.provider=="ollama"{active.local_model}else{active.provider}}),
     )
@@ -600,7 +605,7 @@ pub async fn companion_local_ai(
                             || !installed(base).await?.iter().any(|v| v["name"] == tag)
                         {
                             progress(&format!("准备下载 {tag}"), 0, 0);
-                            pull(base, tag).await?;
+                            download::pull(tag).await?;
                         }
                         cancelled()?;
                         progress(&format!("验证 {tag} 推理"), 0, 0);

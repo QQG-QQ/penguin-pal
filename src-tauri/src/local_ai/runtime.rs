@@ -77,7 +77,11 @@ pub(super) fn ensure_up(cfg: &Settings) -> Result<(), String> {
     if !runtime.join(".penguin-runtime").is_file() {
         return Err("请先安装 Ollama 引擎。".into());
     }
-    let mut child = hidden(&runtime.join("ollama.exe"))
+    let mut command = hidden(&runtime.join("ollama.exe"));
+    if let Some(proxy) = download::windows_proxy() {
+        command.env("HTTPS_PROXY", proxy);
+    }
+    let mut child = command
         .arg("serve")
         .current_dir(&runtime)
         .env("OLLAMA_MODELS", dir.join("models"))

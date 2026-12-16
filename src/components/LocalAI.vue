@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 type Entry = { name:string; size:number; size_vram?:number }
 interface Snapshot {
-  dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null
+  dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null; systemProxy:boolean
   models:Entry[]; running:Entry[]|null; busy:boolean; progress:{stage:string;done:number;total:number}|null
   offline:boolean; gateway:boolean; gatewayUp:boolean; agent:boolean; paused:boolean; selected:string
 }
@@ -96,6 +96,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
         </div>
         <p v-if="state.external&&!state.online" class="warning">未检测到共享服务。请先启动外部 Ollama，或切回桌宠专用。</p>
         <p>{{state.external?'使用已有服务 · 127.0.0.1:11434 · 仅推理':'桌宠专用 · 127.0.0.1:11439 · 空闲 5 分钟后释放模型'}}</p>
+        <small v-if="!state.external">{{state.systemProxy?'已检测到系统本机代理。更改代理后请重启引擎。':'下载使用官方仓库。'}}网络中断会自动重试，必要时切换为分段下载。</small>
         <div v-if="!state.external" class="location"><code>{{state.dir}}</code>
           <button v-if="!state.installed" :disabled="busy" @click="run('folder')">选择目录</button>
         </div>
