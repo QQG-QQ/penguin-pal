@@ -209,6 +209,25 @@ pub(super) fn free_space(dir: &Path) -> Option<u64> {
 pub(super) fn free_space(_: &Path) -> Option<u64> {
     None
 }
+#[cfg(any(windows, test))]
+fn gpu_memory(csv: &str) -> Option<(&str, u64, u64)> {
+    csv.lines()
+        .filter_map(|line| {
+            let mut fields = line.rsplitn(3, ',').map(str::trim);
+            let free = fields.next()?.parse::<u64>().ok()?;
+            let total = fields.next()?.parse::<u64>().ok()?;
+            let name = fields.next()?;
+            if name.is_empty() || total == 0 || free > total {
+                return None;
+            }
+            Some((
+                name,
+                total.checked_mul(1048576)?,
+                free.checked_mul(1048576)?,
+            ))
+        })
+        .max_by_key(|entry| entry.1)
+}
 pub(super) fn hardware(dir: &Path) -> Value {
     let mut info = json!({"free":free_space(dir)});
     #[cfg(windows)]
@@ -222,6 +241,7 @@ pub(super) fn hardware(dir: &Path) -> Value {
         }
         if let Some(system) = std::env::var_os("SystemRoot") {
             if let Ok(out) = hidden(&PathBuf::from(system).join("System32/nvidia-smi.exe"))
+                .stdout(Stdio::piped())
                 .args([
                     "--query-gpu=name,memory.total,memory.free",
                     "--format=csv,noheader,nounits",
@@ -229,20 +249,57 @@ pub(super) fn hardware(dir: &Path) -> Value {
                 .output()
             {
                 let s = String::from_utf8_lossy(&out.stdout);
-                let fields: Vec<_> = s
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .split(',')
-                    .map(str::trim)
-                    .collect();
-                if let [name, total, free] = fields.as_slice() {
+                if let Some((name, total, free)) = gpu_memory(&s).filter(|_| out.status.success()) {
                     info["gpu"] = json!(name);
-                    info["vram"] = json!(total.parse::<u64>().unwrap_or(0) * 1048576);
-                    info["vfree"] = json!(free.parse::<u64>().unwrap_or(0) * 1048576)
+                    info["vram"] = json!(total);
+                    info["vfree"] = json!(free)
                 }
             }
         }
     }
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gpu_memory_ignores_headers_and_invalid_rows() {
+        let csv =
+            "Driver warning\r\nGPU, 4096, 4000\r\nNVIDIA GeForce RTX 4060 Ti, 16380, 14062\r\n";
+        assert_eq!(
+            gpu_memory(csv),
+            Some((
+                "NVIDIA GeForce RTX 4060 Ti",
+                16380 * 1048576u64,
+                14062 * 1048576u64
+            ))
+        );
+        assert!(gpu_memory("GPU, N/A, N/A\nGPU, 42, 99").is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn hidden_nvidia_query_returns_hardware_if_available() {
+        let exe =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/nvidia-smi.exe");
+        if !exe.is_file() {
+            return;
+        }
+        let report = Command::new(exe)
+            .args([
+                "--query-gpu=name,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .unwrap();
+        if report.status.success() {
+            if let Some((name, total, _)) = gpu_memory(&String::from_utf8_lossy(&report.stdout)) {
+                let info = hardware(Path::new("."));
+                assert_eq!(info["gpu"], name);
+                assert_eq!(info["vram"], total);
+                assert!(info["vfree"].is_u64());
+                println!("{} {}", info["gpu"], info["vram"]);
+            }
+        }
+    }
 }

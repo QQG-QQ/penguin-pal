@@ -49,11 +49,13 @@ async function run(action:string,model?:string,enabled?:boolean){
   confirm.value=undefined
   error.value='';message.value='';pending.value=action
   try {
-    const result=await command<{text?:string;speed?:number;load?:number}>(action,model,enabled)
+    const result=await command<{text?:string;speed?:number;load?:number;cancelled?:boolean}>(action,model,enabled)
+    if(result?.cancelled)return
     message.value=action==='dsh'?'配置已备份，请重启 DSH 并在新会话中选择模型。':
       action==='release'?'已释放模型。下次手动聊天会恢复推理。':
       action==='select'?'已设为桌宠聊天模型，重新打开气泡可查看。':
       action==='deploy'?'两个模型均已通过推理测试。选择「自动选择」即可用于桌宠。':
+      action==='import-engine'?'本地引擎已校验并启动。可选择「一键部署双模型」继续。':
       action==='folder'?'已刷新存储位置。':'操作已完成。'
     if(result?.speed)message.value+=' 实测 '+result.speed.toFixed(1)+' tokens/s · 加载 '+((result.load??0)/1e9).toFixed(2)+' 秒。 '+(result.text??'')
   } catch(e){error.value=String(e)}
@@ -103,6 +105,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
               @click="ask('一键部署双模型？','将安装或复用专属引擎，下载缺少的模型并分别测试。模型合计约 18 GB，建议预留 30 GB。','deploy')">一键部署双模型</button>
             <button v-if="!state.installed" :disabled="!canDownload" @click="run('install')">仅安装引擎</button>
             <button v-else-if="!state.online" :disabled="busy" @click="run('start')">启动引擎</button>
+            <button v-if="!state.installed" :disabled="!canDownload" title="选择官方 Ollama v0.40.22 Windows x64 ZIP" @click="run('import-engine')">从 ZIP 安装引擎</button>
             <template v-if="state.online">
               <button :disabled="busy" @click="run('release')">释放显存</button>
               <button :disabled="busy||state.gateway" @click="run('stop')">停止引擎</button>
@@ -112,11 +115,11 @@ onUnmounted(()=>{disposed=true;window.clearInterval(timer)})
         </div>
         <div v-if="active" class="job" role="status">
           <div class="row"><span>{{state.busy?state.progress?.stage||'准备中…':'正在执行…'}}</span>
-            <button v-if="['pull','install','deploy'].includes(pending)||(!pending&&state.busy)" @click="run('cancel')">取消下载</button>
+            <button v-if="['pull','install','deploy','import-engine'].includes(pending)||(!pending&&state.busy)" @click="run('cancel')">取消</button>
           </div>
           <progress v-if="state.busy&&state.progress?.total" :max="state.progress.total" :value="state.progress.done"></progress>
           <progress v-else></progress>
-          <small v-if="state.busy&&state.progress?.total">当前分层 {{gb(state.progress.done)}} / {{gb(state.progress.total)}}</small>
+          <small v-if="state.busy&&state.progress?.total">当前进度 {{gb(state.progress.done)}} / {{gb(state.progress.total)}}</small>
         </div>
       </section>
       <div class="row"><h2>模型库</h2><span>桌宠正在使用 · {{current}}</span></div>

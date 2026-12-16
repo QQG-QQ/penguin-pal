@@ -1,8 +1,10 @@
-# PenguinPal 1.3.0 本地 AI 使用说明
+# PenguinPal 1.3.1 本地 AI 使用说明
 
-## 从 1.2.3 升级
+## 从 1.2.3 或 1.3.0 升级
 
-退出系统托盘里的旧版桌宠，再运行 PenguinPal-Companion-1.3.0-windows-x64-setup.exe。这个本机构建没有代码签名，可用 PowerShell 的 Get-FileHash 核对随附的 SHA-256 文件。安装包不包含模型。请保留可从 PATH 访问的 Node.js 22，桌宠聊天和 DSH 网关会调用它。
+退出系统托盘里的旧版桌宠，再运行 PenguinPal-Companion-1.3.1-windows-x64-setup.exe。这个本机构建没有代码签名，可用 PowerShell 的 Get-FileHash 核对随附的 SHA-256 文件。安装包不包含模型。请保留可从 PATH 访问的 Node.js 22，桌宠聊天和 DSH 网关会调用它。
+
+如果 1.3.0 曾提示「解压失败」，保留原目录和里面的 .penguin-owner 文件。1.3.1 已内置 ZIP 解压，修复了 NVIDIA 显存读取。已有官方 v0.40.22 Windows x64 压缩包时，打开「AI 工具 → 本地 AI → 从 ZIP 安装引擎」，选择未解压的 ZIP。此入口只接受该版本的官方 SHA-256 校验值。看到 Ollama 运行后，再点击「一键部署双模型」即可复用引擎。安装成功后可删除下载的 ZIP。没有压缩包时可直接使用在线部署。
 
 ## 第一次部署
 

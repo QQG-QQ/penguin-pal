@@ -899,6 +899,8 @@ mod tests {
             let mut requests=0;
             while start.elapsed()<Duration::from_secs(20){
                 let Ok((mut stream,_))=listener.accept() else {std::thread::sleep(Duration::from_millis(10));continue};
+                // Winsock inherits nonblocking mode from the listening socket.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut reader=BufReader::new(stream.try_clone().unwrap());
                 let mut line=String::new();
@@ -908,6 +910,12 @@ mod tests {
                     let h=h.unwrap().to_lowercase();if h.is_empty(){break}
                     assert!(!h.contains("authorization:"));
                     if let Some(n)=h.strip_prefix("content-length:"){length=n.trim().parse().unwrap()}
+                }
+                // A running AI Tools window polls 11434 while the test owns this port.
+                // Don't advertise the fixture as a real Ollama service or count probes.
+                if line.starts_with("GET /api/version ") {
+                    let _ = stream.write_all(b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    continue;
                 }
                 let data=if line.starts_with("GET /api/tags"){
                     json!({"models":[{"name":crate::local_ai::QWEN},{"name":crate::local_ai::GEMMA}]})

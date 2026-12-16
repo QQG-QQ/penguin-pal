@@ -399,7 +399,7 @@ pub async fn companion_local_ai(
     if matches!(op, "pull" | "load" | "test" | "delete") && !CATALOG.contains(&name) {
         return Err("请选择模型库中的模型。".into());
     }
-    if matches!(op, "pull" | "install" | "deploy") && cfg.offline {
+    if matches!(op, "pull" | "install" | "deploy" | "import-engine") && cfg.offline {
         return Err("离线模式中，下载前请先关闭。".into());
     }
     if cfg.external
@@ -407,6 +407,7 @@ pub async fn companion_local_ai(
             op,
             "delete"
                 | "install"
+                | "import-engine"
                 | "deploy"
                 | "pull"
                 | "purge"
@@ -511,8 +512,36 @@ pub async fn companion_local_ai(
             cfg.save(&root)?;
         }
         "dsh" | "start" | "test" | "load" | "release" | "delete" | "deploy" | "install"
-        | "pull" => {
-            if matches!(op, "deploy" | "install") {
+        | "pull" | "import-engine" => {
+            if matches!(op, "deploy" | "install" | "import-engine") {
+                let local = if op == "import-engine" {
+                    if dir.join("runtime").exists() {
+                        return Err("已有引擎，请使用更新引擎。".into());
+                    }
+                    let app = window.app_handle().clone();
+                    let file = tauri::async_runtime::spawn_blocking(move || {
+                        app.dialog()
+                            .file()
+                            .set_title("选择 Ollama v0.40.22 Windows x64 官方 ZIP")
+                            .add_filter("Ollama ZIP", &["zip"])
+                            .blocking_pick_file()
+                    })
+                    .await
+                    .map_err(error)?;
+                    let Some(file) = file else {
+                        return Ok(json!({"cancelled":true}));
+                    };
+                    let path = file.into_path().map_err(error)?;
+                    if !path.is_absolute()
+                        || path.to_string_lossy().starts_with("\\\\")
+                        || !path.is_file()
+                    {
+                        return Err("请选择本机 ZIP 文件。".into());
+                    }
+                    Some(path)
+                } else {
+                    None
+                };
                 cfg.provision(&root)?;
                 let needed = if op == "deploy" {
                     30_000_000_000
@@ -522,12 +551,12 @@ pub async fn companion_local_ai(
                 if free_space(&dir).is_some_and(|n| n < needed) {
                     return Err("目标磁盘空间不足，首次一键部署建议预留 30 GB。".into());
                 }
-                if op == "install" || !dir.join("runtime/ollama.exe").is_file() {
+                if op == "install" || local.is_some() || !dir.join("runtime/ollama.exe").is_file() {
                     if cfg.gateway {
                         return Err("更新前请先断开 DSH。".into());
                     }
                     stop();
-                    install::install(&dir).await?;
+                    install::install(&dir, local).await?;
                 }
             }
             let copy = cfg.clone();
