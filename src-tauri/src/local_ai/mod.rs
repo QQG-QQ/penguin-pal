@@ -493,6 +493,13 @@ pub async fn companion_local_ai(
     let mut cfg = Settings::load(&root)?;
     let dir = cfg.dir();
     match action.as_str() {
+        "search" => {
+            let source = payload
+                .as_ref()
+                .and_then(|p| p["source"].as_str())
+                .unwrap_or("");
+            return store::search(&root, model.as_deref().unwrap_or(""), source).await;
+        }
         "store" | "versions" | "refreshStore" | "license" => {
             return store::market(&root, &action, model.as_deref().unwrap_or("")).await
         }
@@ -557,9 +564,10 @@ pub async fn companion_local_ai(
     }
     if op == "pull"
         && !store::allowed(&root, name)
-        && !policy::cached(&root, &cfg)
-            .iter()
-            .any(|v| v["name"] == name)
+        && (name.starts_with("hf.co/")
+            || !policy::cached(&root, &cfg)
+                .iter()
+                .any(|v| v["name"] == name))
     {
         return Err("请先打开商店并获取该模型的量化版本。".into());
     }

@@ -2,7 +2,7 @@
 import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
-import {type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,tag,expiryText,dateText,capabilities,spec,estimate,useCase} from '../lib/localModels'
+import {type Family,type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,expiryText,dateText,capabilities,spec,versionLabel,displayName,groupRepos,estimate,useCase} from '../lib/localModels'
 interface Snapshot {
   task?:string; dedicated?:number
   policy:Policy; gaming:boolean; dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null; systemProxy:boolean
@@ -25,7 +25,12 @@ const current=computed(()=>({codex:'Codex',deepseek:'DeepSeek','penguin-auto':'�
 const installed=(id:string)=>state.value?.models.find(m=>m.name===id)
 const running=(id:string)=>state.value?.running?.find(m=>m.name===id)
 const rule=(id:string)=>state.value?.policy.models[id]||{}
-const group=(id:string)=>catalog.value.families.find(f=>f.id===family(id))
+interface SearchResult {catalog:Catalog;hits:Family[];warnings:string[]}
+const hits=ref<Family[]>([]), searchNotes=ref<string[]>([]), searched=ref(false)
+const repos=ref<Record<string,string>>({})
+const onlineIds=computed(()=>new Set(hits.value.map(f=>f.id)))
+const families=computed(()=>new Map([...catalog.value.families,...hits.value].map(f=>[f.id,f])))
+const group=(id:string)=>families.value.get(family(id))
 const versions=(id:string):Entry[]=>Array.isArray(catalog.value.versions[id])?catalog.value.versions[id]:[]
 const remote=(id:string)=>versions(family(id)).find(m=>m.name===id)
 const full=(v:Entry):Entry=>({...remote(v.name),...v,...installed(v.name)})
@@ -69,6 +74,7 @@ function grade(v:Entry){
   return rows.filter(r=>r.ok).length+' / '+rows.length+' 项通过'
 }
 function priority(v:Entry){
+  if(v.blocked)return v.size?-400-v.size/1e11:-500
   const rank=fit(v).rank
   const known=['gemma4:12b-it-q4_K_M','qwen3.5:9b-q8_0'].includes(v.name)
   return rank*100+(known?35:0)+(installed(v.name)?25:0)+(/q[45]_k_m/i.test(v.name)?6:0)
@@ -76,45 +82,67 @@ function priority(v:Entry){
 }
 const results=computed(()=>{
   const q=search.value.trim().toLowerCase(),c=category.value
-  const rows=catalog.value.families.flatMap(f=>{
+  const rows=Array.from(families.value.values()).flatMap(f=>{
     if(source.value&&source.value!==f.source)return []
     const list=versions(f.id)
     const use=useCase(f)
-    const match=(f.id+' '+f.summary+' '+(f.publisher||'')+' '+use+' '+capabilities(f.caps)).toLowerCase().includes(q)
-    const candidates=list.filter(v=>(match||v.name.toLowerCase().includes(q))&&(c!=='轻量'||v.size<=4*1073741824))
+    const match=onlineIds.value.has(f.id)||[f.id,f.base,f.summary,f.publisher,use,capabilities(f.caps)].join(' ').toLowerCase().includes(q)
+    const candidates=list.filter(v=>(match||displayName(v).toLowerCase().includes(q))&&(c!=='轻量'||v.size>0&&v.size<=4*1073741824))
     if((!match||c==='轻量')&&!candidates.length)return []
     if(c==='编程'&&!/代码/.test(use)&&!f.caps.includes('code'))return []
     if(c==='推理'&&!/推理/.test(use)&&!f.caps.includes('thinking'))return []
     if(c==='中文'&&!/中文|qwen|deepseek|glm|baichuan|chinese/i.test(f.id+f.summary))return []
     if(c==='多模态'&&!f.caps.includes('vision')||c==='工具'&&!f.caps.includes('tools'))return []
-    const chosen=list.find(v=>v.name===picks.value[f.id])||candidates.reduce<Entry|undefined>((a,v)=>!a||priority(v)>priority(a)?v:a,undefined)
+    const chosen=candidates.find(v=>v.name===picks.value[f.id])||candidates.reduce<Entry|undefined>((a,v)=>!a||priority(v)>priority(a)?v:a,undefined)
     return [{f,use,v:chosen,rank:chosen?priority(chosen):0}]
   })
-  return rows.sort((a,b)=>c==='最新'?(b.f.date||'').localeCompare(a.f.date||''):c==='热门'?(b.f.popularity||0)-(a.f.popularity||0):b.rank-a.rank)
+  rows.sort((a,b)=>c==='最新'?(b.f.date||'').localeCompare(a.f.date||''):c==='热门'?(b.f.popularity||0)-(a.f.popularity||0):b.rank-a.rank)
+  return groupRepos(rows,repos.value)
 })
 const pages=computed(()=>Math.max(1,Math.ceil(results.value.length/8)))
-watch([category,source,search],()=>{page.value=1;picks.value={}})
+watch([category,source,search],()=>{page.value=1;picks.value={};repos.value={}})
+watch([source,search],()=>{hits.value=[];searchNotes.value=[];searched.value=false})
 watch(pages,n=>page.value=Math.min(page.value,n))
 let lastStore=0
 async function sync(action='refreshStore',id?:string){
   if(syncing.value)return
+  const q=search.value.trim(), provider=source.value
+  const stale=()=>q!==search.value.trim()||provider!==source.value
+  if(action==='search'&&(!q||state.value?.offline))return
   syncing.value=action
   if(action!=='store'){error.value='';message.value=''}
   try{
     if(action==='license'){
       const result=await command<{text:string}>(action,id)
       if(details.value?.name===id)terms.value=result.text
+    }else if(action==='search'){
+      const data=await command<SearchResult>('search',q,undefined,{source:provider})
+      if(stale())return
+      catalog.value=data.catalog
+      hits.value=data.hits
+      searchNotes.value=data.warnings
+      searched.value=true
+      page.value=1
+      repos.value={}
+      picks.value={}
     }else{
       catalog.value=await command<Catalog>(action,id)
-      if(action==='versions'&&id){
-        if(!results.value.some(r=>r.f.id===id)){category.value=categories[0];source.value='';search.value=id}
+      if(action==='versions'&&id&&!stale()){
+        const info=catalog.value.families.find(f=>f.id===id)
+        if(info){
+          hits.value=hits.value.map(f=>f.id===id?info:f)
+          repos.value[info.base||id]=id
+        }
         await nextTick()
         const n=results.value.findIndex(r=>r.f.id===id)
-        page.value=Math.floor(Math.max(0,n)/8)+1
+        if(n>=0)page.value=Math.floor(n/8)+1
       }
     }
-  }catch(e){if(action==='license')terms.value=String(e);else error.value=String(e)}
-  finally{syncing.value='';lastStore=Date.now()}
+  }catch(e){
+    if(action==='license')terms.value=String(e)
+    else if(action==='search'){if(!stale())searchNotes.value=[String(e)]}
+    else error.value=String(e)
+  }finally{syncing.value='';lastStore=Date.now()}
 }
 async function save(change:Partial<Policy>,id?:string,model?:Rule){
   const s=state.value
@@ -137,6 +165,7 @@ function toggle(v:Entry){
   if(!compare.value.length)showCompare.value=false
 }
 function pull(v:Entry){
+  if(v.blocked){error.value=v.blocked;return}
   const setup=state.value?.installed?'':'将一并安装专用引擎到 '+state.value?.dir+'，如需改位置请先到引擎管理。'
   ask((installed(v.name)?'更新 ':'安装 ')+v.name+'？',setup+'版本大小约 '+gb(v.size)+'。'+fit(v).hint+'。请确认来源与许可。完成后将运行简短测试，合格的对话模型默认加入自动选择。','pull',v.name)
 }
@@ -170,9 +199,9 @@ async function copyUrl(id:string){
   try{await navigator.clipboard.writeText(url(id));copyStatus.value='已复制'}catch{copyStatus.value='请手动复制上方链接'}
 }
 const fields:Record<string,(v:Entry)=>string>={
- '规格':spec,'文件大小':v=>gb(v.size),'上下文上限':v=>String(context(v)),'能力标签':caps,
+ '规格':spec,'文件大小':v=>v.size?gb(v.size):'未知','上下文上限':v=>String(context(v)),'能力标签':caps,
  '许可':v=>String(v.license||group(v.name)?.license||'未核实').slice(0,95),
- '预估占用':v=>gb(fit(v).need)+' · '+fit(v).title,
+ '预估占用':v=>v.size?gb(fit(v).need)+' · '+fit(v).title:'无法估算',
  '本机评测':grade,'上次测试':v=>rule(v.name).bench?dateText(rule(v.name).bench?.at):'—',
  '生成速度':v=>rule(v.name).bench?.speed?rule(v.name).bench?.speed.toFixed(1)+' tokens/s':'—',
  '首字延迟':v=>rule(v.name).bench?.ttft!=null?rule(v.name).bench?.ttft+' ms':'—',
@@ -283,40 +312,49 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
       </div>
       <small v-if="state.offline||state.external||state.agent" class="warning">{{state.offline?'离线模式 · 只显示缓存，联网与下载已关闭。':state.external?'共享引擎 · 仅推理，安装和删除请切回专用引擎。':'DSH 正在调用模型，结束后可继续操作。'}}</small>
       <div v-if="compare.length" class="row tray">
-        <button v-for="v in compare" :key="v.name" :title="'移除 '+v.name" @click="toggle(v)">{{v.name}} ×</button>
+        <button v-for="v in compare" :key="v.name" :title="'移除 '+displayName(v)" @click="toggle(v)">{{displayName(v)}} ×</button>
         <button class="primary" @click="showCompare=true">查看对比 {{compare.length}} / 4</button>
       </div>
       <template v-if="tab===0">
         <div class="row filters">
-          <input v-model="search" type="search" placeholder="搜索系列、版本、用途或 hf.co/作者/仓库" aria-label="搜索模型">
+          <input v-model="search" type="search" placeholder="输入关键词、系列名或仓库地址" aria-label="搜索模型" @keydown.enter.prevent="!$event.isComposing&&sync('search')">
           <select v-model="source" aria-label="模型来源"><option value="">全部来源</option><option>Ollama</option><option>Hugging Face</option></select>
-          <button class="primary" :disabled="!!syncing||state.offline" @click="sync()">{{syncing?'正在读取…':'更新目录'}}</button>
+          <button class="primary" :disabled="!search.trim()||!!syncing||state.offline" @click="sync('search')">{{syncing==='search'?'搜索中…':'联网搜索'}}</button>
+          <button :disabled="!!syncing||state.offline" @click="sync()">{{syncing==='refreshStore'?'正在更新…':'更新目录'}}</button>
         </div>
         <div class="row"><small>{{results.length}} 个系列 · {{dateText(catalog.updated)}} · {{state.policy.daily?'每日同步':'手动同步'}}</small>
           <select v-model.number="ctx" aria-label="估算上下文"><option v-for="n in [4096,8192,16384,32768,65536]" :value="n" :key="n">估算上下文 {{n/1024}}K</option></select>
         </div>
         <small class="warning" v-for="w in catalog.warnings" :key="w">{{w}}</small>
         <div class="chips"><button v-for="c in categories" :key="c" :aria-pressed="category===c" @click="category=c">{{c}}</button></div>
-        <div v-if="search.trim()&&!state.offline" class="row"><small>目录未收录时可按 Ollama 系列名或 hf.co/作者/仓库 查询。</small>
-          <button :disabled="!!syncing" @click="sync('versions',family(search.trim()))">按标识查询</button>
-        </div>
-        <section v-if="!results.length">没有匹配的模型。可切换来源、清除筛选或更新目录。</section>
+        <small v-if="search.trim()&&!state.offline" aria-live="polite">{{searched?'联网匹配 '+hits.length+' 个仓库 · 含本地结果':'本地筛选'}}</small>
+        <small v-for="note in searchNotes" :key="note" class="warning">{{note}}</small>
+        <section v-if="!results.length">{{syncing==='search'?'正在查询模型目录…':'没有匹配的模型。请尝试缩短关键词、切换来源或清除分类筛选。'}}</section>
         <div class="catalog">
-          <section class="model" v-for="{f,v,use} in results.slice((page-1)*8,page*8)" :key="f.id" :class="{chosen:v&&selected(v.name)}">
+          <section class="model" v-for="{key,f,v,use,repos:choices} in results.slice((page-1)*8,page*8)" :key="key" :class="{chosen:v&&selected(v.name)}">
             <div class="identity">
               <b :class="{Q:f.source==='Hugging Face'||f.id.startsWith('qwen'),blue:f.id.startsWith('deepseek')}">{{f.id.split('/').pop()?.[0].toUpperCase()}}</b>
-              <div><h2>{{f.id.replace('hf.co/','')}}</h2><small>{{f.source}} {{f.publisher?'· '+f.publisher:''}} {{f.date?'· '+f.date:''}}</small></div>
+              <div><h2>{{f.base||f.id.replace('hf.co/','')}}</h2><small>{{f.source}} {{f.base?'· '+choices.length+' 个量化仓库':f.publisher?'· '+f.publisher:''}} {{f.date?'· '+f.date:''}}</small></div>
             </div>
-            <p class="blurb" :title="f.summary">{{f.publisher&&f.source==="Ollama"?f.summary:use+" · "+(f.summary||capabilities(f.caps))}}</p>
+            <template v-if="f.source==='Hugging Face'">
+              <select v-if="choices.length>1" class="repo" :value="f.id" :title="f.id" :aria-label="key+' 量化仓库'" @change="repos[key]=($event.target as HTMLSelectElement).value">
+                <option v-for="item in choices" :key="item.id" :value="item.id">{{item.id.replace('hf.co/','')}}</option>
+              </select>
+              <small v-else-if="f.base" class="repo">{{f.id.replace('hf.co/','')}}</small>
+              <small class="metadata">{{f.publisher}} · {{f.license||'许可待核实'}} · {{/uncensored|abliterated|derestricted/i.test(f.id)?'社区修改版':'社区量化'}}</small>
+            </template>
+            <p v-else class="blurb" :title="f.summary">{{f.publisher?f.summary:use+" · "+(f.summary||capabilities(f.caps))}}</p>
             <small v-if="category==='热门'">来源下载量 {{f.popularity?.toLocaleString()||'未知'}}</small>
             <template v-if="v">
               <select :value="v.name" :aria-label="f.id+' 版本'" @change="picks[f.id]=($event.target as HTMLSelectElement).value">
-                <option v-for="item in versions(f.id)" :value="item.name" :key="item.name">{{tag(item.name)}} · {{gb(installed(item.name)?.size||item.size)}} {{installed(item.name)?' · 已安装':''}}</option>
+                <option v-for="item in versions(f.id)" :value="item.name" :key="item.name">{{versionLabel(item)}} {{installed(item.name)?' · 已安装':''}}</option>
               </select>
-              <div class="row fit"><strong :class="fit(v).rank>=4?'positive':'warning'">{{fit(v).title}}</strong><small>约需 {{gb(fit(v).need)}} · 上限 {{context(v)}}</small></div>
-              <small>{{fit(v).hint}}</small>
+              <div class="row fit"><strong :class="fit(v).rank>=4?'positive':'warning'">{{fit(v).title}}</strong><small v-if="v.size">约需 {{gb(fit(v).need)}} · 上限 {{context(v)}}</small></div>
+              <small v-if="!v.blocked">{{fit(v).hint}}</small>
+              <small v-if="v.blocked" class="warning">{{v.blocked}}</small>
               <div class="buttons">
                 <button v-if="installed(v.name)" class="primary" @click="tab=1">{{newer(v.name)?'可更新':'已安装'}}</button>
+                <button v-else-if="v.blocked" disabled>暂不支持安装</button>
                 <button v-else class="primary" :disabled="!canDownload||fit(v).disk" @click="pull(v)">{{state.installed?'安装 '+gb(v.size):'一键部署'}}</button>
                 <button @click="inspect(v)">详情</button>
                 <button :disabled="compare.length===4&&!selected(v.name)" @click="toggle(v)">{{selected(v.name)?'取消对比':'+ 对比'}}</button>
@@ -445,11 +483,12 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
       </template>
       <div v-if="details" class="overlay" @click.self="details=undefined" @keydown.esc="details=undefined">
         <section class="info" role="dialog" aria-modal="true" aria-label="模型信息">
-          <div class="row"><h2>{{details.name}}</h2><button autofocus @click="details=undefined">关闭</button></div>
-          <p>{{spec(details)}} · {{gb(details.size)}} · 上下文上限 {{context(details)}} · {{caps(details)}}</p>
+          <div class="row"><h2>{{displayName(details)}}</h2><button autofocus @click="details=undefined">关闭</button></div>
+          <p>{{spec(details)}} · {{details.size?gb(details.size):'大小未知'}} · 上下文上限 {{context(details)}} · {{caps(details)}}</p>
           <p>{{group(details.name)?.summary}}</p>
           <strong>{{fit(details).title}} · {{fit(details).hint}}</strong>
-          <p>按 {{ctx/1024}}K 上下文粗估占用 {{gb(fit(details).need)}}，安装建议预留 {{gb(fit(details).storage)}}。按文件大小加 10% 及上下文缓存估算，架构、量化和图片会影响实际占用。此处只调整估算。</p>
+          <p v-if="details.blocked" class="warning">{{details.blocked}}</p>
+          <p v-if="details.size">按 {{ctx/1024}}K 上下文粗估占用 {{gb(fit(details).need)}}，安装建议预留 {{gb(fit(details).storage)}}。按文件大小加 10% 及上下文缓存估算，架构、量化和图片会影响实际占用。此处只调整估算。</p>
           <small>来源 · {{url(details.name)}}</small>
           <small v-if="details.file">{{details.file}} · 社区版本需引擎支持，视觉能力可能缺失。</small>
           <p class="terms">许可 · {{terms||details.license||group(details.name)?.license||'未核实'}} </p>
@@ -469,7 +508,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           </div>
           <p>估算基于 {{ctx/1024}}K 上下文。实测记录首次有效输出、加载耗时、平均生成速度与专用进程显存采样峰值（不可用时采用引擎估算）。热加载会影响结果。</p>
           <div class="scroll"><table>
-            <thead><tr><th>版本</th><th v-for="m in compare" :key="m.name">{{m.name}} <button @click="toggle(m)" :aria-label="'移除 '+m.name">×</button></th></tr></thead>
+            <thead><tr><th>版本</th><th v-for="m in compare" :key="m.name">{{displayName(m)}} <button @click="toggle(m)" :aria-label="'移除 '+displayName(m)">×</button></th></tr></thead>
             <tbody>
               <tr v-for="(fn,key) in fields" :key="key"><th>{{key}}</th><td v-for="m in compare" :key="m.name">{{fn(full(m))}}</td></tr>
               <tr v-for="(label,key) in tests" :key="key"><th>{{label}}</th><td v-for="m in compare" :key="m.name">
@@ -549,6 +588,8 @@ summary{cursor:pointer;font-weight:600}
 .tray button{max-width:175px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .identity>div{flex:1;min-width:0}
 .identity b.blue{color:#365ead;background:#e6eeff}
+.model .repo{margin-top:14px}
+.model .metadata{margin:8px 0}
 .model{display:flex;flex-direction:column;align-items:stretch}
 .model .blurb{font-size:13px;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;height:3.1em}
 .model .fit{font-size:13px;margin:12px 0 4px}
