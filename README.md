@@ -1,6 +1,6 @@
 # PenguinPal
 
-**1.3.2 · 本地 AI**　支持本机代理、模型下载自动重试和分段传输。从系统托盘打开「AI 工具 → 本地 AI」，可以部署和管理 Gemma 4 与 Qwen3.5，并接入 DeepSeek Harness。见[部署、切换与卸载说明](docs/local-ai.md)。
+**1.3.3 · 本地 AI**　修复桌宠退出后专用引擎和网关可能继续占用端口的问题。从系统托盘打开「AI 工具 → 本地 AI」，可以部署和管理 Gemma 4 与 Qwen3.5，并接入 DeepSeek Harness。见[升级、部署与卸载说明](docs/local-ai.md)。
 
 PenguinPal 基于 Tauri 2 + Vue 3 + Rust。默认以 **Codex 附属桌宠** 启动，提供本地互动、散步、拖放物理、音乐律动和任务状态提示。「聊聊」可在气泡中选择 Codex、DeepSeek 或本地模型对话，并联动陪伴记忆、心情、主动搭话与可选服务器同步；也可打开现有 Codex 窗口继续工作。
 
