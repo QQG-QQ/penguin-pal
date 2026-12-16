@@ -1154,6 +1154,7 @@ pub fn run() {
                 companion_runtime::record(&crash_root, "panic", now());
                 previous(info);
             }));
+            app.manage(crate::files::ManagerState::new(&root));
             app.manage(Mutex::new(Store {
                 root,
                 state,
@@ -1170,7 +1171,8 @@ pub fn run() {
             let codex = MenuItem::with_id(app, "codex", "打开 Codex", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出企鹅", true, None::<&str>)?;
             let ai_tools = MenuItem::with_id(app, "ai-tools", "AI 工具", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &controls, &codex, &ai_tools, &quit])?;
+            let files = MenuItem::with_id(app, "files", "远程文件管理", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &controls, &codex, &ai_tools, &files, &quit])?;
             let mut tray = TrayIconBuilder::with_id("penguinpal-companion")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -1198,6 +1200,10 @@ pub fn run() {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move { let _ = crate::ai_tools::show(&app); });
                     }
+                    "files" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { let _ = crate::files::show(&app); });
+                    }
                     "quit" => app.exit(0),
                     _ => (),
                 })
@@ -1213,6 +1219,12 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            if smoke_preview && std::env::args().any(|arg|arg=="--smoke-files") {
+                let app=app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error)=crate::files::show(&app) { eprintln!("{error}"); app.exit(1); }
+                });
+            }
             if std::env::args().any(|arg| arg == "--ai-tools" || (smoke_preview && arg == "--smoke-ai-tools")) {
                 let app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -1235,13 +1247,18 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+                if matches!(window.label(), "main" | "files") {
                     api.prevent_close();
+                    if window.label()=="files" {
+                        let _=tauri::Emitter::emit_to(window,"files","files-hidden",());
+                    }
                     let _ = window.hide();
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            crate::files::open_files,
+            crate::files::file_manager,
             crate::local_ai::companion_local_ai,
             crate::ai_tools::companion_open_ai_tools,
             crate::ai_tools::companion_ai_tools,

@@ -495,6 +495,11 @@ onMounted(async()=>{
       await win.setAlwaysOnTop(state.value.preferences.topmost)
       if(state.value.x!==null&&state.value.y!==null)await win.setPosition(new PhysicalPosition(state.value.x,state.value.y))
       const savedDock=state.value.dock;await snap();state.value.dock=savedDock;unlisten=await listen('companion-panel',()=>{void toggleMenu(true)})
+      const stopPanel=unlisten
+      const stopTransfers=await listen<string>('files-notice',({payload})=>{
+        if(state.value.preferences.notifications&&!state.value.preferences.quiet&&!chatOpen.value)talk(payload)
+      })
+      unlisten=()=>{stopPanel();stopTransfers()}
     }
     initialized=true;await poll();if(native&&state.value.dock!=='none'&&state.value.preferences.edgeDock&&!safeMode.value)await setDock(state.value.dock);if(previewGreeting.value&&!previewPlan.some(p=>p==='music'||p==='motion'||p==='perform')){updateActivity('greet',600000);await toggleMenu(true)}if(native&&!previewGreeting.value&&!still.value)booting.value=true
     void tick();void pollTick();void musicTick();runPreviewPlan()

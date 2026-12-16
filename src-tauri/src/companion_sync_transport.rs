@@ -118,6 +118,7 @@ pub fn session(server: &Server) -> Result<(ssh2::Session, String, bool), String>
         }
     }
     if !server.fingerprint.is_empty() && server.fingerprint != fingerprint {
+        let _ = session.disconnect(None, "Host key mismatch", None);
         return Err("服务器指纹与保存值不同；已拒绝发送密码和数据。".into());
     }
     Ok((session, fingerprint, matched))

@@ -27,6 +27,8 @@ mod companion_sync;
 #[cfg(not(feature = "legacy-assistant"))]
 mod companion_sync_transport;
 #[cfg(not(feature = "legacy-assistant"))]
+mod files;
+#[cfg(not(feature = "legacy-assistant"))]
 mod companion_social;
 #[cfg(not(feature = "legacy-assistant"))]
 mod companion_chat;

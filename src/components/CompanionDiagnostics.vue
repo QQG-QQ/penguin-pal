@@ -24,8 +24,8 @@ const section=ref<typeof settingsTabs[number]['id']>('model')
 const visualSection=computed(()=>section.value==='images'||section.value==='wechat'?section.value:null)
 const mindSection=computed(()=>section.value==='images'||section.value==='wechat'?null:section.value)
 const selected=ref<string[]>([]),preview=ref(''),info=ref(''),error=ref(''),busy=ref(false),refreshing=ref(false),update=ref<UpdateInfo|null>(null),cpu=ref<number|null>(null)
-async function openAiTools(){
-  try { await invoke('companion_open_ai_tools') }
+async function openTool(command:string){
+  try { await invoke(command) }
   catch (e) { error.value=String(e) }
 }
 let timer:number|undefined,disposed=false,lastCpu:{time:number;value:number}|undefined
@@ -55,7 +55,7 @@ onBeforeUnmount(()=>{disposed=true;preview.value='';window.clearInterval(timer)}
 
 <template>
   <section class="diagnostics" aria-label="企鹅设置与诊断">
-    <header><div><strong>桌宠工具箱</strong><small>Companion {{health?.version??'0.3.0'}}</small></div><button :disabled="!native" @click="openAiTools">AI 工具</button><button class="back" @click="emit('close')">{{fromChat?'返回聊天':'返回'}}</button></header>
+    <header><div><strong>桌宠工具箱</strong><small>Companion {{health?.version??'0.3.0'}}</small></div><button :disabled="!native" @click="openTool('open_files')">远程文件</button><button :disabled="!native" @click="openTool('companion_open_ai_tools')">AI 工具</button><button class="back" @click="emit('close')">{{fromChat?'返回聊天':'返回'}}</button></header>
     <nav aria-label="工具箱分类"><button v-for="item in toolTabs" :key="item.id" :class="{active:tab===item.id}" :aria-pressed="tab===item.id" @click="chooseTab(item.id)">{{item.label}}</button></nav>
     <p v-if="!native" class="note">浏览器预览。诊断与旧资料操作仅在桌面版可用。</p>
     <div v-if="tab==='settings'">

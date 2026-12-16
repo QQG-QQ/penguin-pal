@@ -6,7 +6,7 @@ export default defineConfig({
   clearScreen: false,
   build: {
     rollupOptions: {
-      input: { companion: 'index.html', aiTools: 'ai-tools.html' }
+      input: { companion: 'index.html', aiTools: 'ai-tools.html', files: 'files.html' }
     }
   },
   server: {
