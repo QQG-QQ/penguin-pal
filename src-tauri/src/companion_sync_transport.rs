@@ -177,16 +177,16 @@ pub fn exchange(server: &Server, password: Option<&str>, request: &Value) -> Res
 
 #[cfg(windows)]
 pub fn credential_write(server: &Server, password: &str) -> Result<(), String> {
+    write_named_credential(&server.credential_key(), &server.username, password)
+}
+#[cfg(windows)]
+pub(crate) fn write_named_credential(key: &str, username: &str, password: &str) -> Result<(), String> {
     use windows::{core::PWSTR, Win32::Security::Credentials::*};
     if password.len() > 1024 {
         return Err("密码过长。".into());
     }
-    let mut target: Vec<u16> = server
-        .credential_key()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let mut user: Vec<u16> = server.username.encode_utf16().chain(Some(0)).collect();
+    let mut target: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
+    let mut user: Vec<u16> = username.encode_utf16().chain(Some(0)).collect();
     let mut blob = password.as_bytes().to_vec();
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
@@ -204,12 +204,12 @@ pub fn credential_write(server: &Server, password: &str) -> Result<(), String> {
 }
 #[cfg(windows)]
 pub fn credential_read(server: &Server) -> Result<Option<String>, String> {
+    read_named_credential(&server.credential_key())
+}
+#[cfg(windows)]
+pub(crate) fn read_named_credential(key: &str) -> Result<Option<String>, String> {
     use windows::{core::PCWSTR, Win32::Security::Credentials::*};
-    let target: Vec<u16> = server
-        .credential_key()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let target: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
     let mut credential = std::ptr::null_mut();
     if unsafe {
         CredReadW(

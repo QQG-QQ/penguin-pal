@@ -1,4 +1,4 @@
-# PenguinPal 1.6.0 本地 AI 使用说明
+# PenguinPal 1.7.0 本地 AI 使用说明
 
 ## 从旧版升级
 

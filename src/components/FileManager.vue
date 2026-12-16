@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import {SquareTerminal,Usb,RotateCcw,FolderSync as SyncIcon} from '@lucide/vue'
-import FileTerminal from './FileTerminal.vue'
+import {SquareTerminal,Usb,RotateCcw,FolderSync as SyncIcon,Columns2,FolderTree,List,KeyRound} from '@lucide/vue'
+import RemoteTree from './RemoteTree.vue'
+import TerminalDock from './TerminalDock.vue'
 import FileWorkspace from './FileWorkspace.vue'
-import {computed,reactive,ref,onMounted,onBeforeUnmount} from 'vue'
+import {computed,reactive,ref,onMounted,onBeforeUnmount,watch} from 'vue'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import {getCurrentWebview} from '@tauri-apps/api/webview'
 import {Plus,X,Server,ArrowRight,ArrowLeft,Trash2,ChevronDown,ChevronUp,ArrowLeftRight,FolderSync,ShieldCheck,Plug,Save,LoaderCircle,Check,File,HardDrive} from '@lucide/vue'
@@ -11,9 +12,16 @@ import {call,browse,child,newPane,useTransfers,size,basename,type Site,type Entr
 import './files.css'
 
 const local=reactive(newPane('')),tabs=reactive<Tab[]>([])
+const label=getCurrentWebview().label
+const standalone=label.startsWith('terminal-')
 const sites=ref<Site[]>([]),current=ref(''),error=ref(''),busy=ref(false),expanded=ref(true)
 const tab=computed(()=>tabs.find(t=>t.id===current.value))
-const terminal=ref<InstanceType<typeof FileTerminal>>(), viewing=ref(false)
+const views=[{id:'dual',title:'本地与远程双栏',icon:Columns2},{id:'tree',title:'远程目录树',icon:FolderTree},{id:'single',title:'仅远程列表',icon:List}]
+const layout=ref(views.find(v=>v.id===localStorage.getItem('files.layout'))?.id||'dual')
+watch(layout,v=>localStorage.setItem('files.layout',v))
+const single=computed(()=>layout.value!=='dual')
+const passwordSites=ref<string[]>([]),savePassword=ref(false)
+const terminal=ref<InstanceType<typeof TerminalDock>>(), viewing=ref(false)
 const workspace=ref<InstanceType<typeof FileWorkspace>>()
 const protocol=ref('sftp')
 const storage=reactive({endpoint:'',bucket:'',region:'us-east-1',user:'',password:''})
@@ -26,6 +34,8 @@ const {progress,enqueue,cancel,clear,jobs,pending,active}=useTransfers(local,tab
 const blank=():Site=>({name:'',host:'',port:22,username:'',fingerprint:''})
 const site=ref<Site>(blank()),remember=ref(true),password=ref(''),fingerprint=ref('')
 const saved=computed(()=>sites.value.find(s=>s.name===site.value.name))
+const hasPassword=computed(()=>!!saved.value&&passwordSites.value.includes(saved.value.name)&&
+  saved.value.host===site.value.host&&saved.value.port===site.value.port&&saved.value.username===site.value.username)
 const prompt=ref<{title:string;detail:string;field?:string;value:string;danger?:boolean;run:(value:string)=>Promise<void>}>()
 const stops:UnlistenFn[]=[]
 async function run(fn:()=>Promise<void>){
@@ -36,6 +46,7 @@ async function run(fn:()=>Promise<void>){
 function newSite(v?:Site){
   if(busy.value)return
   protocol.value='sftp';storage.password=''
+  savePassword.value=false
   site.value={...(v||blank())};password.value='';fingerprint.value='';current.value='';error.value=''
 }
 function select(id:string){
@@ -66,20 +77,25 @@ async function connect(){
   }
   data.fingerprint=fingerprint.value
   try{
-    const result=await call<{id:string;home:string;sites:Site[]}>('connect',{site:data,password:password.value,remember:remember.value})
+    const result=await call<{id:string;home:string;sites:Site[];passwordSites:string[]}>('connect',{
+      site:data,password:password.value,remember:remember.value,useSaved:hasPassword.value&&!password.value,
+      savePassword:!!password.value&&remember.value&&savePassword.value})
     sites.value=result.sites
+    passwordSites.value=result.passwordSites||[]
     tabs.push({id:result.id,site:data,remote:newPane(result.home,result.id)})
     current.value=result.id
-    site.value=blank()
+    site.value=blank();savePassword.value=false
     void browse(tab.value!.remote)
   }finally{password.value='';fingerprint.value=''}
 }
-function forget(){
+function forget(onlyPassword=false){
   const item=saved.value
   if(!item)return
-  prompt.value={title:'移除已保存的站点',detail:item.name+' · '+item.username+'@'+item.host,value:'',danger:true,run:async()=>{
-    sites.value=await call('forget',{site:item})
-    site.value=blank();password.value=''
+  prompt.value={title:onlyPassword?'清除已保存的密码':'移除站点及其密码',detail:item.name+' · '+item.username+'@'+item.host,value:'',danger:true,run:async()=>{
+    if(onlyPassword)await call('forgetPassword',{site:item})
+    else{sites.value=await call('forget',{site:item});site.value=blank()}
+    passwordSites.value=passwordSites.value.filter(n=>n!==item.name)
+    password.value='';savePassword.value=false
   }}
 }
 async function disconnect(id:string){
@@ -112,17 +128,28 @@ function edit(p:Pane,action:string){
       await browse(p)
     }}
 }
-function transfer(upload:boolean,external?:string[]){
+async function chooseTransfer(upload:boolean,folder=false){
+  if(!single.value){transfer(upload);return}
+  const t=tab.value
+  if(!t||busy.value)return
+  let paths:string[]|undefined,dir:string|undefined
+  await run(async()=>{
+    if(upload)paths=folder?[await call<string>('pick')].filter(Boolean):await call<string[]>('pickFiles')
+    else dir=await call<string>('pick')
+  })
+  if(t===tab.value&&(upload?paths?.length:dir))transfer(upload,paths,dir)
+}
+function transfer(upload:boolean,external?:string[],dir?:string){
   const t=tab.value
   if(!t||prompt.value||busy.value)return
   const from=upload?local:t.remote,to=upload?t.remote:local
   const paths=external||from.selected.map(n=>child(from,n))
   if(!paths.length)return
-  if(to.loading||!to.path||to.error){
+  if(!dir&&(to.loading||!to.path||to.error)){
     error.value='目标目录不可用，请先打开有效目录。'
     return
   }
-  const destination=to.path
+  const destination=dir||to.path
   prompt.value={title:(upload?'上传到 ':'下载到 ')+(upload?t.site.name:'本地电脑'),
     detail:(paths.length>1?paths.length+' 项':basename(paths[0]))+' → '+destination,value:'',run:async()=>{
       enqueue(t,paths,upload,destination)
@@ -163,10 +190,19 @@ onMounted(()=>{
       fingerprint.value=''
       prompt.value=undefined
     }))
-    const init=await call<{sites:Site[];home:string}>('init')
-    sites.value=init.sites
-    local.home=init.home
-    void browse(local,init.home)
+    async function reloadSites(){
+      const init=await call<{sites:Site[];home:string;passwordSites:string[]}>('init')
+      passwordSites.value=init.passwordSites||[]
+      sites.value=init.sites
+      local.home=init.home
+    }
+    stops.push(await listen('file-sites-changed',()=>{void reloadSites().catch(e=>error.value=String(e))}))
+    await reloadSites()
+    if(standalone){
+      await terminal.value?.attach()
+      return
+    }
+    void browse(local,local.home)
     stops.push(await listen<{job:string;done:number;total:number}>('files-progress',e=>progress(e.payload)))
     stops.push(await getCurrentWebview().onDragDropEvent(({payload:p})=>{
       if(p.type==='leave'){hover.value='';return}
@@ -186,8 +222,9 @@ onBeforeUnmount(()=>{
 })
 </script>
 <template>
-  <FileTerminal ref="terminal" :sites="sites" v-show="viewing" @back="viewing=false"/>
-  <main v-show="!viewing" @keydown.esc="escape" @pointercancel="escape">
+  <div v-if="standalone&&error" class="warning">{{error}}</div>
+  <TerminalDock ref="terminal" :sites="sites" :password-sites="passwordSites" :standalone="standalone" v-show="viewing||standalone" @back="viewing=false"/>
+  <main v-if="!standalone" v-show="!viewing" @keydown.esc="escape" @pointercancel="escape">
     <FileWorkspace ref="workspace" :tabs="tabs" :local="local" :pending="pending"/>
     <header class="top">
       <div class="brand"><FolderSync/>远程文件管理</div>
@@ -197,21 +234,25 @@ onBeforeUnmount(()=>{
           <button :disabled="busy||pending(t.id)||workspace?.busy" title="断开连接" @click="run(()=>disconnect(t.id))"><X/></button>
         </div>
       </div>
+      <div class="layouts" role="group" aria-label="文件布局">
+        <button v-for="v in views" :key="v.id" :title="v.title" :aria-label="v.title" :aria-pressed="layout===v.id" @click="layout=v.id"><component :is="v.icon"/></button>
+      </div>
       <button v-if="tab&&!tab.remote.protocol" :disabled="busy||pending()||workspace?.busy||local.loading||tab.remote.loading||!!local.error||!!tab.remote.error" @click="workspace?.compare(tab)"><SyncIcon/>同步</button>
-      <button :disabled="busy||!!terminal?.key&&terminal.kind!=='ssh'" :class="{tint:terminal?.key&&terminal.kind==='ssh'}" @click="showTerminal('ssh')"><SquareTerminal/>SSH</button>
-      <button :disabled="busy||!!terminal?.key&&terminal.kind!=='serial'" :class="{tint:terminal?.key&&terminal.kind==='serial'}" @click="showTerminal('serial')"><Usb/>串口</button>
+      <button :disabled="busy" :class="{tint:terminal?.connected('ssh')}" @click="showTerminal('ssh')"><SquareTerminal/>SSH</button>
+      <button :disabled="busy" :class="{tint:terminal?.connected('serial')}" @click="showTerminal('serial')"><Usb/>串口</button>
       <button class="primary" :disabled="busy" @click="newSite()"><Plus/>新建连接</button>
     </header>
     <div v-if="error" class="warning" role="alert">{{error}}<button title="关闭提示" @click="error=''"><X/></button></div>
-    <div class="panes">
-      <FilePane :pane="local" :connected="!!tab" :locked="pending()" :class="{drop:hover==='local'}" @pick="run(pick)" @change="edit(local,$event)" @transfer="transfer(true)" @start="(e,r)=>start(e,local,r)"/>
-      <FilePane v-if="tab" :key="tab.id" :pane="tab.remote" connected :locked="pending(tab.id)" :class="{drop:hover==='remote'}" @change="edit(tab.remote,$event)" @transfer="transfer(false)" @start="(e,r)=>tab&&start(e,tab.remote,r)"/>
+    <div class="panes" :class="single&&(!tab||layout==='single')?'single':layout">
+      <FilePane v-if="!single" :pane="local" :connected="!!tab" :locked="pending()" :class="{drop:hover==='local'}" @pick="run(pick)" @change="edit(local,$event)" @transfer="transfer(true)" @start="(e,r)=>start(e,local,r)"/>
+      <RemoteTree v-if="tab&&layout==='tree'" :key="'tree-'+tab.id" :pane="tab.remote"/>
+      <FilePane v-if="tab" :key="tab.id" :pane="tab.remote" connected :single="single" :locked="pending(tab.id)" :class="{drop:hover==='remote'}" @change="edit(tab.remote,$event)" @transfer="chooseTransfer(false)" @upload="chooseTransfer(true,$event)" @start="(e,r)=>tab&&start(e,tab.remote,r)"/>
       <section v-else class="pane login">
         <header><Server/><select aria-label="文件协议" :disabled="busy||!!fingerprint" v-model="protocol" @change="password=storage.password='';site=blank();storage.endpoint=''"><option v-for="p in ['sftp','ftp','ftps','webdav','s3']" :key="p" :value="p">{{p.toUpperCase()}}</option></select><span class="spacer"/>
           <select v-if="protocol==='sftp'" aria-label="已保存的站点" :disabled="busy||!!fingerprint" :value="saved?.name||''" @change="newSite(sites.find(s=>s.name===($event.target as HTMLSelectElement).value))">
             <option value="">新站点</option><option v-for="s in sites" :key="s.name">{{s.name}}</option>
           </select>
-          <button v-if="protocol==='sftp'" title="移除站点" :disabled="!saved||busy||!!fingerprint" @click="forget"><Trash2/></button>
+          <button v-if="protocol==='sftp'" title="移除站点" :disabled="!saved||busy||!!fingerprint" @click="forget()"><Trash2/></button>
         </header>
         <form class="connection" @submit.prevent="run(connect)">
           <fieldset :disabled="busy||!!fingerprint">
@@ -227,8 +268,12 @@ onBeforeUnmount(()=>{
             <div class="pair"><label>服务器<input required v-model.trim="site.host" placeholder="主机名或 IP 地址" autocomplete="off"></label>
             <label>端口<input required v-model.number="site.port" type="number" min="1" max="65535"></label></div>
             <label>用户名<input required v-model.trim="site.username" autocomplete="off"></label>
-            <label>密码<input v-model="password" type="password" autocomplete="off" placeholder="留空使用 SSH Agent"></label>
-            <label class="inline"><input v-model="remember" type="checkbox"><Save/>保存站点和指纹</label>
+            <label>密码<input v-model="password" type="password" autocomplete="off" :placeholder="hasPassword?'已保存密码，留空使用':'留空使用 SSH Agent'"></label>
+            <div class="save-options">
+              <label class="inline"><input v-model="remember" type="checkbox" @change="savePassword=false"><Save/>保存站点和指纹</label>
+              <label v-if="!hasPassword||password" class="inline" title="保存到本机 Windows 凭据管理器"><input v-model="savePassword" :disabled="!remember" type="checkbox"><KeyRound/>{{hasPassword?'更新已存密码':'记住密码'}}</label>
+              <button v-if="hasPassword" type="button" class="danger" @click="forget(true)"><KeyRound/>清除密码</button>
+            </div>
             </template>
           </fieldset>
           <div class="buttons"><button class="primary" :disabled="busy||!!fingerprint"><LoaderCircle v-if="busy" class="spin"/><Plug v-else/>{{busy?'正在连接':'连接'}}</button></div>
@@ -258,7 +303,7 @@ onBeforeUnmount(()=>{
       </div>
       <div v-else-if="expanded" class="empty"><File/>暂无传输任务</div>
     </section>
-    <footer class="bottom"><HardDrive/>本地 <span class="spacer"/><template v-if="tab?.remote.protocol">{{tab.remote.protocol.toUpperCase()}} · {{tab.site.name}}</template><template v-else-if="tab"><ShieldCheck/>SFTP · {{tab.site.username}}@{{tab.site.host}} · {{tab.site.port}}</template><template v-else>未连接</template></footer>
+    <footer class="bottom"><template v-if="!single"><HardDrive/>本地</template><span class="spacer"/><template v-if="tab?.remote.protocol">{{tab.remote.protocol.toUpperCase()}} · {{tab.site.name}}</template><template v-else-if="tab"><ShieldCheck/>SFTP · {{tab.site.username}}@{{tab.site.host}} · {{tab.site.port}}</template><template v-else>未连接</template></footer>
     <div class="shade" v-if="prompt||fingerprint&&!busy">
       <form v-if="prompt" role="dialog" aria-modal="true" class="modal" @submit.prevent="run(accept)">
         <h3>{{prompt.title}}</h3><p>{{prompt.detail}}</p>

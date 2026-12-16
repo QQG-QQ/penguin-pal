@@ -1,6 +1,6 @@
 {
   "identifier": "files",
   "description": "SFTP window events for transfers and local file drops",
-  "windows": ["files"],
+  "windows": ["files","terminal-*"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

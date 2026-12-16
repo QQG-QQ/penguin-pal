@@ -7,9 +7,9 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
-use tauri::{Emitter, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub(crate) struct Serial {
     port: String,
     baud: u32,
@@ -29,6 +29,85 @@ struct Connection {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Console(Arc<Mutex<Option<Connection>>>);
+pub(super) struct SessionView {
+    pub owner: String,
+    pub console: Console,
+    pub pending: Option<String>,
+    pub info: Value,
+    pub history: std::collections::VecDeque<u8>,
+}
+impl super::ManagerState {
+    pub(super) fn detach(&self, window: &WebviewWindow, key: String) -> Result<Value> {
+        use tauri::{WebviewUrl, WebviewWindowBuilder, WindowEvent};
+        let label = format!("terminal-{}", uuid::Uuid::new_v4());
+        let title = {
+            let mut map = self.consoles.lock().map_err(|_| "终端忙。")?;
+            let entry = map
+                .get_mut(&key)
+                .filter(|e| e.owner == window.label() && e.pending.is_none())
+                .ok_or("终端已关闭或正在移出。")?;
+            entry.pending = Some(label.clone());
+            if entry.info["port"].is_null() {
+                "SSH"
+            } else {
+                "串口"
+            }
+        };
+        let builder = WebviewWindowBuilder::new(
+            window.app_handle(),
+            label.clone(),
+            WebviewUrl::App("files.html".into()),
+        )
+        .title(format!("PenguinPal · {title}"))
+        .inner_size(1000., 660.)
+        .min_inner_size(650., 400.);
+        let win = builder.build().map_err(|_| {
+            self.release_window(&label);
+            "无法创建终端窗口。"
+        })?;
+        let service = self.clone();
+        win.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                service.release_window(&label)
+            }
+        });
+        Ok(Value::Null)
+    }
+    fn release_window(&self, label: &str) {
+        let mut removed = Vec::new();
+        if let Ok(mut map) = self.consoles.lock() {
+            map.retain(|_, entry| {
+                if entry.pending.as_deref() == Some(label) {
+                    entry.pending = None
+                }
+                if entry.owner == label {
+                    removed.push(entry.console.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for console in removed {
+            tauri::async_runtime::spawn_blocking(move || console.close());
+        }
+    }
+    pub(super) fn attach(&self, window: &WebviewWindow) -> Result<Value> {
+        let mut map = self.consoles.lock().map_err(|_| "终端忙。")?;
+        let (key, entry) = map
+            .iter_mut()
+            .find(|(_, e)| e.pending.as_deref() == Some(window.label()))
+            .ok_or("没有等待接管的会话。")?;
+        let data = json!({"session":entry.info,"bytes":entry.history});
+        window
+            .app_handle()
+            .emit_to(entry.owner.as_str(), "terminal-moved", key.as_str())
+            .map_err(|_| "无法移出原标签。")?;
+        entry.owner = window.label().into();
+        entry.pending = None;
+        Ok(data)
+    }
+}
 pub fn ports() -> Result<Value> {
     Ok(json!(serialport::available_ports()
         .map_err(|_| "无法枚举串口。")?
@@ -182,6 +261,7 @@ impl Console {
         port: Option<Serial>,
         site: Option<Site>,
         password: String,
+        save_password: bool,
     ) -> Result<Value> {
         let mut current = self.0.lock().map_err(|_| "终端忙。")?;
         if current.is_some() {
@@ -190,7 +270,15 @@ impl Console {
         let stream: Box<dyn Stream> = if let Some(cfg) = port {
             Box::new(serial(cfg)?)
         } else {
-            Box::new(shell(site.ok_or("缺少站点")?, password)?)
+            let s = site.ok_or("缺少站点")?;
+            if s.fingerprint.is_empty() {
+                return Err("请先核对服务器指纹。".into());
+            }
+            let stream = shell(s.clone(), password.clone())?;
+            let state = window.state::<super::ManagerState>();
+            state.update_book(&s, false, save_password.then_some(password.as_str()))?;
+            let _ = window.app_handle().emit("file-sites-changed", ());
+            Box::new(stream)
         };
         let (tx, rx) = mpsc::sync_channel(128);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -200,11 +288,25 @@ impl Console {
             stopped: stopped.clone(),
         });
         let console = self.clone();
+        let app = window.app_handle().clone();
+        let consoles = app.state::<super::ManagerState>().consoles.clone();
         std::thread::spawn(move || {
             let result = pump(stream, rx, &stopped, |bytes| {
-                window
-                    .emit("terminal-data", json!({"key":key,"bytes":bytes}))
-                    .is_ok()
+                let Ok(mut map) = consoles.lock() else {
+                    return false;
+                };
+                let Some(view) = map.get_mut(&key) else {
+                    return false;
+                };
+                view.history.extend(bytes);
+                let trim = view.history.len().saturating_sub(512 * 1024);
+                view.history.drain(..trim);
+                app.emit_to(
+                    view.owner.as_str(),
+                    "terminal-data",
+                    json!({"key":key,"bytes":bytes}),
+                )
+                .is_ok()
             });
             if let Ok(mut slot) = console.0.lock() {
                 if slot
@@ -214,7 +316,14 @@ impl Console {
                     slot.take();
                 }
             }
-            let _ = window.emit("terminal-end", json!({"key":key,"error":result.err()}));
+            let removed = consoles.lock().ok().and_then(|mut map| map.remove(&key));
+            if let Some(view) = removed {
+                let _ = app.emit_to(
+                    view.owner.as_str(),
+                    "terminal-end",
+                    json!({"key":key,"error":result.err()}),
+                );
+            }
         });
         Ok(Value::Null)
     }
@@ -235,6 +344,13 @@ impl Console {
             return Err("请先连接终端。".into());
         }
         Ok(Value::Null)
+    }
+    pub fn close(&self) {
+        if let Ok(lock) = self.0.lock() {
+            if let Some(conn) = lock.as_ref() {
+                conn.stopped.store(true, Ordering::Release)
+            }
+        }
     }
 }
 #[cfg(test)]

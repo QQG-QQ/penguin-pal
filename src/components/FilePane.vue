@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import {FilePenLine} from '@lucide/vue'
+import {FilePenLine,Upload,FolderUp} from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import {ArrowUp, Home, RefreshCw, FolderOpen, Folder, FileText, File, FileArchive, FileImage, FileCode2, Link, Server, Monitor, Search, ArrowRight, ArrowLeft, Pencil, Trash2, FolderPlus, Shield, ChevronDown, ChevronUp} from '@lucide/vue'
 import {browse, child, parent, size, type Pane, type Entry} from '../lib/fileManager'
-const {pane,connected,locked}=defineProps<{pane:Pane;connected:boolean;locked:boolean}>()
-const emit=defineEmits<{transfer:[];change:[action:string];pick:[];start:[event:PointerEvent,row:Entry]}>()
+const {pane,connected,locked,single}=defineProps<{pane:Pane;connected:boolean;locked:boolean;single?:boolean}>()
+const emit=defineEmits<{transfer:[];upload:[folder:boolean];change:[action:string];pick:[];start:[event:PointerEvent,row:Entry]}>()
 const path=ref(pane.path)
 const sort=ref<'name'|'modified'|'size'>('name'), asc=ref(true)
 const limit=ref(300)
@@ -54,6 +54,8 @@ async function go(v:string){
       <button title="前往目录"><ArrowRight/></button>
     </form>
     <div class="actions">
+      <button v-if="single" class="tint" :disabled="pane.loading" @click="emit('upload',false)"><Upload/>上传</button>
+      <button v-if="single&&!pane.protocol" title="上传文件夹" :disabled="pane.loading" @click="emit('upload',true)"><FolderUp/></button>
       <button class="tint" :disabled="!connected||pane.loading||!pane.selected.length" @click="emit('transfer')"><component :is="pane.id?ArrowLeft:ArrowRight"/>{{pane.id?'下载':'上传'}}</button>
       <template v-if="!pane.protocol">
       <button title="新建目录" :disabled="locked||pane.loading||!pane.path" @click="emit('change','mkdir')"><FolderPlus/></button>

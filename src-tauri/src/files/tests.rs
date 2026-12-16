@@ -29,6 +29,36 @@ fn site_storage_and_validation() {
 }
 
 #[test]
+#[cfg(windows)]
+fn saved_password_is_bound_to_the_site_and_fingerprint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = ManagerState::new(tmp.path());
+    let mut site = sample();
+    site.name = Uuid::new_v4().to_string();
+    site.fingerprint = "test pin".into();
+    let value = Uuid::new_v4().to_string();
+    state.update(&site, false).unwrap();
+    site.store_password(&value).unwrap();
+    let restored = ManagerState::new(tmp.path());
+    let result = restored.resolve_password(&site, String::new(), true);
+    let mut wrong = site.clone();
+    wrong.fingerprint = "different".into();
+    let rejected = restored
+        .resolve_password(&wrong, String::new(), true)
+        .is_err();
+    let in_book = fs::read_to_string(&state.sites).unwrap().contains(&value);
+    restored.forget_password(&site).unwrap();
+    assert!(result.is_ok_and(|v| v == value));
+    assert!(rejected && !in_book);
+    assert!(restored
+        .resolve_password(&site, String::new(), true)
+        .is_err());
+    site.store_password(&value).unwrap();
+    state.update(&site, true).unwrap();
+    assert!(ManagerState::password_sites(&[site]).is_empty());
+}
+
+#[test]
 fn local_changes_and_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_str().unwrap();
