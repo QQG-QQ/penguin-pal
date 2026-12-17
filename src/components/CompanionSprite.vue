@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-const props=defineProps<{src:string;alt:string;video?:string;paused:boolean;loop:boolean;probe?:boolean;request?:number;rate?:number}>()
+const props=defineProps<{src:string;alt:string;atlas?:string;tile?:number;columns?:number;video?:string;paused:boolean;loop:boolean;probe?:boolean;request?:number;rate?:number}>()
 const emit=defineEmits<{failed:[string,string];playing:[string,number];ended:[number];imageFailed:[];verified:[{width:number;height:number;corner:number;center:number;playing:boolean}]}>()
 const active=ref(-1),loaded=ref(false)
 const videos:HTMLVideoElement[]=[],sources:string[]=[],attempts=[0,0],retries:(number|undefined)[]=[],frameCallbacks:(number|undefined)[]=[]
@@ -80,10 +80,12 @@ onBeforeUnmount(()=>{disposed=true;reset()})
 </script>
 <template>
   <span class="sprite-media">
-    <img :src="src" :alt="alt" @error="emit('imageFailed')" draggable="false" :style="{visibility:loaded?'hidden':'visible'}"/>
+    <span v-if="atlas && !video" class="tile" :style="{backgroundSize:((columns??8)*250)+'px auto',backgroundImage:'url('+JSON.stringify(atlas)+')',backgroundPosition:((-((tile??0)%8)*250)+'px '+(-Math.floor((tile??0)/8)*250)+'px')}" />
+    <img v-else :src="src" :alt="alt" @error="emit('imageFailed')" draggable="false" :style="{visibility:loaded?'hidden':'visible'}"/>
     <video v-for="index in [0,1]" :key="index" :ref="el=>{if(el)videos[index]=el as HTMLVideoElement}" muted playsinline preload="none" disablepictureinpicture aria-hidden="true" :style="{visibility:active===index?'visible':'hidden'}"/>
   </span>
 </template>
 <style scoped>
+.tile{display:block;width:250px;height:250px;background-size:2000px auto;background-repeat:no-repeat}
 .sprite-media{display:block;position:relative;width:250px;height:250px;pointer-events:none}.sprite-media img,.sprite-media video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 </style>

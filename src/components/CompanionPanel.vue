@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { scenes,sceneIds,toys } from '../lib/companionScenes'
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import type { MediaPack } from '../lib/companionMedia'
@@ -48,6 +49,10 @@ const actions:{group:string;label:string;activity?:Activity;care?:CareAction;per
   {group:'互动',label:'挥手',activity:'greet'},{group:'互动',label:'开心',activity:'happy'},{group:'互动',label:'摸摸',care:'pat'},{group:'互动',label:'戳戳',care:'poke'},{group:'互动',label:'尾巴',care:'tail'},{group:'互动',label:'随机表演',activity:'perform'},{group:'互动',label:'全息终端',performance:'holo-terminal'},{group:'互动',label:'跃起',performance:'jump-boost'},
   {group:'生活',label:'小鱼',care:'feed'},{group:'生活',label:'休息',care:'rest'},{group:'生活',label:'醒来',activity:'wake'},{group:'生活',label:'扫地',activity:'sweep'},
   {group:'表情',label:'发呆',activity:'think'},{group:'表情',label:'张望',activity:'look'},{group:'表情',label:'眨眼',activity:'blink'},{group:'表情',label:'说话',activity:'talk'},{group:'表情',label:'小脾气',activity:'annoyed'}]
+for(const id of sceneIds){
+  const group=toys.includes(id)?'玩具':sceneIds.indexOf(id)<7?'工作':sceneIds.indexOf(id)<12?'互动':'日常'
+  actions.push({group,label:scenes[id],performance:id})
+}
 function play(item:typeof actions[number]){if(item.care)emit('care',item.care);else if(item.performance)emit('performance',item.performance);else if(item.activity)emit('action',item.activity)}
 const patch = (value: Partial<Preferences>) => emit('preference', value)
 const toggle = (key: keyof Preferences, e: Event) => patch({ [key]: (e.target as HTMLInputElement).checked })
@@ -108,9 +113,9 @@ const toggles: { key: keyof Preferences; label: string }[] = [
     </template>
     <div v-else-if="tab==='actions'" class="motion-library">
       <p class="hint">给{{petName||'企鹅'}}换一个动作，任务状态由{{ codexEnabled ? ' Codex ' : '工作感知' }}提供。</p>
-      <div class="choices"><button v-for="group in ['互动','生活','表情']" :key="group" :class="{selected:category===group}" @click="category=group">{{group}}</button></div>
+      <div class="choices"><button v-for="group in ['互动','生活','表情','工作','日常','玩具']" :key="group" :class="{selected:category===group}" @click="category=group">{{group}}</button></div>
       <div class="action-grid"><button v-for="item in actions.filter(a=>a.group===category)" :key="item.label" @click="play(item)"><span aria-hidden="true">{{item.label==='挥手'?'✦':item.label==='小鱼'?'♡':'·'}}</span>{{item.label}}</button></div>
-      <p class="hint">全息终端与跃起为逐帧表演，其余动作配透明短视频<br/>关闭视频可使用帧图；拖动可贴边停靠。</p>
+      <p class="hint">点选动作播放一次。日常点播不消耗食物，双击企鹅可以投喂。</p>
       <button v-if="codexEnabled" class="install" @click="emit('codex')">打开 Codex 聊天 ↗</button>
     </div>
     <div v-else class="motion-library">

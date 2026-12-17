@@ -33,7 +33,12 @@ export class MotionSequencer {
     if(!request){this.active=undefined;return undefined}
     const changed=this.identity(request)!==this.key
     if(!this.active||(changed&&(options.immediate||options.reduced||!this.active.clip.exit||this.phase==='hold'))){this.begin(request,now,options.reduced)}
-    else if(changed)this.pending=request
+    else if(changed){
+      this.pending=request
+      // A work signal may change halfway through a long loop. Never keep
+      // waiting for a full repeat after the user has already responded.
+      if(this.active.clip.atlas && this.phase!=='exit')this.setPhase('exit',now)
+    }
     else if(this.phase!=='exit')this.pending=undefined
     else if(this.pending)this.pending=request
     if(options.reduced){this.pending=undefined;this.phase='body'}

@@ -2,7 +2,7 @@
 export const motionSlots = ['idle','blink','look','think','walk-left','walk-right','rest','happy','greet','pat','poke','tail','eat','sweep','wake','talk','annoyed','dizzy','land','drag','fall','working','waiting','ended','interrupted','toolError','perform'] as const
 export type MotionSlot = typeof motionSlots[number]
 export interface MediaSegment {
-  poster:string; frames:string[]; video?:string; durationMs?:number
+  poster:string; frames:string[]; video?:string; durationMs?:number; atlas?:string
   frameMs:number
 }
 export interface MediaClip extends MediaSegment {

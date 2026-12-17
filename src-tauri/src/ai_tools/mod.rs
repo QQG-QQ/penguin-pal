@@ -25,7 +25,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{companion_chat::ChatService, companion_sync::Service};
@@ -368,6 +368,14 @@ fn user_home(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .home_dir()
         .map_err(|_| "找不到当前用户目录。".into())
+}
+
+pub(crate) async fn quota_snapshot(app: &AppHandle) -> Result<Value, String> {
+    let user = user_home(app)?;
+    let quota = tauri::async_runtime::spawn_blocking(move || codex_quota::read(&user))
+        .await
+        .map_err(|_| "官方额度查询中断。")??;
+    Ok(json!(quota))
 }
 
 pub(crate) fn show(app: &AppHandle) -> Result<(), String> {
@@ -1040,10 +1048,9 @@ pub(crate) async fn companion_ai_tools(
     let chat = chat.inner().clone();
 
     if matches!(&request, Request::ReadCodexQuota) {
-        let user = user_home(&app)?;
-        return tauri::async_runtime::spawn_blocking(move || Ok(json!(codex_quota::read(&user)?)))
-            .await
-            .map_err(|_| "官方额度查询中断。")?;
+        let snapshot = quota_snapshot(&app).await?;
+        let _ = app.emit_to("main", "companion-quota", &snapshot);
+        return Ok(snapshot);
     }
     if matches!(&request, Request::RefreshCodexModels) {
         let user = user_home(&app)?;

@@ -352,6 +352,10 @@ impl Bridge {
         self.last_file == 0 || time.saturating_sub(self.last_file) > 300_000
     }
     fn observe(&mut self, working: bool, time: u64) {
+        // An idle foreground observation is not a completed user turn.
+        if !working && self.last_synth != Some(true) {
+            return;
+        }
         if self.last_synth == Some(working) && time.saturating_sub(self.last_synth_at) < 60_000 {
             return;
         }
@@ -362,7 +366,7 @@ impl Bridge {
                 event: if working {
                     EventKind::UserPromptSubmit
                 } else {
-                    EventKind::Stop
+                    EventKind::SessionEnd
                 },
                 session: "666f726567726f756e64".to_string(),
                 turn: format!("{:x}", time / 60_000),
@@ -571,6 +575,11 @@ fn companion_poll(
     })
 }
 #[tauri::command]
+async fn companion_quota(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    main_only(&window)?;
+    crate::ai_tools::quota_snapshot(window.app_handle()).await
+}
+#[tauri::command]
 fn companion_open_codex(window: WebviewWindow) -> Result<(), String> {
     main_only(&window)?;
     companion_platform::open_codex()
@@ -628,6 +637,36 @@ fn companion_video_issue(
     companion_runtime::record(&store.lock().map_err(|_| "状态忙")?.root, label, now());
     Ok(())
 }
+const PREVIEW_SCENES: &[&str] = &[
+    "shuttle",
+    "float",
+    "balloon",
+    "papers",
+    "shy",
+    "purse",
+    "dance",
+    "hawthorn",
+    "biscuit",
+    "cone",
+    "token",
+    "fan",
+    "doze",
+    "card",
+    "moon",
+    "dove",
+    "fish",
+    "glass",
+    "badge",
+    "mirror",
+    "gaming",
+    "kite",
+    "car",
+    "top",
+    "ghost",
+    "knock",
+    "laptop",
+    "yawn",
+];
 const PREVIEW_ACTIONS: &[&str] = &[
     "greet",
     "happy",
@@ -655,6 +694,12 @@ fn companion_preview_plan(window: WebviewWindow) -> Result<Vec<&'static str>, St
     if std::env::args().any(|a| a=="--smoke") && std::env::args().any(|a| a=="--smoke-preview") && std::env::args().any(|a| a=="--smoke-motion") {return Ok(vec!["motion"]);}
     if std::env::args().any(|a| a=="--smoke") && std::env::args().any(|a| a=="--smoke-preview") && std::env::args().any(|a| a=="--smoke-music") {return Ok(vec!["music"]);}
     if std::env::args().any(|a| a=="--smoke") && std::env::args().any(|a| a=="--smoke-preview") && std::env::args().any(|a| a=="--smoke-perform") {return Ok(vec!["perform"]);}
+    if std::env::args().any(|a| a == "--smoke")
+        && std::env::args().any(|a| a == "--smoke-preview")
+        && std::env::args().any(|a| a == "--smoke-scenes")
+    {
+        return Ok(PREVIEW_SCENES.to_vec());
+    }
     if std::env::args().any(|a| a == "--smoke")
         && std::env::args().any(|a| a == "--smoke-preview")
         && std::env::args().any(|a| a == "--smoke-actions")
@@ -727,7 +772,7 @@ fn companion_preview_report(
     }
     let store = store.lock().map_err(|_| "状态忙")?;
     let file = match &probe.action {
-        Some(action) if PREVIEW_ACTIONS.contains(&action.as_str()) || action=="music" || action=="motion" => {
+        Some(action) if PREVIEW_ACTIONS.contains(&action.as_str()) || PREVIEW_SCENES.contains(&action.as_str()) || action=="music" || action=="motion" => {
             format!("preview-{action}.json")
         }
         Some(_) => return Err("未知测试动作".into()),
@@ -1129,7 +1174,7 @@ pub fn run() {
                 state.preferences.music_mode=MusicMode::Off;
             }
             if smoke_preview && std::env::args().any(|a|a=="--smoke-music") {state.preferences.music_mode=MusicMode::Audio;}
-            if smoke_preview && std::env::args().any(|a|a=="--smoke-perform") {
+            if smoke_preview && std::env::args().any(|a|a=="--smoke-perform" || a=="--smoke-scenes") {
                 state.preferences.movement=Movement::Still;
                 state.preferences.wander=false;
                 state.preferences.fullscreen_hide=false;
@@ -1268,6 +1313,7 @@ pub fn run() {
             companion_save,
             companion_poll,
             companion_music_poll,
+            companion_quota,
             companion_open_codex,
             companion_quit,
             companion_install_hooks,
@@ -1357,6 +1403,16 @@ mod tests {
             turn: turn.into(),
             at,
             issue: false,
+        }
+    }
+    #[test]
+    fn foreground_refresh_does_not_signal_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bridge = Bridge::default();
+        for (time, active, expected) in [(100, false, "idle"), (200, true, "working"),
+            (300, false, "idle"), (65_000, false, "idle")] {
+            bridge.observe(active, time);
+            assert_eq!(bridge.poll_at(dir.path(), true, time).status, expected);
         }
     }
     #[test]

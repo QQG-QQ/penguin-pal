@@ -4,7 +4,7 @@ import {convertFileSrc,invoke} from '@tauri-apps/api/core'
 import type {ChatView,SyncView} from '../lib/companionSync'
 import {visualLabel,type VisualBoard} from '../lib/companionVisual'
 const props=defineProps<{active:boolean;native:boolean;view:SyncView|null;session:string;visual:VisualBoard|null}>()
-const emit=defineEmits<{close:[];received:[ChatView];tools:[]}>()
+const emit=defineEmits<{close:[];received:[ChatView];tools:[];reaction:[string]}>()
 const text=ref(''),busy=ref(false),error=ref(''),info=ref(''),history=ref<HTMLElement>()
 const broken=ref<string[]>([])
 const attachments=(id:string)=>props.visual?.entries.filter(x=>x.messageId===id)??[]
@@ -21,7 +21,7 @@ const messages=computed(()=>props.view?.document.conversations.filter(m=>m.sessi
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
-async function send(){if(!text.value.trim())return;await run(async()=>{const value:ChatView=await call('send',{text:text.value});emit('received',value);const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
+async function send(){if(!text.value.trim())return;await run(async()=>{const prompt=text.value;const value:ChatView=await call('send',{text:prompt});emit('received',value);emit('reaction',prompt);const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
 </script>
 
 <template>

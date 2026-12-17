@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs'
 import ts from 'typescript'
 
 async function module(name){const source=readFileSync(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');return import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText).toString('base64')}`)}
+const sceneRules=await module('companionScenes')
+const scenePack={id:'scenes',clips:[...sceneRules.sceneIds,'hide','laptop-loop','glass-loop','float-loop','badge-loop'].map(id=>({id,slot:'perform',weight:1,loop:id.endsWith('-loop'),video:id+'.webm',poster:'0',frames:['0'],frameMs:250,durationMs:8000}))}
 const core=await module('companionCore'),media=await module('companionMedia'),animation=await module('companionAnimation')
 const musicModule=await module('companionMusic')
 const mediaJs=ts.transpileModule(readFileSync(new URL('../src/lib/companionMedia.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText,mediaUrl='data:text/javascript;base64,'+Buffer.from(mediaJs).toString('base64')
@@ -23,17 +25,110 @@ function app(preferences={},pack={id:'builtin',clips:[]},systemReduced=false){
  const invoke=async command=>{if(command==='companion_poll')return{safeMode:false,bridge:{status:'idle',lastReceived:0},desktop:{surfaces:[],context:'quiet',fullscreen:nativeFullscreen,leftButtonDown:held,idleSeconds:0}}}
  const window={__TAURI_INTERNALS__:{},location:{search:''},matchMedia:()=>({matches:systemReduced}),clearTimeout(){},setTimeout(fn){timers.push(fn);return timers.length}}
  const metrics={petLeft:0,petTop:0,petRight:160,petBottom:220}
- const deps={...core,...media,...animation,...sequence,...musicModule,djPoster:'dj.png',djMetadata:{alphaBBox:[47,25,203,242]},window,document:{querySelectorAll:()=>[]},Math:Object.assign(Object.create(Math),{random:()=>.1}),Date:class extends Date{static now(){return 1720000000000+clock}},performance:{now:()=>clock},ref:value=>({value}),computed:fn=>({get value(){return fn()}}),watch(){},onMounted(){},onBeforeUnmount(){},
+ const deps={...sceneRules,scenePack,...core,...media,...animation,...sequence,...musicModule,djPoster:'dj.png',djMetadata:{alphaBBox:[47,25,203,242]},window,document:{querySelectorAll:()=>[]},Math:Object.assign(Object.create(Math),{random:()=>.1}),Date:class extends Date{static now(){return 1720000000000+clock}},performance:{now:()=>clock},ref:value=>({value}),computed:fn=>({get value(){return fn()}}),watch(){},onMounted(){},onBeforeUnmount(){},
   invoke,listen:async()=>()=>{},convertFileSrc:p=>p,cursorPosition:async()=>({...cursor}),currentMonitor:async()=>({workArea:{position:{x:0,y:0},size:{width:1920,height:1040}}}),primaryMonitor:async()=>null,getCurrentWindow:()=>win,
   PhysicalPosition:class{constructor(x,y){this.x=x;this.y=y}},PhysicalSize:class{},computePetLayoutMetrics:()=>metrics,isPetOpaqueHit:(_a,_r,_m,x,y)=>x>=0&&x<=160&&y>=0&&y<=220,loadPetAlphaMask:async()=>null,
   builtinMotionPack:pack,companionArtwork:()=>({src:'poster.png'})}
- const run=new Function('deps',`const {${Object.keys(deps).join(',')}}=deps;\n${js}\ninitialized=true;img.value={getBoundingClientRect:()=>({left:0,top:0,width:160,height:220})};return {state,activity,airborne,dragging,pointerDown,release,frame,poll,error,musicScene,codexStatus,llmProvider,media,pose,facing,still,musicEnabled,video,videoFailed,setSafety,preferencesChanged,motionChanged,requestAction,refreshGeometry,updateHitTest,setSurfaces(value){surfaces=value},setFullscreen(value){fullscreen.value=value},setMusic(sample){music.value=sample;musicReceived=performance.now()},cancel:()=>{return ${cancelled.endsWith('()')?cancelled:cancelled+'()'}},age(){heldAt=Date.now()-2000},getBody:()=>({...body}),getBounds:()=>({...bounds})};`)(deps)
+ const run=new Function('deps',`const {${Object.keys(deps).join(',')}}=deps;\n${js}\ninitialized=true;img.value={getBoundingClientRect:()=>({left:0,top:0,width:160,height:220})};return {state,activity,airborne,dragging,pointerDown,release,frame,poll,error,musicScene,codexStatus,llmProvider,media,pose,facing,still,musicEnabled,video,videoFailed,setSafety,preferencesChanged,motionChanged,requestAction,refreshGeometry,updateHitTest,requestPerformance,interact,setSurfaces(value){surfaces=value},setFullscreen(value){fullscreen.value=value},setMusic(sample){music.value=sample;musicReceived=performance.now()},cancel:()=>{return ${cancelled.endsWith('()')?cancelled:cancelled+'()'}},age(){heldAt=Date.now()-2000},getBody:()=>({...body}),getBounds:()=>({...bounds})};`)(deps)
  Object.assign(run.state.value.preferences,{gravity:true,edgeDock:false,springDrag:false,wander:false,movement:'still',...preferences})
  const press=()=>run.pointerDown({button:0,pointerId:1,clientX:80,clientY:100,currentTarget:{setPointerCapture(){}}})
  const frame=async(ms=33)=>{clock+=ms;await run.frame()}
  return {...run,pos,writes,timers,press,frame,setDesktop(fullscreen,shown=true){nativeFullscreen=fullscreen;windowShown=shown},cursorIgnored:()=>nativeIgnored,resetNativeCursorMode(value){nativeIgnored=value},setCursor(x,y=cursor.y){cursor.x=x;cursor.y=y},async move(x=14,y=-4,ms=40){cursor.x+=x;cursor.y+=y;await frame(ms)},setHeld(value){held=value},deferMove(){defer=true;return new Promise(ok=>{moveStarted=ok})},finishMove(){defer=false;completeMove()},failMove(){failMove=true}}
 }
 async function drag(a){await a.press();for(let i=0;i<6;i++)await a.move()}
+test('28 selectable scenes have complete 8 second videos, frame sheets and player fallbacks',async()=>{
+ const frames=JSON.parse(readFileSync(new URL('../penguin/scenes/frames.json',import.meta.url)))
+ assert.equal(sceneRules.sceneIds.length,28)
+ for(const k of sceneRules.sceneIds)assert.equal(frames[k],192)
+ for(const [k,n] of Object.entries(frames)){
+  assert.ok(n>0)
+  for(const ext of ['webm','webp']){
+   const data=readFileSync(new URL('../penguin/scenes/'+k+'.'+ext,import.meta.url))
+   assert.equal(data.subarray(0,4).toString('hex'),ext==='webm'?'1a45dfa3':'52494646')
+  }
+ }
+ const a=app({videoAnimations:true},builtinPack)
+ for(const id of sceneRules.sceneIds){
+  a.requestPerformance(id);await a.frame()
+  assert.equal(a.media.value.clip.id,id);assert.equal(a.video.value,id+'.webm')
+  assert.equal(a.media.value.clip.loop,false)
+ }
+ a.requestPerformance('../arbitrary');await a.frame()
+ assert.equal(a.media.value.clip.id,'ghost')
+})
+test('work start debounce, confirmation, tool failure, recovery and long task transitions',()=>{
+ const w=new sceneRules.WorkScenes()
+ const tick=(time,state)=>{w.update(state,time,.05);return w.current(time)}
+ assert.equal(tick(0,'ended'),undefined)
+ assert.equal(tick(10,'working'),undefined)
+ assert.equal(tick(3010,'working'),'laptop-loop')
+ assert.equal(tick(4200,'waiting'),'glass-loop')
+ assert.equal(tick(6200,'toolError'),'badge-loop')
+ assert.equal(tick(7200,'working'),undefined)
+ assert.equal(tick(11300,'toolError'),undefined)
+ assert.equal(tick(12200,'working'),undefined)
+ assert.equal(tick(181000,'working'),'token')
+ assert.equal(tick(190500,'working'),'laptop-loop')
+ assert.equal(tick(321000,'ended'),'papers')
+ assert.equal(tick(323000,'ended'),'papers')
+ assert.equal(tick(330000,'idle'),undefined)
+ assert.equal(tick(350000,'working'),undefined)
+ assert.equal(tick(351000,'interrupted'),undefined)
+ assert.equal(tick(398000,'ended'),undefined)
+})
+test('quota alerts fire once per level and reset window, invalid percentages stay silent',()=>{
+ const alerts=new sceneRules.QuotaAlerts()
+ const update=(n,reset=100)=>alerts.accept({fiveHours:{remainingPercent:n,resetsAt:reset},weekly:null})
+ for(const [v,expected] of [[95,false],[20,true],[11,false],[10,true],[9,false],[5,true],[0,false],[NaN,false],[-1,false]])assert.equal(update(v),expected)
+ assert.equal(update(5,200),true)
+})
+test('chat routes only local scene names, with contextual replies and exclusions',()=>{
+ const chat=t=>sceneRules.chatScene(t,.1)
+ assert.equal(chat('给我跳个舞'),'dance')
+ assert.equal(chat('今天好漂亮'),'mirror')
+ assert.equal(chat('还有多少额度？'),'purse')
+ assert.equal(chat('我不想看额度'),undefined)
+ assert.equal(chat('给我表演个魔术'),'card')
+ assert.equal(chat('不要跳舞'),undefined)
+ assert.equal(chat('写一个跳舞的提示词'),undefined)
+ assert.equal(chat('../../code.exe'),undefined)
+ assert.equal(sceneRules.isScene('constructor'),false)
+ assert.deepEqual([1,2,3,4,5].map(n=>sceneRules.petReaction(n,65,.2)),['pat','happy','shy','shy','annoyed'])
+})
+test('ambient time windows, cooldowns and absence gate',()=>{
+ const leisure=new sceneRules.Leisure(),time=new Date(2026,6,19,15).getTime()
+ const c={energy:80,hunger:80,mood:75,idleSeconds:0,rhythm:'balanced',afterWork:false,play:false}
+ const pick=t=>leisure.dueScene(time+t*60000,c,()=>0)
+ assert.equal(pick(0),undefined)
+ assert.equal(pick(2),'mirror')
+ assert.equal(pick(3),undefined)
+ assert.equal(pick(4),'yawn')
+ assert.equal(pick(6),'car')
+ assert.equal(pick(8),'biscuit')
+ c.idleSeconds=301;assert.equal(pick(30),undefined)
+ c.idleSeconds=1;assert.equal(pick(31),'card')
+ assert.ok(sceneRules.nearMoonFestival(new Date(2026,8,25,12)))
+})
+test('drag takes over a requested scene and release immediately clears hovering',async()=>{
+ const a=app({gravity:false},builtinPack)
+ a.requestPerformance('car');await a.frame();await drag(a)
+ assert.equal(a.media.value.clip.id,'float-loop')
+ await a.release();await a.frame()
+ assert.notEqual(a.media.value.clip.id,'float-loop')
+ assert.equal(a.error.value,'')
+})
+test('snack care is charged once, manual preview and refusal do not change hunger',async()=>{
+ const a=app({},builtinPack)
+ a.requestPerformance('cone');await a.frame()
+ assert.ok(Math.abs(a.state.value.hunger-20)<.01)
+ a.interact('feed','cone');await a.frame()
+ assert.equal(a.media.value.clip.id,'cone')
+ assert.ok(a.state.value.hunger<3)
+ a.interact('feed','moon');await a.frame()
+ assert.equal(a.media.value.clip.id,'look')
+ assert.ok(a.state.value.hunger>=2)
+})
+
 test('normal release retains throw velocity and enters gravity',async()=>{const a=app();await drag(a);await a.release();assert.equal(a.airborne.value,true);assert.ok(a.getBody().vx>0);const y=a.pos.y;for(let i=0;i<15;i++)await a.frame();assert.ok(a.pos.y>y)})
 test('system reduced motion keeps manual throws, animations and following under app controls',async()=>{
  const a=app({springDrag:true},builtinPack,true)

@@ -12,6 +12,8 @@ import { MusicClock, MusicScene, musicAllowed, silentMusic, type MusicSnapshot }
 import djPoster from '../penguin/music-dj/dj.png'
 import djMetadata from '../penguin/music-dj/media.json'
 import { DragTrail, motionDuration, motionPackForSlot, springStep, type MediaPack } from './lib/companionMedia'
+import { scenePack } from './lib/companionSceneMedia'
+import { WorkScenes, Leisure, QuotaAlerts, chatScene, isScene, petReaction, scenes, snacks, type Scene, type QuotaSnapshot } from './lib/companionScenes'
 import { MotionSequencer } from './lib/companionSequence'
 import CompanionDiagnostics from './components/CompanionDiagnostics.vue'
 import CompanionChat from './components/CompanionChat.vue'
@@ -47,7 +49,7 @@ async function visualTick(){
   finally{visualBusy=false}
 }
 const chatGate=()=>({busy:pressed,working:busy.value&&!state.value.preferences.allowWorkChat,quiet:state.value.preferences.quiet||menu.value||safeMode.value,fullscreen:fullscreen.value,visible:visible.value&&!dockHidden.value,scene:currentScene()})
-function receiveChat(value:ChatView){receiveSync(value.status);chatSession.value=value.session;if(value.reply)talk(value.reply.length>180?value.reply.slice(0,177)+'…':value.reply,value.manual===true)}
+function receiveChat(value:ChatView){receiveSync(value.status);chatSession.value=value.session;if(value.reply){const line=value.reply.length>180?value.reply.slice(0,177)+'…':value.reply;if(value.manual!==false||!proactiveKnock(line))talk(line,value.manual===true)}}
 async function chatTick(){if(!native||disposed||previewGreeting.value)return;try{receiveChat(await invoke<ChatView>('companion_chat',{action:'tick',payload:chatGate()}))}catch{/* Manual chat shows connection errors. */}}
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
 let syncTimer:number|undefined,syncBusy=false
@@ -55,7 +57,9 @@ function receiveSync(value:SyncView,apply=false){
   const previous=syncView.value?.document.brain?.event?.id
   const event=value.document.brain?.event
   if(syncView.value&&event&&previous!==event.id&&event.confidence>=(value.document.brain?.config.confidence??60)&&Date.now()-event.at<60000&&(value.document.brain?.config.animations??true)&&activity.value==='idle'&&!busy.value&&!pressed&&!menu.value&&!airborne.value&&!musicScene.value.showing&&!still.value&&Date.now()>=manualUntil){
-    const motion=moodMotion(event);if(motion)updateActivity(motion,2500)
+    const motion=moodMotion(event)
+    if(event.delta>0 && (event.dims?.sweet??0)>0)startScene('shy',true)
+    else if(motion)updateActivity(motion,2500)
   }
   syncView.value=value
   if(value.mode==='server'||apply){
@@ -109,6 +113,51 @@ const petName = computed(() => (syncView.value?.document.brain?.config?.petName 
 const moodBadge=computed(()=>{const pet=syncView.value?.document.pet,brain=syncView.value?.document.brain;if(!pet||brain?.config.badge===false)return null;return {...moodFace(pet.mood),value:Math.round(pet.mood),emotion:dominantEmotion(brain?.emotions)}})
 const packs=ref<MediaPack[]>([]), importing=ref(false), media=ref<ReturnType<MotionSequencer['sample']>>()
 const forcedPerformance=ref<string>()
+const workScenes=new WorkScenes(),leisure=new Leisure(),quotaAlerts=new QuotaAlerts()
+let idleSeconds=0, nextDance=0, danceEnds=0, autoScene=false, knockCount=0, knockDay=''
+let pendingQuota=0, knockTimer:number|undefined
+const canPerform=()=>!still.value&&!pressed&&!airborne.value&&visible.value&&!hiddenForFullscreen.value&&!dockHidden.value
+function startScene(id:Scene|'hide',automatic=false){
+  if((!canPerform() && !(id==='shy'&&heldPat&&!moved&&!still.value)) || (automatic && (state.value.preferences.quiet||busy.value||Date.now()<manualUntil)))return false
+  forcedPerformance.value=id
+  updateActivity('perform',id==='hide'?4750:8600,!automatic)
+  autoScene=automatic
+  nextActivity=Date.now()+12000
+  return true
+}
+function chatReaction(text:string){
+  const id=chatScene(text,Math.random())
+  if(id==='purse' && native){void refreshQuota(true);return}
+  if(id && !busy.value && !state.value.preferences.quiet)startScene(id)
+}
+let quotaInFlight=false,nextQuotaCheck=0
+async function refreshQuota(manual=false){
+  if(quotaInFlight||previewGreeting.value||!native)return
+  if(!manual&&(nextQuotaCheck>Date.now()||state.value.preferences.quiet||!state.value.preferences.notifications||deepSeek.value))return
+  quotaInFlight=true
+  nextQuotaCheck=Date.now()+15*60000
+  try{
+    const value=await invoke<QuotaSnapshot>('companion_quota')
+    if(disposed)return
+    if(manual){
+      const percent=(w:QuotaSnapshot['weekly'])=>w?w.remainingPercent+'%':'暂无数据'
+      talk('Codex 剩余 · 5 小时 '+percent(value.fiveHours)+' · 本周 '+percent(value.weekly),true)
+    }
+    if(quotaAlerts.accept(value)&&!state.value.preferences.quiet){
+      if(!manual||!startScene('purse',true))pendingQuota=Date.now()+60000
+    }
+  }catch{if(manual)talk('暂时查不到官方额度，请在 AI 工具里查看登录状态。',true)}
+  finally{quotaInFlight=false}
+}
+function proactiveKnock(line:string){
+  const day=new Date().toDateString()
+  if(day!==knockDay){knockDay=day;knockCount=0}
+  if(knockCount>=3||menu.value||activity.value!=='idle'||musicScene.value.showing||!startScene('knock',true))return false
+  knockCount++
+  window.clearTimeout(knockTimer)
+  knockTimer=window.setTimeout(()=>{if(!disposed)talk(line)},2100)
+  return true
+}
 const motionPicker=new MotionSequencer(),trail=new DragTrail(),failedVideos=new Set<string>()
 const music=ref<MusicSnapshot>(silentMusic()),musicClock=ref(new MusicClock()),musicScene=ref(new MusicScene()),djFailed=ref(false)
 let musicReceived=0,inMusic=false,musicTimer:number|undefined
@@ -117,7 +166,7 @@ const musicEligible=()=>musicAllowed({enabled:musicEnabled.value,reduced:still.v
 const musicLabel=computed(()=>state.value.preferences.musicMode==='off'?'音乐打碟已关闭':still.value?'减少动态已开启，音乐打碟暂停':state.value.preferences.quiet?'安静陪伴中，音乐打碟暂停':music.value.issue||(!musicEligible()?'互动或 Codex 状态优先，打碟暂停':music.value.active?`正在跟随${music.value.confidence>=.3?` · ${Math.round(music.value.bpm)} BPM`:''}`:music.value.source||'等待音乐播放'))
 const resolveMedia=(file:string)=>media.value?.directory?convertFileSrc(`${media.value.directory}/${file}`):file
 const selectedPack=computed(()=>state.value.preferences.animationPack==='builtin'?builtinMotionPack:packs.value.find(p=>p.id===state.value.preferences.animationPack))
-const artwork = computed(() => musicScene.value.showing ? {src:djPoster,alt:'企鹅打碟',naturalWidth:256,naturalHeight:256,alphaBBox:{left:djMetadata.alphaBBox[0],top:djMetadata.alphaBBox[1],right:djMetadata.alphaBBox[2],bottom:djMetadata.alphaBBox[3]}} : media.value ? {...companionArtwork('idle'),src:resolveMedia(media.value.frame),alt:`企鹅 ${media.value.clip.id}`} : companionArtwork(pose.value))
+const artwork = computed(() => musicScene.value.showing ? {src:djPoster,alt:'企鹅打碟',naturalWidth:256,naturalHeight:256,alphaBBox:{left:djMetadata.alphaBBox[0],top:djMetadata.alphaBBox[1],right:djMetadata.alphaBBox[2],bottom:djMetadata.alphaBBox[3]}} : media.value ? {...companionArtwork('idle'),src:media.value.clip.atlas?companionArtwork('idle').src:resolveMedia(media.value.frame),alt:`企鹅 ${media.value.clip.id}`} : companionArtwork(pose.value))
 const video=computed(()=>{const file=media.value?.clip.video;if(!file||!state.value.preferences.videoAnimations||still.value)return undefined;const url=resolveMedia(file);return failedVideos.has(url)?undefined:url})
 let videoNotice=''
 function clearVideoNotice(){if(error.value===videoNotice)error.value='';videoNotice=''}
@@ -147,14 +196,14 @@ function runPreviewPlan(){
   }
   if(previewPlan.includes('music')){previewSuite.value=true;previewAction.value='music';nextActivity=Date.now()+600000;nextMicro=Date.now()+600000;return}
   previewSuite.value=true;let step=0
-  const next=()=>{const key=previewPlan[step++];if(!key||disposed)return;previewAction.value=key;facing.value=key==='walk-left'?-1:1;updateActivity(key.startsWith('walk-')?'walk':key as Activity,10000,true);nextActivity=Date.now()+600000;nextMicro=Date.now()+600000;previewTimer=window.setTimeout(next,2200)}
+  const next=()=>{const key=previewPlan[step++];if(!key||disposed)return;previewAction.value=key;facing.value=key==='walk-left'?-1:1;if(isScene(key))requestPerformance(key);else updateActivity(key.startsWith('walk-')?'walk':key as Activity,10000,true);nextActivity=Date.now()+600000;nextMicro=Date.now()+600000;previewTimer=window.setTimeout(next,2200)}
   next()
 }
 async function refreshPacks(){if(native)try{packs.value=(await invoke<MediaPack[]>('companion_media_list')).filter(p=>!isMergedBuiltinPack(p.id));media.value=undefined;motionPicker.reset(true);failedVideos.clear()}catch(e){error.value=`动画库读取失败：${String(e)}`}}
 async function importPack(){if(!native||importing.value)return;importing.value=true;try{const pack=await invoke<MediaPack|null>('companion_media_import');if(pack){await refreshPacks();await preferencesChanged({animationPack:pack.id});talk(`已启用 ${pack.name}。`)}}catch(e){error.value=`动画导入失败：${String(e)}`}finally{importing.value=false}}
 async function openPackFolder(){if(native)try{await invoke('companion_media_folder')}catch(e){error.value=String(e)}}
 const hiddenForFullscreen = computed(() => fullscreen.value && state.value.preferences.fullscreenHide && !menu.value)
-const statusLabel = computed(() => (!deepSeek.value&&busy.value) ? presentation.value.label.replace('Codex ','') : musicScene.value.showing?'音乐打碟':({greet:'挥手',happy:'开心',pat:'摸摸',poke:'戳戳',tail:'尾巴',eat:'吃鱼',rest:'休息',wake:'醒来',sweep:'扫地',think:'发呆',look:'张望',blink:'眨眼',talk:'说话',annoyed:'小脾气',perform:'表演',walk:'散步'} as Record<string,string>)[activity.value] ?? '待机')
+const statusLabel = computed(() => isScene(forcedPerformance.value)?scenes[forcedPerformance.value]: (!deepSeek.value&&busy.value) ? presentation.value.label.replace('Codex ','') : musicScene.value.showing?'音乐打碟':({greet:'挥手',happy:'开心',pat:'摸摸',poke:'戳戳',tail:'尾巴',eat:'吃鱼',rest:'休息',wake:'醒来',sweep:'扫地',think:'发呆',look:'张望',blink:'眨眼',talk:'说话',annoyed:'小脾气',perform:'表演',walk:'散步'} as Record<string,string>)[activity.value] ?? '待机')
 const connection = computed(() => deepSeek.value ? (llmProvider.value==='ollama'?'本地模型模式':'DeepSeek 模式：不做工作感知') : !state.value.preferences.codexEvents ? '工作感知已关闭' : lastEvent.value ? '已收到工作状态事件' : connected.value ? '等待事件（Codex 首次安装需在 Codex 中信任 hooks）' : native ? '本地连接中' : '浏览器预览')
 const unit = computed(() => state.value.preferences.size)
 const stageStyle = computed(() => ({left:`${stage.value.x}px`,top:`${stage.value.y}px`,transform:`scale(${unit.value})`}))
@@ -176,7 +225,7 @@ const talk = (text:string,manual=false) => {
   message.value = text; window.clearTimeout(clearMessageTimer)
   clearMessageTimer = window.setTimeout(()=>{message.value=''},4800)
 }
-const updateActivity = (next:Activity,duration=3000,manual=false) => {if(next!=='perform')forcedPerformance.value=undefined;activity.value=next;actionUntil=Date.now()+motionDuration(motionPackForSlot(selectedPack.value,builtinMotionPack,next),next,duration);if(manual)manualUntil=actionUntil;motionPicker.reset();player.reset()}
+const updateActivity = (next:Activity,duration=3000,manual=false) => {autoScene=false;if(next!=='perform')forcedPerformance.value=undefined;activity.value=next;actionUntil=Date.now()+motionDuration(motionPackForSlot(selectedPack.value,builtinMotionPack,next),next,duration);if(manual)manualUntil=actionUntil;motionPicker.reset();player.reset()}
 // Every built-in action video is eligible for a random idle performance.
 const performanceSlots:Activity[]=['greet','happy','pat','poke','tail','eat','rest','wake','sweep','think','look','blink','talk','annoyed','perform']
 function availablePerformanceSlots(){
@@ -190,7 +239,10 @@ function playRandomPerformance(){
   nextActivity=Date.now()+15000
   return true
 }
-function requestPerformance(id:string){retryMotion();forcedPerformance.value=id;updateActivity('perform',15000,true);nextActivity=Date.now()+15000}
+function requestPerformance(id:string){retryMotion()
+  if(isScene(id)){startScene(id);return}
+  if(!['jump-boost','holo-terminal'].includes(id))return
+  forcedPerformance.value=id;updateActivity('perform',15000,true);nextActivity=Date.now()+15000}
 function requestAction(next:Activity){retryMotion();if(next==='perform'){forcedPerformance.value=undefined;if(playRandomPerformance())nextRandomAction=Date.now()+30000+Math.random()*45000;return}updateActivity(next,next==='sweep'?6500:3500,true)}
 async function save() {
   if (!initialized || !native) return
@@ -200,14 +252,17 @@ async function save() {
   catch(e) {error.value=`设置保存失败：${String(e)}`}
   finally {saving=false;if(saveAgain&&!disposed){saveAgain=false;void save()}}
 }
-function interact(action:CareAction) {
+function interact(action:CareAction,snack?:Scene) {
   retryMotion()
   const now=Date.now();recent=recent.filter(item=>now-item.at<15000)
   const result=care(state.value,action,recent.filter(item=>item.action===action).length)
-  state.value=result.state;recent.push({action,at:now});updateActivity(result.activity,action==='rest'?45000:3000,true)
+  state.value=result.state;recent.push({action,at:now})
+  const reaction=action==='pat' ? petReaction(recent.filter(e=>e.action==='pat').length,state.value.affection,Math.random()) : result.activity
+  const special=action==='feed'&&result.activity==='eat' ? snack : reaction==='shy'?'shy':undefined
+  if(!special||!startScene(special))updateActivity(reaction==='shy'?'pat':reaction,action==='rest'?45000:3000,true)
   const puff=action==='pat'?'heart':action==='poke'?(recent.filter(r=>r.action==='poke').length>3?'anger':'question'):(action==='feed'||action==='tail')?'sparkle':action==='rest'?'note':''
   if(puff)fx.value?.burst(puff)
-  talk(result.message);nextActivity=now+20000;void save()
+  talk(action==='feed'&&special?'谢谢你，好好吃！':reaction==='annoyed'&&action==='pat'?'好啦，头发要乱啦。':result.message);nextActivity=now+20000;void save()
   if(syncView.value?.mode==='server')syncRecord('care',{action})
 }
 async function openCodex() {
@@ -370,6 +425,10 @@ async function poll(){
     await setSafety(data.safeMode)
     if (!deepSeek.value && ['working','waiting','toolError'].includes(previous) && codexStatus.value === 'ended') lastWorkEnd = Date.now()
     if(previous!==codexStatus.value&&['waiting','ended','interrupted','toolError'].includes(codexStatus.value)&&state.value.preferences.notifications&&!state.value.preferences.quiet&&!deepSeek.value){await showDock(false);talk(presentation.value.label);dockHideAt=Date.now()+8000}
+    idleSeconds=data.desktop.idleSeconds
+    workScenes.update(state.value.preferences.statusAnimations?activeCodexStatus.value:'idle',Date.now(),Math.random())
+    if(autoScene && busy.value)updateActivity('idle')
+    if(previous==='working' && workScenes.status==='ended' && workScenes.current(Date.now()))void refreshQuota()
     surfaces=data.desktop.surfaces;context.value=data.desktop.context;fullscreen.value=data.desktop.fullscreen
     if(wasFullscreen!==fullscreen.value||wasVisible!==shown){
       ignored=undefined
@@ -399,7 +458,17 @@ async function frame(){
   if(previewAction.value==='motion')previewTicks++
   try{
     if(syncView.value?.mode!=='server')advanceNeeds(state.value,elapsed,activity.value==='rest')
-    const eligible=musicEligible(),wantsMusic=eligible&&music.value.active&&now-musicReceived<500
+    const clock=Date.now(), musicLive=music.value.active&&now-musicReceived<500
+    if(!musicLive)nextDance=0
+    if(musicLive && musicEligible() && !nextDance)nextDance=clock+90000
+    if(nextDance && clock>=nextDance && musicEligible() && activity.value==='idle' && startScene('dance',true)){
+      danceEnds=clock+8600
+      nextDance=clock+180000
+    }
+    const dance=autoScene && forcedPerformance.value==='dance' && clock<danceEnds
+    const eligible=musicEligible()&&!dance,wantsMusic=eligible&&musicLive
+    if(autoScene && (wantsMusic||still.value||hiddenForFullscreen.value||state.value.preferences.quiet||!visible.value))updateActivity('idle')
+    if(autoScene && forcedPerformance.value==='biscuit' && hovered.value && clock>actionUntil-4850 && clock<actionUntil-3000)startScene('hide',true)
     const wasMusic=musicScene.value.showing
     musicClock.value.step(music.value,elapsed,!musicScene.value.showing)
     musicScene.value.sample(wantsMusic,now,!eligible)
@@ -407,13 +476,27 @@ async function frame(){
     const statusAnimation = state.value.preferences.statusAnimations ? activeCodexStatus.value : 'idle'
     const clip=selectClip(activity.value,statusAnimation,dragging.value&&moved,airborne.value,facing.value,Date.now()<manualUntil)
     pose.value=player.sample(clip,now,still.value)
-    const motionPack=forcedPerformance.value&&clip.slot==='perform'?builtinMotionPack:motionPackForSlot(selectedPack.value,builtinMotionPack,clip.slot??'idle')
-    media.value=motionPicker.sample(motionPack,clip.slot??'idle',now,Math.random(),{video:state.value.preferences.videoAnimations&&!still.value&&!(media.value?.clip.video&&failedVideos.has(resolveMedia(media.value.clip.video))),paused:!visible.value||dockHidden.value||hiddenForFullscreen.value,immediate:['drag','fall','land','dizzy'].includes(clip.slot??''),reduced:still.value,forcedId:clip.slot==='perform'?forcedPerformance.value:undefined})
+    const slot=clip.slot??'idle'
+    const requested=slot==='perform'?forcedPerformance.value:undefined
+    const basePack=requested?builtinMotionPack:motionPackForSlot(selectedPack.value,builtinMotionPack,slot)
+    const useBuiltin=basePack===builtinMotionPack && !still.value && !previewGreeting.value
+    const sceneId=isScene(requested)||requested==='hide'?requested:!useBuiltin?undefined:
+      slot==='drag'?'float-loop':slot===workScenes.status && slot===statusAnimation?workScenes.current(clock):undefined
+    const previousScene=media.value?.clip.id
+    const immediate=['drag','fall','land','dizzy','waiting','toolError','interrupted'].includes(slot)
+      || (previousScene==='badge-loop' && (slot!=='working'||!!sceneId))
+      || (previousScene==='glass-loop' && slot!=='working')
+      || (previousScene==='laptop-loop' && slot!=='ended')
+      || !!requested || (clock<manualUntil && activity.value!=='idle') || media.value?.clip.id==='float-loop'
+    media.value=motionPicker.sample(sceneId?scenePack:basePack,sceneId?'perform':slot,now,Math.random(),{
+      video:state.value.preferences.videoAnimations&&!still.value&&!(media.value?.clip.video&&failedVideos.has(resolveMedia(media.value.clip.video))),
+      paused:!visible.value||dockHidden.value||hiddenForFullscreen.value,immediate,reduced:still.value,forcedId:sceneId??requested
+    })
     // Perform clips are one-shot. A shared slot can contain clips of different
     // lengths (the holo disc is about 5s, while the lion dance is about 10s),
     // so the generic action timeout cannot be used to hold the shorter clip.
     // Return to idle as soon as either perform clip reaches its terminal frame.
-    if(activity.value==='perform'&&media.value?.phase==='hold'&&!media.value.queued){
+    if(activity.value==='perform'&&slot==='perform'&&media.value?.phase==='hold'&&!media.value.queued){
       updateActivity('idle',3000)
     }
     // A requested action gets its full duration after the preceding exit finishes.
@@ -433,7 +516,7 @@ async function frame(){
         else{body.x=target.x;body.y=target.y}
         dragMove=moveBody();try{await dragMove}finally{dragMove=undefined}
       }
-      else if(Date.now()>patAt){interact('pat');heldPat=true;patAt=Date.now()+650}
+      else if(!heldPat&&Date.now()>patAt){heldPat=true;interact('pat')}
       previousCursor={...c,at:now}
     }else if(native&&!releasing&&!menu.value&&!food.value&&dock.value==='none'&&!dockMoving){
       if(attached){const next=surfaces.find(s=>s.id===attached?.id),following=followSurface(body,attached,next,bounds);if(following&&state.value.preferences.surfaces){body=following;attached=next;await moveBody()}else{attached=undefined;airborne.value=physicsEnabled.value}}
@@ -459,14 +542,23 @@ async function frame(){
       }
     }
     if(Date.now()>actionUntil&&activity.value!=='idle')updateActivity(activity.value==='rest'?'wake':'idle',activity.value==='rest'?1200:3000)
-    if(Date.now()>nextMicro&&!wantsMusic&&!musicScene.value.showing&&activity.value==='idle'&&!pressed&&!menu.value&&!busy.value&&!still.value){updateActivity(Math.random()<.65?'blink':'look',500);nextMicro=Date.now()+4500+Math.random()*8000}
+    if(statusAnimation==='idle'&&Date.now()>nextMicro&&!wantsMusic&&!musicScene.value.showing&&activity.value==='idle'&&!pressed&&!menu.value&&!busy.value&&!still.value){updateActivity(Math.random()<.65?'blink':'look',500);nextMicro=Date.now()+4500+Math.random()*8000}
     const performPack=selectedPack.value??builtinMotionPack
     const habit=currentHabit()
-    if(habit!=='wait'&&Date.now()>nextRandomAction&&activity.value==='idle'&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!busy.value&&!still.value&&!state.value.preferences.quiet&&!dockHidden.value&&!hiddenForFullscreen.value&&!musicScene.value.showing&&!wantsMusic&&!(hovered.value&&state.value.preferences.hoverPause)&&performPack.clips.some(c=>c.weight>0)){
+    const available=canPerform() && !menu.value && !food.value && !musicScene.value.showing && !wantsMusic &&
+      !state.value.preferences.quiet && !busy.value && clock>=manualUntil && activity.value==='idle' && statusAnimation==='idle'
+    if(available && pendingQuota>clock && startScene('purse',true))pendingQuota=0
+    if(available && activity.value==='idle' && habit!=='wait' && context.value!=='video' && dock.value==='none' &&
+        !(hovered.value&&state.value.preferences.hoverPause) && selectedPack.value===builtinMotionPack){
+      const scene=leisure.dueScene(clock,{energy:state.value.energy,hunger:state.value.hunger,mood:syncView.value?.document.pet.mood??65,
+        idleSeconds,afterWork:currentScene()==='after_work',rhythm:state.value.preferences.rhythm,play:habit==='play'},Math.random)
+      if(scene)startScene(scene,true)
+    }
+    if(idleSeconds<=300&&!['ended','interrupted'].includes(statusAnimation)&&habit!=='wait'&&Date.now()>nextRandomAction&&activity.value==='idle'&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!busy.value&&!still.value&&!state.value.preferences.quiet&&!dockHidden.value&&!hiddenForFullscreen.value&&!musicScene.value.showing&&!wantsMusic&&!(hovered.value&&state.value.preferences.hoverPause)&&performPack.clips.some(c=>c.weight>0)){
       if(playRandomPerformance())nextRandomAction=Date.now()+30000+Math.random()*45000
       else nextRandomAction=Date.now()+60000
     }
-    if(Date.now()>nextActivity&&!wantsMusic&&!musicScene.value.showing&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!(hovered.value&&state.value.preferences.hoverPause)){
+    if(statusAnimation==='idle'&&activity.value!=='perform'&&Date.now()>=manualUntil&&Date.now()>nextActivity&&!wantsMusic&&!musicScene.value.showing&&!pressed&&!menu.value&&!food.value&&!airborne.value&&!(hovered.value&&state.value.preferences.hoverPause)){
       const next=chooseActivity(state.value,Math.random(),busy.value||hiddenForFullscreen.value||still.value||context.value==='video'||dock.value!=='none',habit)
       updateActivity(next,next==='rest'?45000:next==='walk'?5000:next==='sweep'?6500:3000)
       const rhythm=state.value.preferences.rhythm==='calm'?2:state.value.preferences.rhythm==='lively'?.65:1
@@ -499,9 +591,12 @@ onMounted(async()=>{
       const stopTransfers=await listen<string>('files-notice',({payload})=>{
         if(state.value.preferences.notifications&&!state.value.preferences.quiet&&!chatOpen.value)talk(payload)
       })
-      unlisten=()=>{stopPanel();stopTransfers()}
+      const stopQuota=await listen<QuotaSnapshot>('companion-quota',({payload})=>{
+        if(state.value.preferences.notifications&&!state.value.preferences.quiet&&quotaAlerts.accept(payload))pendingQuota=Date.now()+60000
+      })
+      unlisten=()=>{stopPanel();stopTransfers();stopQuota()}
     }
-    initialized=true;await poll();if(native&&state.value.dock!=='none'&&state.value.preferences.edgeDock&&!safeMode.value)await setDock(state.value.dock);if(previewGreeting.value&&!previewPlan.some(p=>p==='music'||p==='motion'||p==='perform')){updateActivity('greet',600000);await toggleMenu(true)}if(native&&!previewGreeting.value&&!still.value)booting.value=true
+    initialized=true;await poll();if(native&&state.value.dock!=='none'&&state.value.preferences.edgeDock&&!safeMode.value)await setDock(state.value.dock);if(previewGreeting.value&&!previewPlan.some(p=>p==='music'||p==='motion'||p==='perform'||isScene(p))){updateActivity('greet',600000);await toggleMenu(true)}if(native&&!previewGreeting.value&&!still.value)booting.value=true
     void tick();void pollTick();void musicTick();runPreviewPlan()
     if(native&&previewGreeting.value&&!previewSuite.value)window.setTimeout(()=>{
       const videos=Array.from(document.querySelectorAll('video')),v=videos.find(v=>v.style.visibility==='visible')??videos.find(v=>v.hasAttribute('src'))??videos[0]
@@ -513,7 +608,7 @@ onMounted(async()=>{
     saveTimer=window.setInterval(()=>{void save()},30000);hitTimer=window.setInterval(()=>{void updateHitTest()},100)
   }catch(e){error.value=`初始化失败：${String(e)}`}
 })
-onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',{enabled:false}).catch(()=>{});cancelDrag();[tickTimer,pollTimer,saveTimer,hitTimer,musicTimer,syncTimer,chatTimer,visualTimer].forEach(t=>window.clearTimeout(t));window.clearTimeout(clearMessageTimer);window.clearTimeout(codexTimer);window.clearTimeout(previewTimer);motionQuery?.removeEventListener('change',motionChanged);unlisten?.()})
+onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',{enabled:false}).catch(()=>{});cancelDrag();[knockTimer,tickTimer,pollTimer,saveTimer,hitTimer,musicTimer,syncTimer,chatTimer,visualTimer].forEach(t=>window.clearTimeout(t));window.clearTimeout(clearMessageTimer);window.clearTimeout(codexTimer);window.clearTimeout(previewTimer);motionQuery?.removeEventListener('change',motionChanged);unlisten?.()})
 </script>
 
 <template>
@@ -522,14 +617,14 @@ onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',
       <div v-if="message" class="speech" role="button" tabindex="0" aria-label="打开气泡聊天" @click="openChat" @keydown.enter="openChat" @keydown.space.prevent="openChat"><span>● {{petName}}</span><p>{{message}}</p></div>
       <button v-else-if="!deepSeek&&(safeMode||busy||codexStatus==='ended'||codexStatus==='interrupted')" class="codex-marker" @click="safeMode?openTools():openCodex"><i :class="codexStatus"></i>{{safeMode?'安全模式 · 查看诊断':presentation.label}}</button>
       <div class="pet" :class="[activity,{music:musicScene.showing,dragging:dragging&&moved,held:dragging&&!moved,airborne}]" @pointerdown="pointerDown" @pointerup="release" @pointercancel="release()" @lostpointercapture="release()">
-        <div ref="img" class="pet-visual" :style="{opacity:musicScene.opacity}"><CompanionBoot v-if="booting" @done="booting=false"/><CompanionDJ v-else-if="musicScene.showing" :clock="musicClock" :paused="still||!visible||dockHidden||hiddenForFullscreen" :video-enabled="state.preferences.videoAnimations&&!djFailed" :probe="previewGreeting" @verified="verifyPreview" @failed="djFailed=true"/><CompanionSprite v-else :src="artwork.src" :alt="artwork.alt" :video="video" :request="media?.revision" :loop="media?.clip.loop??true" :paused="still||!visible||dockHidden||hiddenForFullscreen" :probe="previewGreeting" @verified="verifyPreview" @playing="videoPlaying" @ended="videoEnded" @failed="videoFailed" @image-failed="imageFailed"/><CompanionFX ref="fx" :paused="still||!visible||dockHidden||hiddenForFullscreen" :reduced="still" :status="fxStatus" :scene="state.preferences.scene" :activity="activity"/></div>
+        <div ref="img" class="pet-visual" :style="{opacity:musicScene.opacity}"><CompanionBoot v-if="booting" @done="booting=false"/><CompanionDJ v-else-if="musicScene.showing" :clock="musicClock" :paused="still||!visible||dockHidden||hiddenForFullscreen" :video-enabled="state.preferences.videoAnimations&&!djFailed" :probe="previewGreeting" @verified="verifyPreview" @failed="djFailed=true"/><CompanionSprite v-else :src="artwork.src" :atlas="media?.clip.atlas" :columns="Math.min(8,media?.clip.frames.length??8)" :tile="Number(media?.frame)" :alt="artwork.alt" :video="video" :request="media?.revision" :loop="media?.clip.loop??true" :paused="still||!visible||dockHidden||hiddenForFullscreen" :probe="previewGreeting" @verified="verifyPreview" @playing="videoPlaying" @ended="videoEnded" @failed="videoFailed" @image-failed="imageFailed"/><CompanionFX ref="fx" :paused="still||!visible||dockHidden||hiddenForFullscreen" :reduced="still" :status="fxStatus" :scene="state.preferences.scene" :activity="activity"/></div>
       </div>
       <button v-if="moodBadge&&!dockHidden&&!menu&&!pressed" class="mood-marker" @click.stop="openChat" :title="syncView?.document.pet.moodReason">{{moodBadge.icon}} {{moodBadge.label}} {{moodBadge.value}}<span v-if="moodBadge.emotion"> · {{moodBadge.emotion}}</span></button>
       <div v-if="hovered&&!dockHidden&&!menu&&!pressed&&!state.preferences.passthrough" class="pet-tools"><button @click.stop="openChat" :title="'和'+petName+'聊聊'">聊聊</button><button v-if="!deepSeek" @click.stop="openCodex" title="在现有 Codex 中聊天">Codex ↗</button><button @click.stop="toggleMenu(true)" aria-label="打开快速控制">···</button></div>
-      <div v-if="food" class="food-picker"><strong>给{{petName}}一点小鱼</strong><p>饥饿 {{Math.round(state.hunger)}} · 体力 {{Math.round(state.energy)}}</p><button @click="interact('feed');food=false">喂小鱼</button><button @click="food=false">下次再喂</button></div>
+      <div v-if="food" class="food-picker"><strong>给{{petName}}选份点心</strong><p>饥饿 {{Math.round(state.hunger)}} · 体力 {{Math.round(state.energy)}}</p><button @click="interact('feed');food=false">喂小鱼</button><button v-for="id in snacks" :key="id" @click="interact('feed',id);food=false">{{scenes[id]}}</button><button @click="food=false">下次再喂</button></div>
     </div>
     <div v-if="menu" class="panel-host" :style="{left:`${panel.x}px`,top:`${panel.y}px`}" @contextmenu.stop.prevent>
-      <CompanionChat v-if="chatOpen||(tools&&toolsFromChat)" v-show="chatOpen" :active="chatOpen" :native="native" :view="syncView" :session="chatSession" :visual="visualBoard" @close="toggleMenu(false)" @received="receiveChat" @tools="openTools"/>
+      <CompanionChat v-if="chatOpen||(tools&&toolsFromChat)" v-show="chatOpen" :active="chatOpen" :native="native" :view="syncView" :session="chatSession" :visual="visualBoard" @close="toggleMenu(false)" @received="receiveChat" @reaction="chatReaction" @tools="openTools"/>
       <CompanionDiagnostics v-if="tools" :native="native" :from-chat="toolsFromChat" :view="syncView" :visual="visualBoard" :reference="companionArtwork('idle').src" :allow-work-chat="state.preferences.allowWorkChat" @visual="receiveVisual" @work-chat="preferencesChanged({allowWorkChat:$event})" @close="closeTools" @safe="setSafety" @sync="receiveSync" @chat="receiveChat"/>
       <CompanionPanel v-else-if="!chatOpen" :state="state" :packs="packs" :native="native" :importing="importing" :system-reduced="reduce" :codex-enabled="!deepSeek" :pet-name="petName" @import-pack="importPack" @refresh-packs="refreshPacks" @pack-folder="openPackFolder" :music-status="musicLabel" :status="statusLabel" :connection="`${relationship(state.affection)} · ${connection}`" :expanded="expanded" @close="toggleMenu(false)" @expand="expandPanel" @care="interact" @action="requestAction" @performance="requestPerformance" @codex="openCodex" @chat="openChat" @preference="preferencesChanged" @hide="hidePet" @quit="quit" @install="installHooks" @snap="snap" @tools="openTools"/>
     </div>
@@ -541,6 +636,6 @@ onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',
 .pet.music .pet-visual{animation:none!important}
 :root{font-family:'Segoe UI','Microsoft YaHei',sans-serif;font-size:12px;color:#173c56}*{box-sizing:border-box}body{margin:0;background:transparent;overflow:hidden}.companion{position:relative;width:100vw;height:100vh;user-select:none}.pet-stage{position:absolute;width:280px;height:290px;transform-origin:0 0}.pet{position:absolute;left:15px;top:40px;width:250px;height:250px;touch-action:none;cursor:grab}.pet .pet-visual{position:relative;width:250px;height:250px;object-fit:contain;pointer-events:none;transform-origin:50% 90%}.pet.idle .pet-visual,.pet.rest .pet-visual{animation:breathe 5s ease-in-out infinite}.pet.held .pet-visual{transform:scale(.97,1.02)}.pet.land .pet-visual{animation:landing .4s ease-out}.pet.dragging{cursor:grabbing}.pet.dragging .pet-visual{transform:rotate(-3deg)}.pet.dizzy .pet-visual{animation:sway .8s ease-in-out infinite}.still .pet .pet-visual{animation:none!important;transform:none!important}
 button{font:inherit;cursor:pointer}.speech{position:absolute;top:0;left:16px;right:16px;background:#f3fafff7;border-radius:15px;padding:9px 13px;z-index:3;box-shadow:0 3px 12px #03132122;pointer-events:auto}.speech:after{content:'';position:absolute;bottom:-7px;left:48%;border-left:8px solid transparent;border-right:8px solid transparent;border-top:8px solid #f3faff}.speech span{color:#36a5d1;font-size:10px;font-weight:700}.speech p{margin:4px 0 0;font-size:12px;font-weight:600;line-height:1.5}
-.mood-marker{position:absolute;top:37px;left:50%;transform:translateX(-50%);white-space:nowrap;border:1px solid #bdd9e9;border-radius:14px;background:#edf8fff2;color:#194460;font-size:10px;padding:4px 8px;z-index:3;cursor:pointer}.codex-marker{position:absolute;top:10px;left:50%;transform:translateX(-50%);white-space:nowrap;border:1px solid #bdd9e9;border-radius:14px;background:#edf8fff2;color:#194460;font-size:10px;padding:5px 10px;z-index:2}.codex-marker i{display:inline-block;width:6px;height:6px;background:#36a5d1;border-radius:50%;margin-right:5px}.codex-marker i.waiting{background:#dc9d39}.codex-marker i.ended{background:#4aaf8e}.pet-tools{position:absolute;bottom:1px;left:40px;display:flex;gap:6px;z-index:3}.pet-tools button{border:1px solid #8fb4c9;border-radius:12px;background:#eef9ffed;color:#194460;font-size:10px;padding:4px 10px}.panel-host{position:absolute;z-index:8}.notice{position:absolute;bottom:8px;left:8px;max-width:260px;max-height:125px;overflow:auto;margin:0;padding:11px;background:#fff4ddf7;color:#72521c;border:1px solid #d9bd83;border-radius:12px;z-index:20;font-size:11px;cursor:pointer;line-height:1.5}.food-picker{position:absolute;left:15px;right:15px;top:50px;padding:15px;border-radius:15px;background:#0c2c43f7;color:#e7f5ff;z-index:4;box-shadow:0 4px 20px #03132144}.food-picker p{font-size:11px;color:#b1d3e7}.food-picker button{border:0;border-radius:9px;background:#55b9df;color:#062a42;padding:8px 12px;margin-right:6px}.food-picker button:last-child{background:#214b64;color:#e7f5ff}.suppressed{visibility:hidden}
+.mood-marker{position:absolute;top:37px;left:50%;transform:translateX(-50%);white-space:nowrap;border:1px solid #bdd9e9;border-radius:14px;background:#edf8fff2;color:#194460;font-size:10px;padding:4px 8px;z-index:3;cursor:pointer}.codex-marker{position:absolute;top:10px;left:50%;transform:translateX(-50%);white-space:nowrap;border:1px solid #bdd9e9;border-radius:14px;background:#edf8fff2;color:#194460;font-size:10px;padding:5px 10px;z-index:2}.codex-marker i{display:inline-block;width:6px;height:6px;background:#36a5d1;border-radius:50%;margin-right:5px}.codex-marker i.waiting{background:#dc9d39}.codex-marker i.ended{background:#4aaf8e}.pet-tools{position:absolute;bottom:1px;left:40px;display:flex;gap:6px;z-index:3}.pet-tools button{border:1px solid #8fb4c9;border-radius:12px;background:#eef9ffed;color:#194460;font-size:10px;padding:4px 10px}.panel-host{position:absolute;z-index:8}.notice{position:absolute;bottom:8px;left:8px;max-width:260px;max-height:125px;overflow:auto;margin:0;padding:11px;background:#fff4ddf7;color:#72521c;border:1px solid #d9bd83;border-radius:12px;z-index:20;font-size:11px;cursor:pointer;line-height:1.5}.food-picker{position:absolute;left:15px;right:15px;top:50px;padding:15px;border-radius:15px;background:#0c2c43f7;color:#e7f5ff;z-index:4;box-shadow:0 4px 20px #03132144}.food-picker p{font-size:11px;color:#b1d3e7}.food-picker button{border:0;border-radius:9px;background:#55b9df;color:#062a42;padding:8px 9px;margin:3px 5px 3px 0}.food-picker button:last-child{background:#214b64;color:#e7f5ff}.suppressed{visibility:hidden}
 .dormant .pet .pet-visual{animation-play-state:paused}@keyframes landing{0%{transform:scale(1.08,.91)}70%{transform:scale(.98,1.02)}100%{transform:scale(1)}}@keyframes breathe{50%{transform:translateY(-1px)}}@keyframes sway{25%{transform:rotate(-2deg)}75%{transform:rotate(2deg)}}
 </style>
