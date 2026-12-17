@@ -97,10 +97,10 @@ fn remote_operations() -> Result<()> {
         let rows = reconcile::compare(&s, local, &root)?;
         let missing = rows.into_iter().find(|r| r.path == "changes.txt").unwrap();
         reconcile::apply(&s, local, &root, missing, true, false)?;
-        let state = reconcile::read_text(&s, &root, "changes.txt")?;
+        let state = reconcile::read_text(side, &root, "changes.txt")?;
         let expected = state["revision"].as_str().unwrap();
-        reconcile::save_text(&s, &root, "changes.txt", "after", expected)?;
-        assert!(reconcile::save_text(&s, &root, "changes.txt", "overwrite", expected).is_err());
+        reconcile::save_text(side, &root, "changes.txt", "after", expected)?;
+        assert!(reconcile::save_text(side, &root, "changes.txt", "overwrite", expected).is_err());
         let conflict = reconcile::compare(&s, local, &root)?
             .into_iter()
             .find(|r| r.path == "changes.txt")

@@ -23,6 +23,10 @@ const single=computed(()=>layout.value!=='dual')
 const passwordSites=ref<string[]>([]),savePassword=ref(false)
 const terminal=ref<InstanceType<typeof TerminalDock>>(), viewing=ref(false)
 const workspace=ref<InstanceType<typeof FileWorkspace>>()
+type ExternalCopy={key:string;local:string;writable:boolean}
+type OpenCopy=ExternalCopy&{id:string;site:string;path:string;name:string}
+const copies=ref<OpenCopy[]>([]),copyKey=ref(''),opening=ref('')
+const copy=computed(()=>copies.value.find(c=>c.key===copyKey.value))
 const protocol=ref('sftp')
 const storage=reactive({endpoint:'',bucket:'',region:'us-east-1',user:'',password:''})
 function showTerminal(k:string){
@@ -100,6 +104,7 @@ function forget(onlyPassword=false){
 }
 async function disconnect(id:string){
   if(pending(id))throw Error('该站点仍有传输任务，请等待完成或先取消。')
+  if(copies.value.some(c=>c.id===id&&c.writable))throw Error('该站点还有打开的副本，请先回传或结束编辑。')
   await call('disconnect',{id})
   const index=tabs.findIndex(t=>t.id===id)
   if(index>=0)tabs.splice(index,1)
@@ -115,9 +120,39 @@ async function pick(){
   const p=await call<string|null>('pick')
   if(p)await browse(local,p)
 }
+async function openFile(p:Pane,name:string,textOnly:boolean){
+  const {id,path}=p
+  const t=tabs.find(t=>t.id===id)
+  opening.value=name
+  try{
+    const data=await call<{body:string;revision:string}|ExternalCopy|null>(textOnly?'read':'open',{id,path,name})
+    if(!data)return
+    if('body' in data)workspace.value?.edit({id:id||'',path,name,...data},!!p.protocol)
+    else if(t){
+      copies.value.push({...data,id:t.id,site:t.site.name,path,name})
+      copyKey.value=data.key
+    }
+  }finally{opening.value=''}
+}
+function finishCopy(c:OpenCopy,upload:boolean){
+  const finish=async()=>{
+    await call('finishCopy',{key:c.key,upload})
+    copies.value=copies.value.filter(v=>v.key!==c.key)
+    copyKey.value=copies.value[copies.value.length-1]?.key||''
+    const pane=tabs.find(t=>t.id===c.id)?.remote
+    if(upload&&pane?.path===c.path)await browse(pane)
+  }
+  if(!upload){void run(finish);return}
+  prompt.value={title:'确认回传并覆盖远程文件',value:'',run:finish,
+    detail:c.site+' · '+c.path.replace(/\/$/,'')+'/'+c.name+'。请先在外部应用中保存并关闭文件。远端内容已变化时将停止回传。'}
+}
 function edit(p:Pane,action:string){
+  if(busy.value||prompt.value||workspace.value?.busy)return
   const item=p.entries.find(e=>e.name===p.selected[0])
-  if(action==='edit'&&tab.value&&item){workspace.value?.edit(tab.value,item.name);return}
+  if(action==='open'||action==='edit'){
+    if(item?.kind==='file')void run(()=>openFile(p,item.name,action==='edit'))
+    return
+  }
   const name=action==='mkdir'?'':item?.name||''
   const field=action==='delete'?undefined:action==='chmod'?'权限（八进制）':'名称'
   const title=({mkdir:'新建目录',delete:'永久删除',rename:'重命名',chmod:'修改权限'} as Record<string,string>)[action]
@@ -223,7 +258,7 @@ onBeforeUnmount(()=>{
 </script>
 <template>
   <div v-if="standalone&&error" class="warning">{{error}}</div>
-  <TerminalDock ref="terminal" :sites="sites" :password-sites="passwordSites" :standalone="standalone" v-show="viewing||standalone" @back="viewing=false"/>
+  <TerminalDock ref="terminal" :sites="sites" :password-sites="passwordSites" :standalone="standalone" v-show="viewing||standalone" @back="viewing=false" @returned="viewing=true"/>
   <main v-if="!standalone" v-show="!viewing" @keydown.esc="escape" @pointercancel="escape">
     <FileWorkspace ref="workspace" :tabs="tabs" :local="local" :pending="pending"/>
     <header class="top">
@@ -243,6 +278,17 @@ onBeforeUnmount(()=>{
       <button class="primary" :disabled="busy" @click="newSite()"><Plus/>新建连接</button>
     </header>
     <div v-if="error" class="warning" role="alert">{{error}}<button title="关闭提示" @click="error=''"><X/></button></div>
+    <div v-if="opening" class="copy-bar" role="status"><LoaderCircle class="spin"/>正在打开 {{opening}}</div>
+    <div v-else-if="copy" class="copy-bar">
+      <select v-if="copies.length>1" aria-label="打开的副本" v-model="copyKey" :disabled="busy">
+        <option v-for="(c,i) in copies" :key="c.key" :value="c.key">{{i+1}} · {{c.site}} · {{c.name}}</option>
+      </select>
+      <b v-else>{{copy.site}} · {{copy.name}}</b>
+      <span :title="copy.local">本地副本 · {{copy.local}}</span>
+      <button v-if="copy.writable" class="tint" :disabled="busy||pending()" @click="finishCopy(copy,true)"><Save/>回传修改</button>
+      <small v-else>仅打开副本</small>
+      <button :disabled="busy" title="不回传，已修改的副本保留在临时目录" @click="finishCopy(copy,false)">结束<X/></button>
+    </div>
     <div class="panes" :class="single&&(!tab||layout==='single')?'single':layout">
       <FilePane v-if="!single" :pane="local" :connected="!!tab" :locked="pending()" :class="{drop:hover==='local'}" @pick="run(pick)" @change="edit(local,$event)" @transfer="transfer(true)" @start="(e,r)=>start(e,local,r)"/>
       <RemoteTree v-if="tab&&layout==='tree'" :key="'tree-'+tab.id" :pane="tab.remote"/>

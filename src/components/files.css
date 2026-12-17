@@ -39,6 +39,9 @@ svg{height:16px;width:16px;flex:none;stroke-width:1.8}
 @media(max-width:740px){.panes.tree .directory-tree{min-height:165px;max-height:230px}.top .layouts button{padding-inline:4px}.top .primary{padding-inline:7px}}
 .pane{display:flex;min-height:0;flex-direction:column;background:white;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .pane.drop{outline:2px solid var(--green);background:#eefbf7}
+.copy-bar{display:flex;align-items:center;gap:12px;background:#fff;padding:6px 16px;border-bottom:1px solid var(--line);overflow:hidden;white-space:nowrap;flex:none}
+.copy-bar select,.copy-bar b{max-width:32%;text-overflow:ellipsis;overflow:hidden}
+.copy-bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:#546d7e;user-select:text;font-size:12px}
 .pane header{height:46px;flex:none;padding:0 10px 0 15px;gap:4px}
 .pane header>svg{color:var(--ink);margin-right:5px}
 .pane[data-side=remote] header>svg,.login header>svg,.bottom svg{color:var(--green)}
@@ -65,7 +68,9 @@ th:nth-child(4){width:48px}
 td{border-bottom:1px solid #eff3f6}
 td:not(:first-child){font-size:12px;color:#597280}
 tbody tr:hover{background:#f1f8fb}
-tbody tr.picked{background:#e1f1fa}
+tbody tr.picked{background:#daeffc}
+tbody tr.picked td:first-child{box-shadow:inset 3px 0 #2281ac}
+tbody tr:not(.muted){cursor:default}
 .filename svg{color:#487b9b}
 .filename .dir{color:#c48c27;fill:#ffcf64}
 .muted{color:#7e92a0}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref,onBeforeUnmount,watch} from 'vue'
+import {computed,ref,nextTick,onBeforeUnmount,watch} from 'vue'
 import {call,browse,type Pane,type Tab} from '../lib/fileManager'
 import {RefreshCw,Clock,Save,X,FolderSync} from '@lucide/vue'
 const props=defineProps<{tabs:Tab[];local:Pane;pending:(id?:string)=>boolean}>()
@@ -7,6 +7,8 @@ type Pair={id:string;local:string;remote:string}
 type Row={path:string;local:string|null;remote:string|null;kind:string;direction:string}
 const mode=ref(''),error=ref(''),busy=ref(false),changes=ref<Row[]>([]),pair=ref<Pair>(),minutes=ref(5)
 const doc=ref({id:'',path:'',name:'',body:'',revision:''})
+const readOnly=ref(false)
+const editor=ref<HTMLTextAreaElement>()
 const original=ref(''),crlf=ref(false),confirmation=ref('')
 const schedule=ref<Pair>(),status=ref('')
 let timer:number|undefined
@@ -22,17 +24,14 @@ function close(){
   mode.value=confirmation.value=error.value=''
   doc.value.body=original.value=''
 }
-function edit(tab:Tab,name:string){
-  void run(async()=>{
-    const req={id:tab.id,path:tab.remote.path,name}
-    mode.value='edit'
-    doc.value={...req,body:'',revision:''}
-    original.value=''
-    const data=await call<{body:string;revision:string}>('read',req)
-    crlf.value=data.body.includes('\r\n')
-    original.value=data.body.replace(/\r\n/g,'\n')
-    doc.value={...req,...data,body:original.value}
-  })
+function edit(data:typeof doc.value,preview:boolean){
+  mode.value='edit'
+  confirmation.value=error.value=''
+  readOnly.value=preview
+  crlf.value=data.body.includes('\r\n')
+  original.value=data.body.replace(/\r\n/g,'\n')
+  doc.value={...data,body:original.value}
+  void nextTick(()=>editor.value?.focus())
 }
 async function refresh(p:Pair){
   const t=props.tabs.find(t=>t.id===p.id)
@@ -45,8 +44,8 @@ async function save(){
   const d=doc.value
   await call('save',{...d,body:crlf.value?d.body.replace(/\n/g,'\r\n'):d.body})
   original.value=doc.value.body='';mode.value=''
-  const t=props.tabs.find(t=>t.id===d.id)
-  if(t)await browse(t.remote)
+  const pane=d.id?props.tabs.find(t=>t.id===d.id)?.remote:props.local
+  if(pane?.path===d.path)await browse(pane)
 }
 async function scan(p:Pair){
   const data=await call<Omit<Row,'direction'>[]>('compare',p)
@@ -101,7 +100,7 @@ function scheduleSync(){
 }
 watch(()=>props.tabs.map(t=>t.id),ids=>{if(schedule.value&&!ids.includes(schedule.value.id))stop()})
 onBeforeUnmount(stop)
-defineExpose({edit,compare,busy})
+defineExpose({edit,compare,busy:computed(()=>busy.value||!!mode.value)})
 </script>
 <template>
 <div class="schedule" v-if="schedule"><Clock/>{{tabs.find(t=>t.id===schedule?.id)?.site.name}} · {{schedule.local}} ↔ {{schedule.remote}} · {{status}}<button @click="stop">停止</button></div>
@@ -110,11 +109,11 @@ defineExpose({edit,compare,busy})
     <header><h3>{{mode==='edit'?doc.name:'目录对比'}}</h3><span class="spacer"/><button :disabled="busy" title="关闭" @click="close"><X/></button></header>
     <p v-if="error" class="warning">{{error}}</p>
     <template v-if="mode==='edit'">
-      <small>{{doc.path}} · UTF-8 · {{crlf?'CRLF':'LF'}}</small>
-      <textarea v-model="doc.body" aria-label="远程文本" spellcheck="false" :disabled="busy||!doc.revision" @input="confirmation=''"/>
+      <small>{{doc.path}} · UTF-8 · {{crlf?'CRLF':'LF'}}{{readOnly?' · 只读':''}}</small>
+      <textarea ref="editor" v-model="doc.body" :aria-label="doc.id?'远程文本':'本地文本'" spellcheck="false" :readonly="readOnly" :disabled="busy||!doc.revision" @input="confirmation=''"/>
       <div class="buttons">
         <button v-if="confirmation==='discard'" class="destructive" @click="close">放弃修改</button>
-        <button :disabled="busy||!doc.revision||doc.body===original" class="primary" @click="run(save)"><Save/>{{confirmation==='save'?'确认覆盖远程文件':'保存'}}</button>
+        <button v-if="!readOnly" :disabled="busy||!doc.revision||doc.body===original" class="primary" @click="run(save)"><Save/>{{confirmation==='save'?(doc.id?'确认覆盖远程文件':'确认覆盖本地文件'):'保存'}}</button>
       </div>
     </template>
     <template v-else>

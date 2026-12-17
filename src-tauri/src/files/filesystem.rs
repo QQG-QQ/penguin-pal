@@ -21,7 +21,7 @@ pub(super) fn remote_text(path: &Path) -> Result<String> {
     }
     Ok(s.to_owned())
 }
-fn component(name: &str, local: bool) -> Result<()> {
+pub(super) fn component(name: &str, local: bool) -> Result<()> {
     if matches!(name, "" | "." | "..")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)

@@ -80,7 +80,7 @@ pub(super) fn connect(c: Config) -> Result<Operator> {
     };
     Operator::new(op).map_err(|_| "无法启动存储服务。".into())
 }
-fn checked(path: &str) -> Result<String> {
+pub(super) fn checked(path: &str) -> Result<String> {
     if !path.starts_with('/')
         || path.contains('\\')
         || path.chars().any(char::is_control)

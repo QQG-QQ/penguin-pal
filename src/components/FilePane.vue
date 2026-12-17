@@ -20,19 +20,51 @@ const rows=computed(()=>pane.entries.filter(e=>e.name.toLowerCase().includes(pan
   if((a.kind==='dir')!==(b.kind==='dir'))return a.kind==='dir'?-1:1
   return (asc.value?1:-1)*(sort.value==='name'?collator.compare(a.name,b.name):a[sort.value]-b[sort.value])
 }))
+const picked=computed(()=>new Set(pane.selected))
+const selectable=(row:Entry)=>row.kind==='file'||row.kind==='dir'
+let anchor=''
 watch(()=>pane.path,v=>{path.value=v})
-watch(()=>pane.filter,()=>{pane.selected=[];limit.value=300})
-function select(row:Entry,more:boolean){
-  if(!['file','dir'].includes(row.kind))return
-  pane.selected=more?(pane.selected.includes(row.name)?pane.selected.filter(n=>n!==row.name):[...pane.selected,row.name]):[row.name]
+watch([()=>pane.entries,()=>pane.filter],()=>{anchor='';pane.selected=[];limit.value=300})
+function select(row:Entry,more=false,range=false){
+  if(!selectable(row)||pane.loading)return
+  if(range&&anchor){
+    const a=rows.value.findIndex(r=>r.name===anchor),b=rows.value.indexOf(row)
+    if(a>=0&&b>=0){
+      const names=rows.value.slice(Math.min(a,b),Math.max(a,b)+1).filter(selectable).map(r=>r.name)
+      pane.selected=more?[...new Set([...pane.selected,...names])]:names
+      return
+    }
+  }
+  anchor=row.name
+  pane.selected=more?(picked.value.has(row.name)?pane.selected.filter(n=>n!==row.name):[...pane.selected,row.name]):[row.name]
+}
+function activate(row:Entry,e:MouseEvent|KeyboardEvent){
+  if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||pane.loading||!selectable(row))return
+  select(row)
+  if(row.kind==='dir')void go(child(pane,row.name))
+  else emit('change','open')
+}
+function keydown(e:KeyboardEvent,row:Entry){
+  if(e.isComposing||pane.loading)return
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){
+    e.preventDefault()
+    pane.selected=rows.value.filter(selectable).map(r=>r.name)
+    anchor=row.name
+  }else if(e.key==='Enter'||e.key===' '){
+    e.preventDefault()
+    if(!e.repeat){
+      if(e.key==='Enter')activate(row,e)
+      else select(row,true,e.shiftKey)
+    }
+  }
 }
 function icon(r:Entry){
   if(r.kind==='dir')return Folder
   if(r.kind==='link')return Link
-  if(/\.(?:zip|gz|rar|7z|tar)$/i.test(r.name))return FileArchive
-  if(/\.(?:jpg|png|webp|gif|svg)$/i.test(r.name))return FileImage
+  if(/\.(?:zip|gz|rar|7z|tar|tgz|xz|bz2|zst)$/i.test(r.name))return FileArchive
+  if(/\.(?:jpe?g|png|webp|gif|svg|bmp|tiff?)$/i.test(r.name))return FileImage
   if(/\.(?:py|c|cpp|rs|js|ts|json|sh|html|h)$/i.test(r.name))return FileCode2
-  return /\.(?:log|md|txt|csv|ini)$/i.test(r.name)?FileText:File
+  return /\.(?:log|md|txt|csv|ini|pdf|docx?|xlsx?|pptx?|rtf|odt|ods|odp)$/i.test(r.name)?FileText:File
 }
 async function go(v:string){
   await browse(pane,v)
@@ -76,12 +108,11 @@ async function go(v:string){
           <th v-if="pane.id">权限</th>
         </tr></thead>
         <tbody>
-          <tr v-for="r in rows.slice(0,limit)" :key="r.name" :class="{picked:pane.selected.includes(r.name),muted:!['file','dir'].includes(r.kind)}"
-            tabindex="0" @keydown.enter="r.kind==='dir'?go(child(pane,r.name)):select(r,false)"
-            @click="select(r,$event.ctrlKey||$event.metaKey)" @dblclick="r.kind==='dir'&&go(child(pane,r.name))"
+          <tr v-for="r in rows.slice(0,limit)" :key="r.name" :class="{picked:picked.has(r.name),muted:!selectable(r)}"
+            :tabindex="selectable(r)?0:-1" :aria-selected="picked.has(r.name)" :aria-disabled="!selectable(r)" @keydown="keydown($event,r)"
+            @click="select(r,$event.ctrlKey||$event.metaKey,$event.shiftKey)" @dblclick="activate(r,$event)"
             @pointerdown="emit('start',$event,r)">
             <td><div class="filename">
-              <input type="checkbox" :aria-label="r.name" :disabled="!['file','dir'].includes(r.kind)" :checked="pane.selected.includes(r.name)" @pointerdown.stop @click.stop="select(r,true)">
               <component :is="icon(r)" :class="r.kind"/>
               <span :title="r.name">{{r.name}}</span>
             </div></td>
@@ -94,6 +125,8 @@ async function go(v:string){
       <div v-if="!rows.length" class="empty">{{pane.loading?'正在读取…':pane.filter?'无匹配项':pane.error?'读取失败':'空目录'}}</div>
       <button v-if="rows.length>limit" @click="limit+=300">显示更多</button>
     </div>
-    <footer>{{rows.length}} 项 <span v-if="pane.selected.length">已选 {{pane.selected.length}} 项</span></footer>
+    <footer>{{rows.length}} 项 <span v-if="pane.selected.length">已选 {{pane.selected.length}} 项</span>
+      <span class="spacer"/><span v-if="rows.length" title="空格切换选择，Ctrl+A 全选筛选结果">Ctrl 多选 · Shift 连选</span>
+    </footer>
   </section>
 </template>

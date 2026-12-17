@@ -3,6 +3,7 @@
 mod acceptance;
 mod credentials;
 mod filesystem;
+mod opening;
 mod reconcile;
 mod storage;
 mod terminal;
@@ -110,6 +111,7 @@ pub(crate) struct ManagerState {
     consoles: Arc<Mutex<HashMap<String, terminal::SessionView>>>,
     stores: Arc<Mutex<HashMap<String, opendal::blocking::Operator>>>,
     writes: Arc<Mutex<()>>,
+    copies: Arc<Mutex<HashMap<String, opening::Copy>>>,
     sites: PathBuf,
     links: Arc<Mutex<HashMap<String, Arc<Link>>>>,
     active: Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>,
@@ -122,6 +124,7 @@ impl ManagerState {
             consoles: Default::default(),
             stores: Default::default(),
             writes: Default::default(),
+            copies: Default::default(),
             links: Default::default(),
             active: Default::default(),
             book_lock: Default::default(),
@@ -198,7 +201,9 @@ impl ManagerState {
         };
         match request {
             Request::Detach { key } => self.detach(&window, key),
-            Request::Attach => self.attach(&window),
+            Request::Attach { key } => self.attach(&window, key.as_deref()),
+            Request::Redock { key, point } => self.redock(&window, &key, point),
+            Request::CloseEmpty => self.close_empty(&window),
             Request::Ports => terminal::ports(),
             Request::Terminal {
                 key,
@@ -271,8 +276,10 @@ impl ManagerState {
                 stores.insert(id.clone(), op);
                 Ok(json!({"id":id,"listing":listing}))
             }
+            Request::Open { id, path, name } => self.open_file(id, path, name),
+            Request::FinishCopy { key, upload } => self.finish_copy(&key, upload),
             Request::Read { id, path, name } => {
-                reconcile::read_text(&self.link(&id)?.sftp, &path, &name)
+                reconcile::read_text(Side(Some(&self.link(&id)?.sftp)), &path, &name)
             }
             Request::Save {
                 id,
@@ -282,7 +289,9 @@ impl ManagerState {
                 revision,
             } => {
                 let _guard = self.writes.try_lock().map_err(|_| "正在写入文件。")?;
-                reconcile::save_text(&self.link(&id)?.sftp, &path, &name, &body, &revision)?;
+                let link = (!id.is_empty()).then(|| self.link(&id)).transpose()?;
+                let side = Side(link.as_ref().map(|l| &l.sftp));
+                reconcile::save_text(side, &path, &name, &body, &revision)?;
                 Ok(Value::Null)
             }
             Request::Compare { id, local, remote } => Ok(json!(reconcile::compare(
@@ -492,7 +501,14 @@ pub(crate) enum Request {
     Detach {
         key: String,
     },
-    Attach,
+    Attach {
+        key: Option<String>,
+    },
+    Redock {
+        key: String,
+        point: Option<[i32; 2]>,
+    },
+    CloseEmpty,
     Ports,
     Terminal {
         key: String,
@@ -518,6 +534,15 @@ pub(crate) enum Request {
     },
     Storage {
         config: storage::Config,
+    },
+    Open {
+        id: Option<String>,
+        path: String,
+        name: String,
+    },
+    FinishCopy {
+        key: String,
+        upload: bool,
     },
     Read {
         id: String,
@@ -632,7 +657,9 @@ pub(crate) async fn file_manager(
                     | Request::Stop { .. }
                     | Request::Probe { .. }
                     | Request::Detach { .. }
-                    | Request::Attach
+                    | Request::Attach { .. }
+                    | Request::Redock { .. }
+                    | Request::CloseEmpty
                     | Request::ForgetPassword { .. }
             ))
     {

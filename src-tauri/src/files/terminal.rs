@@ -1,11 +1,11 @@
-use super::{session, Result, Site};
+use super::{session, Result, Site, WINDOW};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{mpsc, Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, WebviewWindow};
 
@@ -32,21 +32,87 @@ pub(crate) struct Console(Arc<Mutex<Option<Connection>>>);
 pub(super) struct SessionView {
     pub owner: String,
     pub console: Console,
-    pub pending: Option<String>,
+    pub pending: Option<Pending>,
     pub info: Value,
     pub history: std::collections::VecDeque<u8>,
 }
+pub(super) struct Pending {
+    target: String,
+    since: Instant,
+}
+impl SessionView {
+    fn reserve(&mut self, source: &str, target: &str) -> Result<()> {
+        if self.owner != source
+            || source == target
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.since.elapsed() < Duration::from_secs(15))
+        {
+            return Err("终端不在此窗口或正在移动。".into());
+        }
+        self.pending = Some(Pending {
+            target: target.into(),
+            since: Instant::now(),
+        });
+        Ok(())
+    }
+    fn waiting_for(&self, label: &str) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.target == label)
+    }
+    fn handoff(&mut self, target: &str, notify: impl FnOnce(&str) -> Result<()>) -> Result<Value> {
+        if !self.waiting_for(target) {
+            return Err("该终端未移至此窗口。".into());
+        }
+        // The caller holds the same lock as the output pump until ownership changes.
+        let data = json!({"session":self.info,"bytes":self.history});
+        self.pending = None;
+        notify(&self.owner)?;
+        self.owner = target.into();
+        Ok(data)
+    }
+}
+
+fn dropped_on(source: &WebviewWindow, target: &WebviewWindow, [x, y]: [i32; 2]) -> Result<bool> {
+    if !target.is_visible().unwrap_or(false) || target.is_minimized().unwrap_or(true) {
+        return Ok(false);
+    }
+    let origin = source
+        .inner_position()
+        .map_err(|_| "无法获取终端窗口位置。")?;
+    let x = origin.x.saturating_add(x);
+    let y = origin.y.saturating_add(y);
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::POINT,
+            UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT},
+        };
+        let hwnd = target.hwnd().map_err(|_| "无法获取主窗口。")?;
+        // The hit can be a WebView2 child. Reject obscured parts of the main window.
+        Ok(unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) } == hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let pos = target
+            .inner_position()
+            .map_err(|_| "无法获取主窗口位置。")?;
+        let size = target.inner_size().map_err(|_| "无法获取主窗口大小。")?;
+        Ok(x >= pos.x
+            && y >= pos.y
+            && x.abs_diff(pos.x) < size.width
+            && y.abs_diff(pos.y) < size.height)
+    }
+}
+
 impl super::ManagerState {
     pub(super) fn detach(&self, window: &WebviewWindow, key: String) -> Result<Value> {
         use tauri::{WebviewUrl, WebviewWindowBuilder, WindowEvent};
         let label = format!("terminal-{}", uuid::Uuid::new_v4());
         let title = {
             let mut map = self.consoles.lock().map_err(|_| "终端忙。")?;
-            let entry = map
-                .get_mut(&key)
-                .filter(|e| e.owner == window.label() && e.pending.is_none())
-                .ok_or("终端已关闭或正在移出。")?;
-            entry.pending = Some(label.clone());
+            let entry = map.get_mut(&key).ok_or("终端已关闭。")?;
+            entry.reserve(window.label(), &label)?;
             if entry.info["port"].is_null() {
                 "SSH"
             } else {
@@ -73,11 +139,58 @@ impl super::ManagerState {
         });
         Ok(Value::Null)
     }
+    pub(super) fn redock(
+        &self,
+        window: &WebviewWindow,
+        key: &str,
+        point: Option<[i32; 2]>,
+    ) -> Result<Value> {
+        if !window.label().starts_with("terminal-") {
+            return Err("只能从独立窗口移回标签。".into());
+        }
+        let app = window.app_handle();
+        let main = app
+            .get_webview_window(WINDOW)
+            .ok_or("请先打开远程文件管理。")?;
+        if let Some(point) = point {
+            if !dropped_on(window, &main, point)? {
+                return Ok(json!(false));
+            }
+        }
+        {
+            let mut map = self.consoles.lock().map_err(|_| "终端忙。")?;
+            let entry = map.get_mut(key).ok_or("终端已关闭。")?;
+            entry.reserve(window.label(), WINDOW)?;
+            if app.emit_to(WINDOW, "terminal-return", key).is_err() {
+                entry.pending = None;
+                return Err("无法通知主窗口接收终端。".into());
+            }
+        }
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+        Ok(json!(true))
+    }
+    pub(super) fn close_empty(&self, window: &WebviewWindow) -> Result<Value> {
+        let label = window.label();
+        if !label.starts_with("terminal-")
+            || self
+                .consoles
+                .lock()
+                .map_err(|_| "终端忙。")?
+                .values()
+                .any(|view| view.owner == label || view.waiting_for(label))
+        {
+            return Err("此窗口还有终端连接。".into());
+        }
+        window.close().map_err(|_| "无法关闭空窗口。")?;
+        Ok(Value::Null)
+    }
     fn release_window(&self, label: &str) {
         let mut removed = Vec::new();
         if let Ok(mut map) = self.consoles.lock() {
             map.retain(|_, entry| {
-                if entry.pending.as_deref() == Some(label) {
+                if entry.waiting_for(label) {
                     entry.pending = None
                 }
                 if entry.owner == label {
@@ -92,20 +205,24 @@ impl super::ManagerState {
             tauri::async_runtime::spawn_blocking(move || console.close());
         }
     }
-    pub(super) fn attach(&self, window: &WebviewWindow) -> Result<Value> {
+    pub(super) fn attach(&self, window: &WebviewWindow, key: Option<&str>) -> Result<Value> {
         let mut map = self.consoles.lock().map_err(|_| "终端忙。")?;
-        let (key, entry) = map
-            .iter_mut()
-            .find(|(_, e)| e.pending.as_deref() == Some(window.label()))
-            .ok_or("没有等待接管的会话。")?;
-        let data = json!({"session":entry.info,"bytes":entry.history});
-        window
-            .app_handle()
-            .emit_to(entry.owner.as_str(), "terminal-moved", key.as_str())
-            .map_err(|_| "无法移出原标签。")?;
-        entry.owner = window.label().into();
-        entry.pending = None;
-        Ok(data)
+        let label = window.label();
+        let (key, entry) = match (label, key) {
+            (WINDOW, Some(key)) => map.get_mut(key).map(|entry| (key, entry)),
+            (WINDOW, None) | (_, Some(_)) => None,
+            (_, None) => map
+                .iter_mut()
+                .find(|(_, e)| e.waiting_for(label))
+                .map(|(k, e)| (k.as_str(), e)),
+        }
+        .ok_or("没有等待接管的会话。")?;
+        entry.handoff(label, |source| {
+            window
+                .app_handle()
+                .emit_to(source, "terminal-moved", key)
+                .map_err(|_| "无法移出原标签。".into())
+        })
     }
 }
 pub fn ports() -> Result<Value> {
@@ -356,6 +473,44 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn returning_a_session_requires_its_owner_and_the_reserved_window() {
+        for port in [Value::Null, json!({"port":"test","baud":1500000})] {
+            let mut view = SessionView {
+                owner: WINDOW.into(),
+                pending: None,
+                console: Console::default(),
+                info: json!({"key":"active","port":port}),
+                history: Vec::from(&b"before"[..]).into(),
+            };
+            let connection = view.console.clone();
+            let child = "terminal-test";
+            assert!(view.reserve(child, WINDOW).is_err());
+            view.reserve(WINDOW, child).unwrap();
+            assert!(view.handoff("terminal-other", |_| Ok(())).is_err());
+            view.handoff(child, |_| Ok(())).unwrap();
+            view.reserve(child, WINDOW).unwrap();
+            assert!(view.reserve(child, WINDOW).is_err());
+            assert!(view
+                .handoff(WINDOW, |_| Err("delivery failed".into()))
+                .is_err());
+            assert_eq!(view.owner, child);
+            view.reserve(child, WINDOW).unwrap();
+            view.history.extend(b"after");
+            let data = view
+                .handoff(WINDOW, |old| {
+                    assert_eq!(old, child);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(data["session"]["port"], port);
+            assert_eq!(data["bytes"], json!(b"beforeafter"));
+            assert!(Arc::ptr_eq(&connection.0, &view.console.0));
+            assert!(view.handoff(WINDOW, |_| Ok(())).is_err());
+            assert_eq!(view.owner, WINDOW);
+        }
+    }
+
     struct Mock(std::io::Cursor<Vec<u8>>, Arc<Mutex<Vec<u8>>>);
     impl Stream for Mock {}
     impl Read for Mock {

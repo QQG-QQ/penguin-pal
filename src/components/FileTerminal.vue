@@ -57,12 +57,15 @@ function changeAuto(){
 }
 const title=computed(()=>kind.value==='ssh'?(site.value.host?site.value.username+'@'+site.value.host:'SSH'):(serial.port||'串口'))
 let queued:{key:string;bytes:number[]}[]|undefined
-let ended:string|undefined
+const ended=new Set<string>()
+let incoming:string|undefined
 function release(){key.value='';term.options.disableStdin=true}
-async function attach(){
+async function attach(sessionKey?:string){
+  if(error.value)throw Error(error.value)
+  incoming=sessionKey
   busy.value=true;queued=[]
   try{
-    const data=await call<{session:{key:string;site:Site|null;port:typeof serial|null};bytes:number[]}>('attach')
+    const data=await call<{session:{key:string;site:Site|null;port:typeof serial|null};bytes:number[]}>('attach',{key:sessionKey})
     const s=data.session
     kind.value=s.port?'serial':'ssh'
     if(s.site)chooseSite(s.site)
@@ -77,9 +80,9 @@ async function attach(){
     for(const chunk of queued as {key:string;bytes:number[]}[])if(chunk.key===s.key)term.write(new Uint8Array(chunk.bytes))
     queued=undefined
     await new Promise<void>(resolve=>term.write('',resolve))
-    if(ended===s.key){release();error.value='连接已关闭。';return}
+    if(ended.has(s.key)||key.value!==s.key){release();error.value='连接已关闭。';return}
     term.options.disableStdin=false
-  }finally{queued=undefined;busy.value=false}
+  }finally{incoming=undefined;queued=undefined;ended.clear();busy.value=false}
   await nextTick(focusTerminal);resize()
 }
 const savedLogin=computed(()=>props.passwordSites.includes(site.value.name)&&props.sites.some(s=>
@@ -177,12 +180,12 @@ onMounted(async()=>{
   term.onResize(resize)
   try{
     stops.push(await listen<{key:string;bytes:number[]}>('terminal-data',({payload:p})=>{
-      if(queued){queued.push(p);return}
+      if(queued){if(!incoming||incoming===p.key)queued.push(p);return}
       if(p.key!==key.value)return
       term.write(new Uint8Array(p.bytes))
     }))
     stops.push(await listen<{key:string;error?:string}>('terminal-end',({payload:p})=>{
-      if(queued)ended=p.key
+      if(queued)ended.add(p.key)
       if(p.key===key.value){
         term.options.disableStdin=true
         key.value='';busy.value=false;password.value=pin.value='';error.value=p.error||''

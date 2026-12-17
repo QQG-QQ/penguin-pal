@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,computed,nextTick,onMounted,onBeforeUnmount} from 'vue'
-import {ArrowLeft,Plus,Usb,SquareTerminal,X,ExternalLink} from '@lucide/vue'
+import {ArrowLeft,Plus,Usb,SquareTerminal,X,ExternalLink,PanelTopOpen} from '@lucide/vue'
 import {listen,type UnlistenFn} from '@tauri-apps/api/event'
 import FileTerminal from './FileTerminal.vue'
 import {call,type Site} from '../lib/fileManager'
@@ -8,12 +8,12 @@ import {call,type Site} from '../lib/fileManager'
 type Panel=InstanceType<typeof FileTerminal>
 type Tab={id:string;kind:string}
 const props=defineProps<{sites:Site[];passwordSites:string[];standalone:boolean}>()
-const emit=defineEmits<{back:[]}>()
+const emit=defineEmits<{back:[];returned:[]}>()
 const tabs=ref<Tab[]>([]),active=ref(''),error=ref('')
 const panels=ref<Record<string,Panel>>({})
 const current=computed(()=>panels.value[active.value])
 const connecting=ref(false)
-let unlisten:UnlistenFn|undefined
+const stops:UnlistenFn[]=[]
 let drag:{id:string;x:number;y:number}|undefined
 const moving=ref('')
 function select(id:string){
@@ -23,21 +23,24 @@ function select(id:string){
     current.value?.focusTerminal()
   })
 }
-async function add(kind:string,site?:Site,attach=false){
-  if(connecting.value)return
-  connecting.value=true
+async function add(kind:string,site?:Site,attach?:{key?:string}){
+  if(!attach&&connecting.value)return
+  if(!attach)connecting.value=true
+  const id=crypto.randomUUID()
   try{
-    const id=crypto.randomUUID()
     tabs.value.push({id,kind})
     active.value=id
     await nextTick()
     const p=panels.value[id]
     await p.ready
-    if(attach)await p.attach()
+    if(attach)await p.attach(attach.key)
     else await p.open(kind,site)
-    select(id)
-  }catch(e){error.value=String(e)}
-  finally{connecting.value=false}
+    if(active.value===id)select(id)
+  }catch(e){
+    error.value=String(e)
+    if(attach&&!panels.value[id]?.key)remove(id)
+  }
+  finally{if(!attach)connecting.value=false}
 }
 function open(kind:string,site?:Site){
   const existing=tabs.value.find(t=>t.id===active.value&&panels.value[t.id]?.kind===kind)
@@ -52,12 +55,23 @@ function remove(id:string,moved=false){
   tabs.value.splice(i,1)
   if(active.value===id)select(tabs.value[Math.max(i-1,0)]?.id||'')
   if(!tabs.value.length&&!props.standalone)emit('back')
+  if(!tabs.value.length&&props.standalone&&moved)void call('closeEmpty').catch(e=>error.value=String(e))
 }
-async function detach(id:string){
+async function transfer(id:string,point?:[number,number]){
   const panel=panels.value[id]
   if(!panel?.key||panel.busy)return
   error.value=''
-  try{await call('detach',{key:panel.key})}catch(e){error.value=String(e)}
+  const key=panel.key
+  try{
+    if(props.standalone){
+      if(await call<boolean>('redock',{key,point}))return
+      if(tabs.value.length===1){
+        error.value='请拖到远程文件管理窗口，或点标签上的“移回主窗口”。'
+        return
+      }
+    }
+    await call('detach',{key})
+  }catch(e){error.value=String(e)}
 }
 function down(e:PointerEvent,id:string){
   if(e.button!==0)return
@@ -66,24 +80,29 @@ function down(e:PointerEvent,id:string){
 }
 function move(e:PointerEvent){
   if(!drag)return
-  moving.value=panels.value[drag.id]?.key&&(Math.abs(e.clientY-drag.y)>35||e.clientX<0||e.clientX>innerWidth)?drag.id:''
+  moving.value=panels.value[drag.id]?.key&&(Math.abs(e.clientY-drag.y)>35||e.clientY<0||e.clientX<0||e.clientX>=innerWidth)?drag.id:''
 }
 function up(e:PointerEvent){
   const id=drag?.id
   if(!id)return
   move(e)
-  if(moving.value)void detach(id)
+  if(moving.value)void transfer(id,[Math.round(e.clientX*devicePixelRatio),Math.round(e.clientY*devicePixelRatio)])
   else select(id)
   moving.value='';drag=undefined
 }
 onMounted(async()=>{
-  unlisten=await listen<string>('terminal-moved',({payload})=>{
+  stops.push(await listen<string>('terminal-moved',({payload})=>{
     const tab=tabs.value.find(t=>panels.value[t.id]?.key===payload)
     if(tab)remove(tab.id,true)
-  })
+  }))
+  if(!props.standalone)stops.push(await listen<string>('terminal-return',({payload})=>{
+    emit('returned')
+    error.value=''
+    void add('ssh',undefined,{key:payload})
+  }))
 })
-onBeforeUnmount(()=>unlisten?.())
-defineExpose({open,attach:()=>add('ssh',undefined,true),connected:(kind:string)=>tabs.value.some(t=>panels.value[t.id]?.kind===kind&&panels.value[t.id]?.key)})
+onBeforeUnmount(()=>stops.forEach(stop=>stop()))
+defineExpose({open,attach:()=>add('ssh',undefined,{}),connected:(kind:string)=>tabs.value.some(t=>panels.value[t.id]?.kind===kind&&panels.value[t.id]?.key)})
 </script>
 <template>
 <section class="dock">
@@ -96,7 +115,9 @@ defineExpose({open,attach:()=>add('ssh',undefined,true),connected:(kind:string)=
           <component :is="(panels[t.id]?.kind||t.kind)==='ssh'?SquareTerminal:Usb"/>
           <span>{{panels[t.id]?.title||t.kind}}</span><i v-if="panels[t.id]?.key"/>
         </button>
-        <button v-if="active===t.id&&panels[t.id]?.key" :disabled="panels[t.id]?.busy" title="移到独立窗口" @click="detach(t.id)"><ExternalLink/></button>
+        <button v-if="active===t.id&&panels[t.id]?.key" :disabled="panels[t.id]?.busy" :title="standalone?'移回主窗口':'移到独立窗口'" @click="transfer(t.id)">
+          <template v-if="standalone"><PanelTopOpen/>移回主窗口</template><ExternalLink v-else/>
+        </button>
         <button :disabled="panels[t.id]?.busy" title="关闭终端标签" @click="remove(t.id)"><X/></button>
       </div>
     </div>

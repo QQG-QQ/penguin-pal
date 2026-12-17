@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
 
-fn reader(side: Side, path: &str) -> Result<Box<dyn Read>> {
+pub(super) fn reader(side: Side, path: &str) -> Result<Box<dyn Read>> {
     if side.inspect(path)?.kind != "file" {
         return Err("只支持普通文件。".into());
     }
@@ -19,7 +19,7 @@ fn reader(side: Side, path: &str) -> Result<Box<dyn Read>> {
         ))
     }
 }
-fn hash(input: &mut dyn Read) -> Result<String> {
+pub(super) fn hash(input: &mut dyn Read) -> Result<String> {
     let mut h = Sha256::new();
     std::io::copy(input, &mut h).map_err(|_| "校验文件时读取失败。")?;
     Ok(format!("{:x}", h.finalize()))
@@ -27,11 +27,13 @@ fn hash(input: &mut dyn Read) -> Result<String> {
 fn revision(side: Side, path: &str) -> Result<String> {
     hash(&mut reader(side, path)?)
 }
-pub(super) fn read_text(s: &Sftp, dir: &str, name: &str) -> Result<serde_json::Value> {
-    let side = Side(Some(s));
+pub(super) fn read_text(side: Side, dir: &str, name: &str) -> Result<serde_json::Value> {
     let path = side.child(&side.directory(dir)?, name)?;
+    text(reader(side, &path)?)
+}
+pub(super) fn text(input: impl Read) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
-    reader(side, &path)?
+    input
         .take(TEXT_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "读取文件失败。")?;
@@ -41,15 +43,20 @@ pub(super) fn read_text(s: &Sftp, dir: &str, name: &str) -> Result<serde_json::V
     let body = std::str::from_utf8(&bytes).map_err(|_| "文件不是 UTF-8 文本。")?;
     Ok(serde_json::json!({"body":body,"revision":crate::companion_sync::digest(&bytes)}))
 }
-pub(super) fn save_text(s: &Sftp, dir: &str, name: &str, body: &str, expected: &str) -> Result<()> {
+pub(super) fn save_text(
+    side: Side,
+    dir: &str,
+    name: &str,
+    body: &str,
+    expected: &str,
+) -> Result<()> {
     if body.len() > TEXT_LIMIT as usize || body.contains('\0') {
         return Err("文本超过大小限制或包含空字符。".into());
     }
-    let side = Side(Some(s));
     let target = side.child(&side.directory(dir)?, name)?;
     replace(side, &target, expected, &mut body.as_bytes())
 }
-fn replace(side: Side, path: &str, expected: &str, input: &mut dyn Read) -> Result<()> {
+pub(super) fn replace(side: Side, path: &str, expected: &str, input: &mut dyn Read) -> Result<()> {
     let conflict = "目标文件已变化，请重新读取或对比。";
     if revision(side, path)? != expected {
         return Err(conflict.into());
@@ -112,6 +119,28 @@ fn replace(side: Side, path: &str, expected: &str, input: &mut dyn Read) -> Resu
         if revision(side, path)? != expected {
             return Err(conflict.into());
         }
+        #[cfg(windows)]
+        {
+            use windows::{
+                core::{HSTRING, PCWSTR},
+                Win32::Storage::FileSystem::ReplaceFileW,
+            };
+            // Preserve the original ACL and named streams such as Zone.Identifier.
+            let temp = tmp.into_temp_path();
+            let replacement = HSTRING::from(temp.to_str().ok_or("本地临时路径无效。")?);
+            unsafe {
+                ReplaceFileW(
+                    &HSTRING::from(path),
+                    &replacement,
+                    PCWSTR::null(),
+                    Default::default(),
+                    None,
+                    None,
+                )
+            }
+            .map_err(|_| "本地文件替换失败，请检查权限或文件占用。")?;
+        }
+        #[cfg(not(windows))]
         tmp.persist(path).map_err(|_| "本地文件替换失败。")?;
         Ok(())
     }
