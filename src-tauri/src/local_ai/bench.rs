@@ -20,11 +20,12 @@ fn passes(key: &str, answer: &str, tool: bool) -> bool {
 async fn probe(
     base: &str,
     name: &str,
+    ctx: u64,
     thinking: bool,
     key: &str,
     prompt: &str,
 ) -> Result<Value, String> {
-    let mut body = json!({"model":name,"messages":[{"role":"user","content":prompt}],"stream":true,"options":{"temperature":0,"num_ctx":16384,"num_predict":128},"keep_alive":"5m"});
+    let mut body = json!({"model":name,"messages":[{"role":"user","content":prompt}],"stream":true,"options":{"temperature":0,"num_ctx":ctx,"num_predict":128},"keep_alive":"5m"});
     if thinking {
         body["think"] = json!(false);
     }
@@ -78,7 +79,7 @@ async fn probe(
     }
     Err("评测数据中断".into())
 }
-pub(super) async fn run(base: &str, entry: &Value) -> Result<Value, String> {
+pub(super) async fn run(base: &str, entry: &Value, ctx: u64) -> Result<Value, String> {
     let name = entry["name"].as_str().ok_or("未选择模型")?;
     let cases = [
         (
@@ -128,6 +129,7 @@ pub(super) async fn run(base: &str, entry: &Value) -> Result<Value, String> {
         let task = probe(
             base,
             name,
+            ctx,
             entry["caps"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|c| c == "thinking")),
@@ -209,9 +211,15 @@ mod tests {
                 w.write_all(chunk).unwrap()
             }
         });
-        let row =
-            tauri::async_runtime::block_on(probe(&base, "example:3b", true, "writing", "中文"))
-                .unwrap();
+        let row = tauri::async_runtime::block_on(probe(
+            &base,
+            "example:3b",
+            8192,
+            true,
+            "writing",
+            "中文",
+        ))
+        .unwrap();
         mock.join().unwrap();
         assert_eq!(row["ok"], true);
         assert_eq!(row["sample"], "企鹅看月亮");

@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {run} from '../src-tauri/resources/companion/chat-engine.mjs'
-import {auto,gemma,qwen,selectModel,gateway,taskType,localId} from '../src-tauri/resources/companion/local-router.mjs'
+import {auto,selectModel,gateway,taskType,localId} from '../src-tauri/resources/companion/local-router.mjs'
+const gemma='alpha:7b',qwen='beta:8b'
 const both=[gemma,qwen]
 test('local router chooses installed models, pins overrides, and rejects cloud tags',()=>{
   assert.equal(selectModel(auto,both,'帮我修复编译报错'),gemma)
-  assert.equal(selectModel(auto,both,'翻译这段代码注释'),qwen)
-  assert.equal(selectModel(auto,both,'今天过得怎么样？'),qwen)
+  assert.equal(selectModel(auto,both,'翻译这段代码注释'),gemma)
+  assert.equal(selectModel(auto,[qwen,gemma],'今天过得怎么样？'),qwen)
   assert.equal(selectModel(auto,both,'看看这个',true),gemma)
   assert.equal(selectModel(qwen,both,'修复代码'),qwen)
   assert.equal(selectModel(auto,[qwen],'修复代码'),qwen)
@@ -16,7 +17,7 @@ test('local router chooses installed models, pins overrides, and rejects cloud t
   assert.throws(()=>selectModel(qwen,[gemma]))
   assert.throws(()=>selectModel(auto,[]))
 })
-const req={provider:{kind:'ollama',baseUrl:'http://127.0.0.1:11439',model:auto},action:'reply',sources:[{id:'u1',role:'user',text:'我喜欢小鱼',at:1}],document:{},prompt:'我喜欢小鱼'}
+const req={provider:{kind:'ollama',baseUrl:'http://127.0.0.1:11439',model:auto,policy:{models:{[qwen]:{caps:['completion','thinking'],window:65536,context:32768}}}},action:'reply',sources:[{id:'u1',role:'user',text:'我喜欢小鱼',at:1}],document:{},prompt:'我喜欢小鱼'}
 test('companion sends a local schema request and validates memories without credentials',async t=>{
   let count=0
   t.mock.method(globalThis,'fetch',async(url,init)=>{
@@ -27,7 +28,7 @@ test('companion sends a local schema request and validates memories without cred
     const data=JSON.parse(init.body)
     assert.equal(data.model,qwen)
     assert.ok(data.format.properties.analyses)
-    assert.equal(data.options.num_ctx,16384)
+    assert.equal(data.options.num_ctx,32768)
     assert.equal(data.think,false)
     count++
     const memory={kind:'preference',key:'饮食',quote:count===1?'虚构原话':'我喜欢小鱼',text:'喜欢小鱼'}
@@ -84,7 +85,7 @@ test('DSH localhost gateway protects endpoint and preserves streamed tool calls'
 })
 
 test('dynamic routing respects installed capability, preference, measured performance and memory',()=>{
-  const hf='hf.co/example/Kite-GGUF:Q4_K_M',code='starcoder:3b',g=2**30
+  const hf='hf.co/example/Kite-GGUF:Q4_K_M',code='example-code:3b',g=2**30
   const models={[gemma]:{size:8*g,caps:['completion','vision']},[qwen]:{size:10*g,caps:['completion','tools']},[hf]:{role:'writing',size:2*g,caps:['completion'],bench:{speed:72}},[code]:{size:3*g,caps:['completion','tools']}}
   const route=(text,strategy='balanced',capacity={},opts={})=>selectModel(auto,Object.keys(models),text,false,qwen,{strategy,models,capacity},opts)
   assert.equal(taskType('C++'), 'code')
@@ -98,7 +99,7 @@ test('dynamic routing respects installed capability, preference, measured perfor
   assert.equal(selectModel(auto,Object.keys(models),'',true,qwen,{models}),gemma)
   assert.throws(()=>selectModel(auto,[hf],'',true,qwen,{models}))
   models[hf].enabled=false
-  assert.equal(route('翻译'),qwen)
+  assert.equal(route('翻译'),gemma)
   assert.equal(selectModel(hf,Object.keys(models),'',false,qwen,{models}),hf)
   assert.equal(route('翻译','balanced',{},{tools:true}),qwen)
   assert.equal(selectModel(auto,['x:2b','y:3b'],'计算',false,qwen,{models:{'y:3b':{bench:{scores:{thinking:{ok:true}}}}}}),'y:3b')
@@ -131,4 +132,34 @@ test('automatic learning releases on the last batch and does not change the chat
   policy.learningModel='missing:3b'
   await run(learn)
   assert.deepEqual(requests,[[light,'30s'],[light,0],[qwen,'900s'],[qwen,0],[qwen,0]])
+})
+
+test('independent store model retries once at a smaller context on OOM',async t=>{
+  const id='hf.co/team/Example-GGUF:Q5_K_M',windows=[]
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:id}]})
+    const body=JSON.parse(init.body)
+    assert.equal(body.model,id)
+    assert.equal(body.think,undefined)
+    windows.push(body.options.num_ctx)
+    return new Response('out of memory',{status:500})
+  })
+  const provider={...req.provider,model:id,policy:{models:{[id]:{window:32768,context:131072,caps:['completion']}}}}
+  await assert.rejects(run({...req,provider}),/500/)
+  assert.deepEqual(windows,[32768,16384])
+})
+
+test('local PC report is temporary input and separate from user sources',async t=>{
+  const pcReport='CPU  example-123\n显存  可用 7 / 12 GiB'
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    assert.equal(url,'http://127.0.0.1:11439/api/chat')
+    const messages=JSON.parse(init.body).messages
+    const input=JSON.parse(messages[1].content)
+    assert.equal(input.pcReport,pcReport)
+    assert.ok(!JSON.stringify(input.sources).includes('example-123'))
+    return Response.json({message:{content:JSON.stringify({reply:'总显存为 12 GiB。',topic:'配置',analyses:[]})}})
+  })
+  const result=await run({...req,pcReport,document:{}})
+  assert.equal(result.reply,'总显存为 12 GiB。')
 })

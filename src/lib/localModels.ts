@@ -1,5 +1,5 @@
 export interface Hardware {gpu?:string; vram?:number; vfree?:number; ram?:number; available?:number; free?:number}
-export type Entry = {name:string;size:number;size_vram?:number;expires_at?:string;digest?:string;caps?:string[];license?:string;context?:number|string;revision?:string;file?:string;parts?:number;label?:string;blocked?:string;details?:{parameter_size?:string;quantization_level?:string}}
+export type Entry = {name:string;size:number;kvBytes?:number;context_length?:number;size_vram?:number;expires_at?:string;digest?:string;caps?:string[];license?:string;context?:number|string;revision?:string;file?:string;parts?:number;label?:string;blocked?:string;details?:{parameter_size?:string;quantization_level?:string}}
 export type Family = {id:string;source:string;summary:string;caps:string[];publisher?:string;base?:string;popularity?:number;date?:string;license?:string;revision?:string}
 export type Catalog = {updated:number;checked?:number;families:Family[];versions:Record<string,Entry[]>;warnings?:string[]}
 export type Bench = {at:number;speed:number;peak:number;ttft?:number;load?:number;scores:Record<string,{ok:boolean;error?:string;sample?:string}>}
@@ -37,8 +37,18 @@ export function spec(v:Entry){
   const q=v.details?.quantization_level||tag(v.name)?.match(/(?:^|-)((?:I?Q\d[\w]*|BF16|F16|F32))$/i)?.[1]?.toUpperCase()
   return [p,q].filter(Boolean).join(' · ')||tag(v.name)
 }
+// Mirror local_ai/context.rs for live previews, including uninstalled entries.
+export function autoWindow(v:Entry,h:Hardware,reclaim:number){
+  const cap=Number(v.context)>0?Number(v.context):8192
+  const gpu=Math.min(h.vram||0,(h.vfree||0)+reclaim),ram=h.available||0
+  if(!v.size||!(gpu+ram))return Math.min(cap,4096)
+  const base=v.size*1.10+0.65*GiB
+  const budget=!h.vram?ram*.55:gpu*.92>=base+.375*GiB?gpu*.92:Math.min(base+.375*GiB,gpu*.92+ram*.55)
+  const tokens=Math.max(2048,(budget-base)/(v.kvBytes||98304))
+  return Math.min(cap,2**Math.floor(Math.log2(tokens)))
+}
 export function estimate(v:Entry,h:Hardware,reclaim:number,owned:boolean,ctx:number){
-  const need=v.size*1.1+GiB*(0.65+ctx/8192*0.75)
+  const need=v.size*1.1+GiB*0.65+ctx*(v.kvBytes||98304)
   const storage=v.size*1.1+GiB
   const free=Math.min(h.vram||0,(h.vfree??h.vram??0)+reclaim)
   const disk=!owned&&h.free!=null&&h.free<storage

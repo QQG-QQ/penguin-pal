@@ -10,7 +10,7 @@ fn member(instance: &str, ids: &[u32]) -> bool {
 }
 
 #[cfg(windows)]
-fn dedicated(ids: &[u32]) -> Option<u64> {
+pub(super) fn dedicated(ids: &[u32]) -> Option<u64> {
     use windows::{
         core::{w, PCWSTR},
         Win32::System::Performance::*,

@@ -7,10 +7,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { pathToFileURL } from 'node:url'
 
-export const gemma = 'gemma4:12b-it-q4_K_M'
-export const qwen = 'qwen3.5:9b-q8_0'
 export const auto = 'penguin-auto'
-export const models=[gemma,qwen] // compatibility presets
 export function localId(id) {
   return typeof id==='string'&&id.length<=390&&!/cloud|remote|\.\./i.test(id)&&/^(?:hf\.co\/[a-z0-9][a-z0-9_.-]{0,127}\/)?[a-z0-9][a-z0-9_.-]{0,127}:[a-z0-9][a-z0-9_.-]{0,127}$/i.test(id)
 }
@@ -23,7 +20,7 @@ export function taskType(text='',image=false,tools=false,background=false){
  return tools?'tools':'chat'
 }
 const supports=(rule,cap)=>!rule.caps?.length||rule.caps.includes(cap)
-export function selectModel(choice,installed,text='',image=false,fallback=qwen,policy={},opts={}){
+export function selectModel(choice,installed,text='',image=false,_legacy=undefined,policy={},opts={}){
  const table=policy.models||{}
  const capable=id=>localId(id)&&supports(table[id]||{},'completion')&&(!image||supports(table[id]||{},'vision'))&&(!opts.tools||supports(table[id]||{},'tools'))
  const available=installed.filter(capable)
@@ -45,14 +42,11 @@ export function selectModel(choice,installed,text='',image=false,fallback=qwen,p
    const need=Math.max(Number(rule.size||0)*1.17+1073741824,b.peak||0)
    const active=opts.loaded?.includes(id)
    let skill=rule.role===task?42:0
-   if(task==='code'&&/code|coder|devstral|starcoder/i.test(id))skill+=18
-   if(task==='thinking'&&/r1|reason|think|qwq/i.test(id))skill+=18
+   if(task==='code'&&/code|programming/i.test(id))skill+=18
+   if(task==='thinking'&&/reason|think/i.test(id))skill+=18
    if(task==='thinking'&&rule.caps?.includes('thinking'))skill+=6
-   if(['chat','writing'].includes(task)&&/qwen|glm|yi-/i.test(id))skill+=8
    if(task==='vision'&&rule.caps?.includes('vision'))skill+=7
    if(task==='background')skill-=size*2
-   const preferred=['code','tools','vision'].includes(task)?gemma:task==='writing'?qwen:fallback
-   if(id===preferred)skill+=11
    const check=b.scores?.[measured]
    if(check)skill+=check.ok?13:-22
    if(opts.tools&&b.scores?.tools?.ok===false)skill-=30
@@ -123,7 +117,7 @@ export function gateway({base,token,root,fetchModels=localModels,onActive=()=>{}
         const previous=locks.get(key)
         const continuation=['tool','function'].includes(body.messages.at(-1)?.role)
         const pin=body.model===auto&&continuation&&previous?.until>Date.now()?previous.model:body.model
-        const model=selectModel(pin,available,text,image,gemma,policy,{tools:!!body.tools?.length,...(root?await running(base):{})})
+        const model=selectModel(pin,available,text,image,undefined,policy,{tools:!!body.tools?.length,...(root?await running(base):{})})
         if(body.model===auto){
           if(locks.size>=128)locks.delete(locks.keys().next().value)
           locks.set(key,{model,until:Date.now()+1800000})

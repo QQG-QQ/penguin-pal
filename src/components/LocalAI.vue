@@ -2,7 +2,7 @@
 import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
-import {type Family,type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,expiryText,dateText,capabilities,spec,versionLabel,displayName,groupRepos,estimate,useCase} from '../lib/localModels'
+import {type Family,type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,expiryText,dateText,capabilities,spec,versionLabel,displayName,groupRepos,autoWindow,estimate,useCase} from '../lib/localModels'
 interface Snapshot {
   task?:string; dedicated?:number
   policy:Policy; gaming:boolean; dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null; systemProxy:boolean
@@ -19,7 +19,7 @@ const tabs=['模型商店','已安装模型','智能调度','引擎管理']
 const categories=['本机推荐','最新','热门','中文','编程','推理','多模态','工具','轻量']
 const tab=ref(0), category=ref(categories[0]), source=ref(''), search=ref(''), page=ref(1)
 const catalog=ref<Catalog>({updated:0,families:[],versions:{}}), syncing=ref(''), picks=ref<Record<string,string>>({})
-const compare=ref<Entry[]>([]), details=ref<Entry>(), showCompare=ref(false), terms=ref(''), ctx=ref(16384)
+const compare=ref<Entry[]>([]), details=ref<Entry>(), showCompare=ref(false), terms=ref(''), ctx=ref(0)
 const queue=ref<string[]>([]), jobLabel=ref(''), saving=ref(false)
 const current=computed(()=>({codex:'Codex',deepseek:'DeepSeek','penguin-auto':'本地自动'} as Record<string,string>)[state.value?.selected??'']||state.value?.selected)
 const installed=(id:string)=>state.value?.models.find(m=>m.name===id)
@@ -61,7 +61,10 @@ function loadedText(id:string){
   if(!running(id))return newer(id)?'有新版本':'已安装'
   return '已加载 · '+(state.value?.dedicated&&attached.value.length===1?gb(state.value.dedicated)+' 专用显存':gb(running(id)?.size_vram)+' 估算')
 }
-const fit=(v:Entry)=>estimate(full(v),hardware.value,reclaim.value,!!installed(v.name),ctx.value)
+const recommended=(v:Entry)=>autoWindow(full(v),hardware.value,reclaim.value)
+const preview=(v:Entry)=>ctx.value?Math.min(ctx.value,Number(full(v).context)||Infinity):recommended(v)
+const tokens=(n:number)=>n%1024===0?n/1024+'K':String(n)
+const fit=(v:Entry)=>estimate(full(v),hardware.value,reclaim.value,!!installed(v.name),preview(v))
 const url=(id:string)=>id.startsWith('hf.co/')?'https://huggingface.co/'+family(id).slice(6):'https://ollama.com/library/'+id
 function newer(id:string){
   const prev=installed(id)?.digest?.replace(/^sha256:/,''),rev=rule(id).revision, next=remote(id)
@@ -76,8 +79,7 @@ function grade(v:Entry){
 function priority(v:Entry){
   if(v.blocked)return v.size?-400-v.size/1e11:-500
   const rank=fit(v).rank
-  const known=['gemma4:12b-it-q4_K_M','qwen3.5:9b-q8_0'].includes(v.name)
-  return rank*100+(known?35:0)+(installed(v.name)?25:0)+(/q[45]_k_m/i.test(v.name)?6:0)
+  return rank*100+(installed(v.name)?25:0)+(/q[45]_k_m/i.test(v.name)?6:0)
     +(rank>=3?Math.min(20,v.size/1e9):-Math.min(20,v.size/1e9))
 }
 const results=computed(()=>{
@@ -243,8 +245,7 @@ async function run(action:string,model?:string,enabled?:boolean){
       action==='release'?'已释放模型，后台推理暂停至手动聊天或点击恢复。':
       action==='resume'?'已恢复后台推理。有待处理任务时才会加载模型。':
       action==='select'?'已设为桌宠聊天模型，重新打开气泡可查看。':
-      action==='deploy'?'两个模型均已通过推理测试。在智能调度启用「自动选择」即可用于桌宠。':
-      action==='import-engine'?'本地引擎已校验并启动。可选择「一键部署双模型」继续。':
+      action==='import-engine'?'本地引擎已校验并启动。请到模型商店选择要安装的模型。':
       action==='folder'?'已刷新存储位置。':'操作已完成。'
     if(result?.speed)message.value+=' 实测 '+result.speed.toFixed(1)+' tokens/s · 加载 '+((result.load??0)/1e9).toFixed(2)+' 秒。 '+(result.text??'')
   } catch(e){error.value=String(e)}
@@ -282,7 +283,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
       </div>
         <div v-if="active" class="job" role="status">
           <div class="row"><span>{{jobLabel}} {{state.busy?state.progress?.stage||'准备中…':'正在执行…'}}</span>
-            <button v-if="['batch','pull','install','deploy','import-engine'].includes(pending)||(!pending&&state.busy)" @click="run('cancel')">取消</button>
+            <button v-if="['batch','pull','install','import-engine'].includes(pending)||(!pending&&state.busy)" @click="run('cancel')">取消</button>
           </div>
           <progress v-if="state.busy&&state.progress?.total" :max="state.progress.total" :value="state.progress.done"></progress>
           <progress v-else></progress>
@@ -323,7 +324,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <button :disabled="!!syncing||state.offline" @click="sync()">{{syncing==='refreshStore'?'正在更新…':'更新目录'}}</button>
         </div>
         <div class="row"><small>{{results.length}} 个系列 · {{dateText(catalog.updated)}} · {{state.policy.daily?'每日同步':'手动同步'}}</small>
-          <select v-model.number="ctx" aria-label="估算上下文"><option v-for="n in [4096,8192,16384,32768,65536]" :value="n" :key="n">估算上下文 {{n/1024}}K</option></select>
+          <select v-model.number="ctx" aria-label="估算上下文"><option :value="0">自动估算上下文</option><option v-for="n in [4096,8192,16384,32768,65536]" :value="n" :key="n">估算上下文 {{n/1024}}K</option></select>
         </div>
         <small class="warning" v-for="w in catalog.warnings" :key="w">{{w}}</small>
         <div class="chips"><button v-for="c in categories" :key="c" :aria-pressed="category===c" @click="category=c">{{c}}</button></div>
@@ -349,8 +350,8 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
               <select :value="v.name" :aria-label="f.id+' 版本'" @change="picks[f.id]=($event.target as HTMLSelectElement).value">
                 <option v-for="item in versions(f.id)" :value="item.name" :key="item.name">{{versionLabel(item)}} {{installed(item.name)?' · 已安装':''}}</option>
               </select>
-              <div class="row fit"><strong :class="fit(v).rank>=4?'positive':'warning'">{{fit(v).title}}</strong><small v-if="v.size">约需 {{gb(fit(v).need)}} · 上限 {{context(v)}}</small></div>
-              <small v-if="!v.blocked">{{fit(v).hint}}</small>
+              <div class="row fit"><strong :class="fit(v).rank>=4?'positive':'warning'">{{fit(v).title}}</strong><small v-if="v.size">约需 {{gb(fit(v).need)}} · {{tokens(preview(v))}} / {{context(v)}}</small></div>
+              <small v-if="!v.blocked">{{fit(v).hint}} · {{ctx?'预览':'自动'}} {{tokens(preview(v))}}</small>
               <small v-if="v.blocked" class="warning">{{v.blocked}}</small>
               <div class="buttons">
                 <button v-if="installed(v.name)" class="primary" @click="tab=1">{{newer(v.name)?'可更新':'已安装'}}</button>
@@ -378,7 +379,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
         <section v-if="!state.models.length">暂无可用的本地对话模型。<button @click="tab=0">打开商店</button></section>
         <section v-for="m in state.models" :key="m.name" :class="{chosen:state.selected===m.name}">
           <div class="row"><h2>{{m.name}}</h2><strong class="positive">{{loadedText(m.name)}}</strong></div>
-          <p>{{spec(m)}} · {{gb(m.size)}} · {{caps(m)}} · {{rule(m.name).enabled===false?'不参与调度':'参与调度'}}</p>
+          <p>{{spec(m)}} · {{gb(m.size)}} · {{caps(m)}} · 自动上下文 {{tokens(recommended(m))}}<template v-if="running(m.name)?.context_length"> · 实际加载 {{tokens(running(m.name)!.context_length!)}}</template> · {{rule(m.name).enabled===false?'不参与调度':'参与调度'}}</p>
           <small>{{grade(m)}} {{rule(m.name).bench?.speed?.toFixed(1)}} {{rule(m.name).bench?'tokens/s':''}}</small>
           <div class="buttons">
             <button class="primary" :disabled="busy||state.selected===m.name" @click="run('select',m.name)">{{state.selected===m.name?'桌宠使用中':'桌宠使用'}}</button>
@@ -454,8 +455,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
         </div>
         <div class="buttons">
           <template v-if="!state.external">
-            <button v-if="!installed('gemma4:12b-it-q4_K_M')||!installed('qwen3.5:9b-q8_0')" class="primary" :disabled="!canDownload"
-              @click="ask('一键部署双模型？','将安装或复用专属引擎，下载缺少的 Gemma 4 12B 和 Qwen3.5 9B并分别测试。模型合计约 18 GB，建议预留 30 GB。','deploy')">一键部署双模型</button>
+            <button class="primary" @click="tab=0">去商店选模型</button>
             <button v-if="!state.installed" :disabled="!canDownload" @click="run('install')">仅安装引擎</button>
             <button v-else-if="!state.online" :disabled="busy" @click="run('start')">启动引擎</button>
             <button v-if="!state.installed" :disabled="!canDownload" title="选择官方 Ollama v0.40.22 Windows x64 ZIP" @click="run('import-engine')">从 ZIP 安装引擎</button>
@@ -488,7 +488,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <p>{{group(details.name)?.summary}}</p>
           <strong>{{fit(details).title}} · {{fit(details).hint}}</strong>
           <p v-if="details.blocked" class="warning">{{details.blocked}}</p>
-          <p v-if="details.size">按 {{ctx/1024}}K 上下文粗估占用 {{gb(fit(details).need)}}，安装建议预留 {{gb(fit(details).storage)}}。按文件大小加 10% 及上下文缓存估算，架构、量化和图片会影响实际占用。此处只调整估算。</p>
+          <p v-if="details.size">按 {{tokens(preview(details))}} 上下文粗估占用 {{gb(fit(details).need)}}，安装建议预留 {{gb(fit(details).storage)}}。按文件大小加 10% 及上下文缓存估算，架构、量化和图片会影响实际占用。手动档仅供预览。桌宠会在请求前按可用资源自动调整。</p>
           <small>来源 · {{url(details.name)}}</small>
           <small v-if="details.file">{{details.file}} · 社区版本需引擎支持，视觉能力可能缺失。</small>
           <p class="terms">许可 · {{terms||details.license||group(details.name)?.license||'未核实'}} </p>
@@ -506,7 +506,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
             <button class="primary" :disabled="busy||!testable.length" @click="evaluate(testable)">评测已安装项 ({{testable.length}})</button>
             <button autofocus @click="showCompare=false">关闭</button>
           </div>
-          <p>估算基于 {{ctx/1024}}K 上下文。实测记录首次有效输出、加载耗时、平均生成速度与专用进程显存采样峰值（不可用时采用引擎估算）。热加载会影响结果。</p>
+          <p>{{ctx?'按所选上下文预览':'按各模型自动估算上下文'}}。实测记录首次有效输出、加载耗时、平均生成速度与专用进程显存采样峰值（不可用时采用引擎估算）。热加载会影响结果。</p>
           <div class="scroll"><table>
             <thead><tr><th>版本</th><th v-for="m in compare" :key="m.name">{{displayName(m)}} <button @click="toggle(m)" :aria-label="'移除 '+displayName(m)">×</button></th></tr></thead>
             <tbody>

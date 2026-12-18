@@ -164,7 +164,8 @@ pub(super) fn stop_gateway() {
 pub(super) fn stop() {
     close(&SERVER)
 }
-pub(super) fn ensure_up(cfg: &Settings) -> Result<(), String> {
+pub(super) static DEFAULT_CTX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) fn ensure_up(cfg: &Settings, root: &Path) -> Result<(), String> {
     if cfg.external {
         return if open(11434) {
             Ok(())
@@ -191,6 +192,14 @@ pub(super) fn ensure_up(cfg: &Settings) -> Result<(), String> {
     if let Some(proxy) = download::windows_proxy() {
         command.env("HTTPS_PROXY", proxy);
     }
+    // The OpenAI-compatible gateway shares one Ollama process default.
+    let hw = hardware(&dir);
+    let default_ctx = policy::cached(root, cfg)
+        .iter()
+        .map(|m| context::window(m, &hw))
+        .min()
+        .unwrap_or(4096);
+    DEFAULT_CTX.store(default_ctx, Ordering::Relaxed);
     let mut child = ManagedChild::spawn(
         command
             .arg("serve")
@@ -199,7 +208,7 @@ pub(super) fn ensure_up(cfg: &Settings) -> Result<(), String> {
             .env("OLLAMA_HOST", "127.0.0.1:11439")
             .env("OLLAMA_KEEP_ALIVE", "5m")
             .env("OLLAMA_NUM_PARALLEL", "1")
-            .env("OLLAMA_CONTEXT_LENGTH", "16384")
+            .env("OLLAMA_CONTEXT_LENGTH", default_ctx.to_string())
             .env("OLLAMA_MAX_LOADED_MODELS", "1")
             .env("OLLAMA_NO_CLOUD", "1"),
     )?;

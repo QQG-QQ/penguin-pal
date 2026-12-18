@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::WebviewWindow;
+#[path = "pc_tools.rs"]
+mod pc_tools;
 #[path = "companion_scheduler.rs"]
 mod scheduler;
 use scheduler::{Scheduler, Task};
@@ -267,6 +269,7 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
+        if request.get("pcReport").is_some() && llm.provider!="ollama" {return Err("本机数据仅允许本机 Ollama 分析。请先切换到本地模型。".into())}
         if llm.provider=="ollama" {
             let (provider,slot)=crate::local_ai::chat(&service.chat_root()?, &llm.local_model,
                 request["action"].as_str().unwrap_or(""),request["background"]==true,request["moreBatches"]==true)?;
@@ -733,6 +736,7 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
+    if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
     if action.starts_with("visual") { return crate::companion_visual::dispatch(service,chat,action,data).await; }
     if action == "send" {
         chat.gate.lock().map_err(|_| "陪伴状态忙。")?.quiet = true;
@@ -1011,7 +1015,9 @@ mod tests {
                     );
                     continue;
                 }
-                let data = if line.starts_with("GET /api/tags") {
+                let data = if line.starts_with("GET /api/ps ") {
+                    json!({"models":[]})
+                } else if line.starts_with("GET /api/tags") {
                     json!({"models":[{"name":crate::local_ai::QWEN},{"name":crate::local_ai::GEMMA}]})
                 } else {
                     assert!(line.starts_with("POST /api/chat"));
@@ -1019,14 +1025,14 @@ mod tests {
                     reader.read_exact(&mut buf).unwrap();
                     assert!(!String::from_utf8_lossy(&buf).contains("mock-cloud-only"));
                     let body: Value = serde_json::from_slice(&buf).unwrap();
-                    assert_eq!(body["model"], crate::local_ai::GEMMA);
+                    assert_eq!(body["model"], crate::local_ai::QWEN);
                     let reply = json!({"reply":"本地测试成功","topic":"编译","analyses":[]});
                     json!({"message":{"content":reply.to_string()}})
                 }
                 .to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
                 requests += 1;
-                if requests == 2 {
+                if requests == 3 {
                     return;
                 }
             }
@@ -1034,7 +1040,7 @@ mod tests {
         });
         let response = reply_text(&service, &ChatService::new(), "分析编译报错", false).unwrap();
         assert_eq!(response["reply"], "本地测试成功");
-        assert_eq!(response["localModel"], crate::local_ai::GEMMA);
+        assert_eq!(response["localModel"], crate::local_ai::QWEN);
         server.join().unwrap();
     }
     #[test]

@@ -133,10 +133,12 @@ pub(super) async fn inventory(root: &Path, base: &str) -> Result<Vec<Value>, Str
     let mut changed = false;
     for entry in &mut list {
         let name = entry["name"].as_str().unwrap_or("").to_owned();
-        if let Some(hit) = old
-            .iter()
-            .find(|m| m["name"] == name && m["digest"] == entry["digest"] && m["caps"].is_array())
-        {
+        if let Some(hit) = old.iter().find(|m| {
+            m["name"] == name
+                && m["digest"] == entry["digest"]
+                && m["caps"].is_array()
+                && m.get("kvBytes").is_some()
+        }) {
             *entry = hit.clone();
             continue;
         }
@@ -161,6 +163,7 @@ pub(super) async fn inventory(root: &Path, base: &str) -> Result<Vec<Value>, Str
                 continue;
             }
             entry["caps"] = details["capabilities"].clone();
+            entry["kvBytes"] = json!(context::kv_bytes(&details["model_info"]));
             entry["context"] = details["model_info"]
                 .as_object()
                 .and_then(|m| m.iter().find(|(k, _)| k.ends_with(".context_length")))
@@ -188,7 +191,7 @@ pub(super) async fn inventory(root: &Path, base: &str) -> Result<Vec<Value>, Str
                 if rule["digest"] != m["digest"] {
                     rule["bench"] = Value::Null;
                 }
-                for field in ["size", "caps", "digest", "context"] {
+                for field in ["size", "caps", "digest", "context", "kvBytes"] {
                     rule[field] = m[field].clone()
                 }
             }
@@ -213,7 +216,7 @@ pub(super) async fn record_revision(root: &Path, name: &str, base: &str) -> Resu
     }
     Ok(())
 }
-pub(super) async fn release(base: &str) -> Result<(), String> {
+pub(super) async fn release(root: &Path, base: &str) -> Result<(), String> {
     let loaded = get(base, "ps").await?;
     for tag in loaded["models"]
         .as_array()
@@ -225,7 +228,7 @@ pub(super) async fn release(base: &str) -> Result<(), String> {
         if agent_active() || INFERENCE.load(Ordering::Acquire) {
             return Err("正有请求进行，未释放模型。".into());
         }
-        generate(base, tag, "release").await?;
+        generate(root, base, tag, "release").await?;
     }
     clear_chat_hold();
     Ok(())
@@ -255,7 +258,7 @@ pub(super) fn monitor(root: PathBuf) {
             }
             if full >= 3 && owned() && !agent_active() && !INFERENCE.load(Ordering::Acquire) {
                 if let Ok(_g) = take(&BUSY) {
-                    let _ = release(OWN).await;
+                    let _ = release(&root, OWN).await;
                     full = 0;
                 }
             }
