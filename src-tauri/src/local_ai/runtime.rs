@@ -13,7 +13,7 @@ struct ManagedChild {
 }
 
 #[cfg(windows)]
-fn bind_lifetime(child: &Child) -> windows::core::Result<std::os::windows::io::OwnedHandle> {
+pub(crate) fn bind_lifetime(child: &Child) -> windows::core::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::{
         core::PCWSTR,

@@ -278,6 +278,23 @@ function saveDirectModel() {
   })
 }
 
+function removeDirect(item: Provider) {
+  confirm.value = {
+    title: '删除配置「' + item.name + '」？',
+    details: [
+      '只删除桌宠保存的这条连接，不会删除客户端本身的官方登录。',
+      '如果这条配置正在使用，请先切换到其他连接。',
+    ],
+    button: '删除配置',
+    execute: async () => {
+      await request('removeDirect', { client: client.value, id: item.id })
+      await overview()
+      await loadPage()
+      notice.value = '配置已删除。'
+    },
+  }
+}
+
 function startLogin(device: boolean, label?: string) {
   void task(async () => {
     const result = await request<{ message: string }>('startLogin', { client: client.value, device, label })
@@ -636,6 +653,8 @@ onMounted(refresh)
                 <button v-if="!detail.provider.managedByClient || item.savedDirect" :disabled="busy" @click="check(item, item.inUse && !item.savedDirect)">检查</button>
                 <button v-if="item.savedDirect && !item.model && !item.inUse && !item.installed" type="button" :disabled="busy"
                   @click="directModelEditor = { id: item.id, model: '' }">补充模型 ID</button>
+                <button v-if="item.savedDirect && !item.inUse && !item.id.endsWith(':original-local')" type="button" :disabled="busy"
+                  @click="removeDirect(item)">删除</button>
                 <button v-if="!item.inUse && !item.installed" class="primary" :disabled="busy" @click="apply({ kind: item.modelChoice ? 'nativeModel' : 'provider', id: item.id })">{{ item.official ? '切回官方' : ['workbuddy', 'omp'].includes(client) ? '写入模型' : '切换' }}</button>
               </div>
             </div>

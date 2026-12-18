@@ -21,65 +21,131 @@ const messages=computed(()=>props.view?.document.conversations.filter(m=>m.sessi
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
-const pcPane=ref<HTMLElement>()
-const apps={taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell'}
+const apps={taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell',report:'读取电脑配置',command:'PowerShell 命令'}
 type App=keyof typeof apps
-const tools=ref(false),pending=ref<App>(),report=ref(''),analysis=ref(''),question=ref('')
-function closeTools(){tools.value=false;pending.value=undefined;report.value='';analysis.value='';question.value=''}
-watch(()=>props.active,on=>{if(!on)closeTools()})
-function askOpen(id:App){
-  tools.value=true
-  pending.value=id
-}
-async function launch(){
-  const id=pending.value
-  if(!id)return
+type Proposal={id:App;command:string}
+type Step=Proposal & {text:string;ok:boolean}
+type Turn={input:string;steps:Step[];reply:string;anchor:number;model?:string}
+const delegate=ref(false),pending=ref<Proposal>(),grants=ref<App[]>([]),permissionOpen=ref(false)
+const tasks=ref<Turn[]>([]),status=ref('')
+const current=computed(()=>tasks.value[tasks.value.length-1])
+let epoch=0
+function revoke(){delegate.value=false;grants.value=[];permissionOpen.value=false}
+function resetPc(){
+  ++epoch
+  revoke()
   pending.value=undefined
-  await run(async()=>{
-    const result=await call('pcTool',{id,confirmed:true})
-    info.value=apps[id]+' · '+result.text
-    if(appIntent(text.value.trim())===id)text.value=''
-    closeTools()
-  })
+  tasks.value=[]
+  info.value=''
+  error.value=''
 }
-async function inspect(prompt=''){
-  tools.value=true
-  pending.value=undefined
-  analysis.value=''
-  report.value=''
-  question.value=prompt
-  await run(async()=>{
-    const result=await call('pcTool',{id:'report'})
-    if(!props.active||!tools.value)return
-    report.value=result.text
-    if(prompt&&(/^(\/pc|\/配置)$/i.test(text.value.trim())||text.value.trim()===prompt))text.value=''
-  })
+watch([()=>props.active,()=>props.session,selected],resetPc,{flush:'sync'})
+function isApp(name:unknown):name is App{
+  return typeof name==='string'&&Object.prototype.hasOwnProperty.call(apps,name)
 }
-async function analyze(){
-  await run(async()=>{
-    const result=await call('pcTool',{id:'analyze',report:report.value,question:text.value.trim()||question.value})
-    if(!props.active||!tools.value)return
-    analysis.value=result.model+'\n'+result.text
-    await nextTick();pcPane.value?.scrollTo({top:pcPane.value.scrollHeight})
-    if(text.value.trim()){question.value=text.value.trim();text.value=''}
-  })
+function allowed(id:App){
+  return id!=='command'&&(grants.value.includes(id)||(delegate.value&&['report','notepad','calc','taskmgr'].includes(id)))
 }
-function appIntent(input:string){
-  const match=input.match(/^(?:请|麻烦|帮我|给我|咕嘎[，, ]*)*(?:打开|启动|运行)\s*(?:一下)?(任务管理器|计算器|记事本|cmd|powershell|命令提示符|命令行|命令窗(?:口)?)[吧。！! ]*$/i)
-  if(!match)return
-  return (Object.keys(apps) as App[]).find(k=>apps[k].toLowerCase()===match[1].toLowerCase())??'cmd'
-}
-async function send(){
-  const input=text.value.trim()
-  if(!input||busy.value||pending.value)return
-  if(tools.value&&report.value&&!pending.value)return analyze()
-  const app=appIntent(input)
-  if(app)return askOpen(app)
-  if(/^\/(pc|配置)$/i.test(input)||(/(看看|查|检测|分析|读取|显示|获取|告诉我|访问|列出|多少|什么|多大|剩余)/.test(input)&&/(电脑配置|硬件配置|本机配置|我的电脑|我电脑|本机硬件|本机系统|电脑的配置|我的配置|本机内存|我的内存|内存占用|磁盘空间|硬盘空间|我的显卡|我的CPU|显存还剩|剩余显存|我有多少显存)/i.test(input)&&!/(不要|禁止|别查|不许|不用)/.test(input))){
-    return inspect(input.startsWith('/')?'根据本机配置分析资源余量。':input)
+function timeline(){
+  const list=messages.value.map((m,i)=>({role:m.role,text:m.text,order:i*2+1}))
+  for(const t of tasks.value.slice(0,-1)){
+    list.push({role:'user',text:t.input,order:t.anchor*2})
+    list.push({role:'assistant',text:t.reply,order:t.anchor*2})
   }
-  closeTools()
-  await run(async()=>{const prompt=text.value;const value:ChatView=await call('send',{text:prompt});emit('received',value);emit('reaction',prompt);const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel);if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1];text.value=''})}
+  return list.sort((a,b)=>a.order-b.order).slice(-8).map(m=>({role:m.role,text:m.text.slice(0,800)}))
+}
+async function chat(input:string){
+  status.value='正在想…'
+  const value:ChatView=await call('send',{text:input})
+  emit('received',value)
+  emit('reaction',input)
+  const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel)
+  if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1]
+  text.value=''
+}
+async function advance(token:number,approved?:Proposal){
+  const t=current.value
+  if(!t||token!==epoch)return
+  while(token===epoch&&props.active){
+    if(approved){
+      const {id,command}=approved
+      status.value=id==='command'?'等待系统批准或执行…':'正在执行…'
+      const result=await call('pcTool',id==='command'?{id,command}:{id,confirmed:true})
+      if(token!==epoch)return
+      if(result.declined){t.reply='已拒绝这条命令，任务已停止。';return}
+      t.steps.push({id,command,text:String(result.text||'').slice(0,4000),ok:result.ok!==false})
+      approved=undefined
+      await nextTick()
+      history.value?.scrollTo({top:history.value.scrollHeight})
+    }
+    status.value=t.steps.length?'正在检查结果…':'正在理解任务…'
+    const plan=await call('pcTool',{id:'plan',question:t.input,steps:t.steps,history:timeline()})
+    if(token!==epoch||!props.active)return
+    if(plan.proposal==='none'&&!t.steps.length){
+      tasks.value.pop()
+      text.value=t.input
+      await chat(t.input)
+      return
+    }
+    if(plan.proposal==='answer'&&plan.answer){
+      t.reply=plan.answer
+      t.model=plan.model
+      return
+    }
+    const id=plan.proposal
+    if(!isApp(id))throw Error('没有可执行的下一步。')
+    if(t.steps.length>=6){t.reply='本轮已执行六步，已暂停。请核对结果后再继续。';return}
+    const cmd=id==='command'?String(plan.command||''):''
+    if(t.steps.some(s=>s.id===id&&s.command===cmd)){
+      t.reply='同一步骤已经执行过，已停止重复操作。请查看上方结果。'
+      return
+    }
+    const p={id,command:cmd}
+    if(id==='command'||allowed(id)){
+      if(id==='command'&&!cmd)throw Error('没有可审阅的命令，未执行。')
+      approved=p
+      continue
+    }
+    pending.value=p
+    return
+  }
+}
+function approve(remember=false){
+  const p=pending.value
+  if(!p||busy.value||!props.active)return
+  pending.value=undefined
+  if(remember&&p.id!=='command'&&!grants.value.includes(p.id))grants.value.push(p.id)
+  return run(()=>advance(epoch,p))
+}
+function decline(){
+  pending.value=undefined
+  if(current.value)current.value.reply='已拒绝这一步，后续操作已停止。'
+}
+function send(){
+  const input=text.value.trim()
+  if(!input||busy.value||pending.value||!props.active||!props.native)return
+  permissionOpen.value=false
+  if(llm.value.provider!=='ollama')return run(()=>chat(input))
+  const token=epoch
+  if(tasks.value.length>=30)tasks.value.shift()
+  tasks.value.push({input,steps:[],reply:'',anchor:messages.value.length})
+  text.value=''
+  return run(async()=>{
+    try{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight});await advance(token)}
+    catch(e){
+      if(token===epoch&&current.value?.input===input&&!current.value.steps.length){
+        tasks.value.pop()
+        text.value=input
+      }
+      throw e
+    }
+  })
+}
+const rows=computed(()=>{
+  const normal=messages.value.map((m,i)=>({order:i*2+1,m,t:undefined as Turn|undefined}))
+  const local=tasks.value.map(t=>({order:t.anchor*2,m:undefined,t}))
+  return [...normal,...local].sort((a,b)=>a.order-b.order).slice(-60)
+})
 </script>
 
 <template>
@@ -88,8 +154,8 @@ async function send(){
       <div>
         <strong>和{{petName}}聊聊</strong>
         <small>{{localLabel || (llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI'))}}</small>
-        <select class="provider" :value="selected" :disabled="busy||!native" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
-        <small>{{view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
+        <select class="provider" :value="selected" :disabled="busy||!native||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
+        <small>{{llm.provider==='ollama'?'本机任务仅在本次聊天保留，普通对话沿用同步设置':view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
       </div>
       <div class="header-actions">
         <button :disabled="busy" @click="emit('tools')">设置</button>
@@ -97,38 +163,59 @@ async function send(){
       </div>
     </header>
     <p class="mood">心情 {{Math.round(view?.document.pet.mood??70)}} · {{view?.document.pet.moodReason||'平稳陪伴'}}<small>心情随互动温和变化，之后慢慢恢复平稳。</small></p>
-    <div v-show="!tools" ref="history" class="history" aria-live="polite">
-      <p v-if="!messages.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
-      <article v-for="m in messages.slice(-60)" :key="m.id" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><p>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
-    </div>
-    <p v-if="visual?.job.state==='drawing'" class="info" role="status">企鹅正在画{{visualLabel(visual.job.kind??'sticker')}}…文字聊天可以继续。</p>
-    <div v-if="tools" ref="pcPane" class="history pc" aria-live="polite">
-      <div class="send"><strong>本机工具</strong><button :disabled="busy" @click="closeTools">返回聊天</button></div>
-      <template v-if="pending">
-        <p>确认打开 {{apps[pending]}}？</p>
-        <small>仅启动该程序，不传入聊天文字或模型生成的命令。</small>
-        <div class="pc-actions"><button @click="pending=undefined">取消</button><button class="primary" @click="launch">确认打开</button></div>
-      </template>
-      <template v-else>
-        <small>临时查看，不写入聊天记录。仅在点击本地分析时，将问题和配置交给本机 Ollama。</small>
-        <div class="pc-actions"><button :disabled="busy" @click="inspect(question)">{{report?'刷新配置':'查看电脑配置'}}</button>
-          <button v-for="(label,id) in apps" :key="id" :disabled="busy" @click="askOpen(id)">{{label}}</button>
-        </div>
-        <article v-if="report"><b>Windows · 只读查询</b><p>{{report}}</p></article>
-        <template v-if="report">
-          <small v-if="question">{{question}}</small>
-          <button v-if="llm.provider==='ollama'" class="primary" :disabled="busy" @click="analyze">{{text.trim()?'结合配置回答输入框的问题':'本地分析'}}</button>
-          <small v-else>切换到上方本机 Ollama 模型即可分析。</small>
-          <article v-if="analysis"><b>{{petName}} · 本地分析</b><p>{{analysis}}</p></article>
+    <div ref="history" class="history" aria-live="polite">
+      <p v-if="!rows.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
+      <template v-for="({m,t},i) in rows" :key="m?.id??('pc'+i)">
+        <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><p>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
+        <template v-else-if="t">
+          <article class="user"><b>你 · 本机任务</b><p>{{t.input}}</p></article>
+          <article class="pc-result">
+            <b>{{petName}} · {{t.model||'本机'}} · 不同步</b>
+            <details v-for="(step,index) in t.steps" :key="index" :open="!t.reply||!step.ok">
+              <summary>{{step.ok?'已执行':'未成功'}} · {{apps[step.id]}}</summary>
+              <pre v-if="step.command">{{step.command}}</pre>
+              <p>{{step.text}}</p>
+            </details>
+            <p>{{t.reply||(pending?'等待批准':busy?status:'任务已中断')}}</p>
+          </article>
         </template>
       </template>
     </div>
-    <form @submit.prevent="send"><textarea v-model="text" aria-label="聊天内容" :placeholder="'和'+petName+'说句话…'" rows="3" maxlength="3000" :disabled="busy||!native" @keydown.ctrl.enter.prevent="send"/><div class="send"><button type="button" :disabled="busy||!native" @click="tools?closeTools():(tools=true)">{{tools?'返回聊天':'本机工具'}}</button><small>Ctrl + Enter 发送</small><button class="primary" :disabled="busy||!native||!text.trim()||!!pending">{{busy?'处理中…':tools&&report&&!pending?'本地分析':'发送'}}</button></div></form>
+    <section v-if="pending" role="group" aria-label="操作批准" class="approval">
+      <small>本地模型建议 · 等待批准</small>
+      <strong>{{pending.id==='report'?'允许读取这台电脑的配置吗？':'允许打开'+apps[pending.id]+'吗？'}}</strong>
+      <small v-if="pending.id==='report'">运行内置只读 PowerShell 查询，读取 CPU、显卡、内存及磁盘余量。结果交给本机模型继续处理，不同步。</small>
+      <small v-else>仅启动程序，不执行聊天里的命令，不传入参数或文件。</small>
+      <div class="pc-actions">
+        <button class="primary" @click="approve(false)">批准一次</button>
+        <button v-if="pending.id!=='command'" @click="approve(true)">本次帮我批准同类操作</button>
+        <button @click="decline">拒绝</button>
+      </div>
+      <small v-if="pending.id!=='command'">代批仅限本次聊天中明确提出的同一操作，关闭聊天或切换模型后失效。</small>
+    </section>
+    <section v-else-if="permissionOpen" class="approval">
+      <strong>本次聊天的权限</strong>
+      <small>直接说出需求即可。默认逐步批准。每条 PowerShell 命令都在 Windows 对话框中单独确认，结果仅供本机模型继续处理。</small>
+      <label><input type="checkbox" v-model="delegate"> 帮我批准低风险操作</label>
+      <small>仅限配置查询、记事本、计算器和任务管理器。终端窗口需单独批准。关闭聊天或切换模型即失效。</small>
+      <small v-if="grants.length">已代批：{{grants.map(id=>apps[id]).join('、')}}</small>
+      <button v-if="tasks.length" @click="tasks=[]">清除本机任务记录</button>
+      <button v-if="grants.length||delegate" @click="revoke">撤销全部代批</button>
+    </section>
+    <form @submit.prevent="send">
+      <textarea v-model="text" aria-label="聊天内容" :placeholder="'和'+petName+'说句话，或直接说想做什么…'" :rows="pending?2:3" maxlength="3000" :disabled="busy||!native||!!pending" @keydown.ctrl.enter.prevent="send"/>
+      <div class="send" v-if="!pending">
+        <button v-if="llm.provider==='ollama'" type="button" :disabled="busy||!native" @click="permissionOpen=!permissionOpen">{{permissionOpen?'收起权限':delegate||grants.length?'帮我批准':'请求批准'}}</button>
+        <small>Ctrl + Enter 发送</small>
+        <button class="primary" :disabled="busy||!native||!text.trim()">{{busy?status||'处理中…':'发送'}}</button>
+      </div>
+    </form>
+    <p v-if="visual?.job.state==='drawing'" class="info">正在画图…</p>
     <p v-if="error" class="error" role="alert">{{error}}<small>已保存的消息会保留，输入内容仍可编辑。</small></p><p v-if="info" class="info" role="status">{{info}}</p>
   </section>
 </template>
 <style scoped>
-.pc{padding:4px 5px}.pc article{max-width:100%;margin:9px 0;font-size:12px}.pc small{margin:6px 0}.pc-actions{display:flex;flex-wrap:wrap;gap:5px;margin:9px 0}.pc-actions button{font-size:12px;padding:5px 8px}
+.approval{padding:12px;border:1px solid #a3cadf;border-radius:14px;background:#fff;display:grid;gap:6px;font-size:13px}.pc-result{max-width:100%;font-size:13px}.pc-result pre{white-space:pre-wrap;overflow-wrap:anywhere}.pc-result details{margin:8px 0}.pc-result summary{cursor:pointer;color:#246481}.pc-result button{margin-top:6px}.approval .pc-actions{margin:2px 0}.pc article{max-width:100%;margin:9px 0;font-size:12px}.pc small{margin:6px 0}.pc-actions{display:flex;flex-wrap:wrap;gap:5px;margin:9px 0}.pc-actions button{font-size:12px;padding:5px 8px}
 .header-actions{display:flex;gap:6px;align-self:flex-start}.header-actions button:first-child{font-size:12px;padding:5px 9px}
 .chat-image{margin:9px 0 0}.chat-image img{display:block;max-width:100%;max-height:240px;border-radius:11px;object-fit:contain;background:#edf6fb}.chat-image figcaption{margin-top:5px;font-size:11px;line-height:1.5;color:#40677e}
 

@@ -5,6 +5,8 @@ mod download;
 mod install;
 pub(crate) mod policy;
 mod runtime;
+#[cfg(windows)]
+pub(crate) use runtime::bind_lifetime;
 mod store;
 mod vram;
 pub fn shutdown() {

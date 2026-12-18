@@ -1088,7 +1088,11 @@ pub(super) fn list_for(client: Client, user: &Path, imported: &[Provider]) -> Va
         })
         .collect();
     let mut choices = vec![official.view()];
-    choices.extend(available.iter().map(|provider| provider.view()));
+    choices.extend(available.iter().map(|provider| {
+        let mut row = provider.view();
+        row["savedDirect"] = json!(true);
+        row
+    }));
     let active = current(client, user).and_then(|provider| Ok((provider.info()?, provider)));
     let active_view = active.as_ref().ok().map(|(info, provider)| {
         let mut view = provider.view();

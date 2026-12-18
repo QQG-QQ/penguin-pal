@@ -300,6 +300,10 @@ enum Request {
         id: String,
         model: String,
     },
+    RemoveDirect {
+        client: Client,
+        id: String,
+    },
     Inspect {
         client: Client,
     },
@@ -908,6 +912,33 @@ fn perform(
                 .find(|provider| provider.client == client && provider.id == id)
                 .ok_or("找不到这条中转配置。")?;
             provider.set_native_relay_model(&model)?;
+            save_private(&settings_path, &settings)?;
+            Ok(json!({"ok":true}))
+        }
+        Request::RemoveDirect { client, id } => {
+            let raw_id = id
+                .split_once(':')
+                .filter(|(prefix, _)| *prefix == client.id())
+                .map(|(_, value)| value)
+                .ok_or("中转编号无效。")?;
+            let listing = providers::list_for(client, &user, &settings.providers);
+            let row = listing["providers"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+                .ok_or("找不到这条已保存的配置。")?;
+            if row["inUse"] == true {
+                return Err("当前正在使用的配置不能删除，请先切换到其他配置。".into());
+            }
+            if raw_id == "original-local" {
+                return Err("本机原配置不能删除。".into());
+            }
+            let before = settings.providers.len();
+            settings
+                .providers
+                .retain(|provider| !(provider.client == client && provider.id == raw_id));
+            if settings.providers.len() == before {
+                return Err("找不到这条已保存的配置。".into());
+            }
             save_private(&settings_path, &settings)?;
             Ok(json!({"ok":true}))
         }

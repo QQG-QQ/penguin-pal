@@ -157,9 +157,70 @@ test('local PC report is temporary input and separate from user sources',async t
     const messages=JSON.parse(init.body).messages
     const input=JSON.parse(messages[1].content)
     assert.equal(input.pcReport,pcReport)
-    assert.ok(!JSON.stringify(input.sources).includes('example-123'))
-    return Response.json({message:{content:JSON.stringify({reply:'总显存为 12 GiB。',topic:'配置',analyses:[]})}})
+    assert.equal(input.sources,undefined)
+    assert.equal(JSON.parse(init.body).format,undefined)
+    return Response.json({message:{content:'总显存为 12 GiB。'}})
   })
   const result=await run({...req,pcReport,document:{}})
   assert.equal(result.reply,'总显存为 12 GiB。')
+})
+
+test('Reject command text smuggled into an action id',async t=>{
+  let action='notepad'
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    const body=JSON.parse(init.body)
+    assert.equal(body.messages[1].content,'帮我找个空白编辑器')
+    assert.ok(body.format.properties.action.enum.includes('notepad'))
+    return Response.json({message:{content:JSON.stringify({action})}})
+  })
+  const plan={...req,action:'pcPlan',prompt:'帮我找个空白编辑器'}
+  assert.deepEqual(await run(plan),{proposal:'notepad'})
+  action='cmd /c echo 1'
+  await assert.rejects(run(plan),/未执行操作/)
+  await assert.rejects(run({...plan,provider:{kind:'deepSeek'}}),/本机 Ollama/)
+})
+
+test('empty local chat reply retries without accepting unverified memories',async t=>{
+  let count=0
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    const body=JSON.parse(init.body)
+    count++
+    if(count===2)assert.deepEqual(Object.keys(body.format.properties),['reply'])
+    return Response.json({message:{content:JSON.stringify({reply:count===1?'':'你好呀',topic:'',analyses:[{sourceId:'bogus'}]})}})
+  })
+  const out=await run(req)
+  assert.equal(out.reply,'你好呀')
+  assert.deepEqual(out.analyses,[])
+})
+
+test('PC step returns the exact proposed command for native review, not a launch grant',async t=>{
+  let command='Get-Location'
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    const body=JSON.parse(init.body)
+    assert.equal(body.messages[1].content,'帮我看看当前目录')
+    return Response.json({message:{content:JSON.stringify({action:'command',command,answer:''})}})
+  })
+  const plan={...req,action:'pcPlan',prompt:'帮我看看当前目录'}
+  assert.deepEqual(await run(plan),{proposal:'command',command})
+  command='notepad.exe'
+  assert.deepEqual(await run(plan),{proposal:'notepad'})
+})
+
+test('an arbitrary installed model works when it rejects structured output',async t=>{
+  const model='thirdparty:7b'
+  let count=0
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:model}]})
+    const body=JSON.parse(init.body)
+    count++
+    if(count===1){assert.ok(body.format);return new Response('structured output unsupported',{status:400})}
+    assert.equal(body.format,undefined)
+    return Response.json({message:{content:'```json\n{"action":"report","command":"","answer":""}\n```'}})
+  })
+  const provider={...req.provider,model,policy:{models:{[model]:{caps:['completion'],window:16384}}}}
+  assert.deepEqual(await run({...req,action:'pcPlan',prompt:'帮我看看电脑配置',provider}),{proposal:'report'})
+  assert.equal(count,2)
 })

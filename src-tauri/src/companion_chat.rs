@@ -269,7 +269,7 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
-        if request.get("pcReport").is_some() && llm.provider!="ollama" {return Err("本机数据仅允许本机 Ollama 分析。请先切换到本地模型。".into())}
+        if (request.get("pcReport").is_some() || request["action"]=="pcPlan") && llm.provider!="ollama" {return Err("本机数据仅允许本机 Ollama 分析。请先切换到本地模型。".into())}
         if llm.provider=="ollama" {
             let (provider,slot)=crate::local_ai::chat(&service.chat_root()?, &llm.local_model,
                 request["action"].as_str().unwrap_or(""),request["background"]==true,request["moreBatches"]==true)?;
@@ -736,7 +736,7 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
-    if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
+    if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&window,&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
     if action.starts_with("visual") { return crate::companion_visual::dispatch(service,chat,action,data).await; }
     if action == "send" {
         chat.gate.lock().map_err(|_| "陪伴状态忙。")?.quiet = true;

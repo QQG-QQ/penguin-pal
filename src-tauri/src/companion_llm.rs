@@ -207,7 +207,6 @@ fn restrict_to_user(path: &Path) {
     let grant = format!("{}:F", user.to_string_lossy());
     let _ = std::process::Command::new("icacls")
         .arg(path)
-        .arg("/inheritance:r")
         .arg("/grant:r")
         .arg(grant)
         .creation_flags(CREATE_NO_WINDOW)
