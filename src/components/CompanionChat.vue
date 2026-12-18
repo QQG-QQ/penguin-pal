@@ -25,7 +25,7 @@ const apps={taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'
 type App=keyof typeof apps
 type Proposal={id:App;command:string}
 type Step=Proposal & {text:string;ok:boolean}
-type Turn={input:string;steps:Step[];reply:string;anchor:number;model?:string}
+type Turn={input:string;steps:Step[];reply:string;anchor:number;model?:string;turnId?:string}
 const delegate=ref(false),pending=ref<Proposal>(),grants=ref<App[]>([]),permissionOpen=ref(false)
 const tasks=ref<Turn[]>([]),status=ref('')
 const current=computed(()=>tasks.value[tasks.value.length-1])
@@ -39,7 +39,11 @@ function resetPc(){
   info.value=''
   error.value=''
 }
-watch([()=>props.active,()=>props.session,selected],resetPc,{flush:'sync'})
+watch(()=>props.active,active=>{
+  if(!active)revoke()
+  else void nextTick(()=>history.value?.scrollTo({top:history.value.scrollHeight}))
+},{flush:'sync'})
+watch([()=>props.session,selected],resetPc,{flush:'sync'})
 function isApp(name:unknown):name is App{
   return typeof name==='string'&&Object.prototype.hasOwnProperty.call(apps,name)
 }
@@ -49,6 +53,7 @@ function allowed(id:App){
 function timeline(){
   const list=messages.value.map((m,i)=>({role:m.role,text:m.text,order:i*2+1}))
   for(const t of tasks.value.slice(0,-1)){
+    if(t.turnId)continue
     list.push({role:'user',text:t.input,order:t.anchor*2})
     list.push({role:'assistant',text:t.reply,order:t.anchor*2})
   }
@@ -64,9 +69,26 @@ async function chat(input:string){
   text.value=''
 }
 async function advance(token:number,approved?:Proposal){
+  const turn=current.value
+  if(!turn||token!==epoch)return
+  try{if(!turn.reply)await nextStep(token,approved)}
+  catch(e){
+    if(token===epoch&&turn.steps.length)turn.reply='任务中断，请检查本机操作结果。'
+    throw e
+  }finally{
+    if(token===epoch&&turn.reply&&!turn.turnId){
+      const saved=await call('recordPcTurn',{session:props.session,input:turn.input,reply:turn.reply})
+      if(token===epoch){
+        turn.turnId=saved.turnId
+        emit('received',saved)
+      }
+    }
+  }
+}
+async function nextStep(token:number,approved?:Proposal){
   const t=current.value
   if(!t||token!==epoch)return
-  while(token===epoch&&props.active){
+  while(token===epoch){
     if(approved){
       const {id,command}=approved
       status.value=id==='command'?'等待系统批准或执行…':'正在执行…'
@@ -80,7 +102,7 @@ async function advance(token:number,approved?:Proposal){
     }
     status.value=t.steps.length?'正在检查结果…':'正在理解任务…'
     const plan=await call('pcTool',{id:'plan',question:t.input,steps:t.steps,history:timeline()})
-    if(token!==epoch||!props.active)return
+    if(token!==epoch)return
     if(plan.proposal==='none'&&!t.steps.length){
       tasks.value.pop()
       text.value=t.input
@@ -119,11 +141,14 @@ function approve(remember=false){
 }
 function decline(){
   pending.value=undefined
-  if(current.value)current.value.reply='已拒绝这一步，后续操作已停止。'
+  if(current.value){
+    current.value.reply='已拒绝这一步，后续操作已停止。'
+    return run(()=>advance(epoch))
+  }
 }
 function send(){
   const input=text.value.trim()
-  if(!input||busy.value||pending.value||!props.active||!props.native)return
+  if(!input||!props.session||busy.value||pending.value||!props.active||!props.native)return
   permissionOpen.value=false
   if(llm.value.provider!=='ollama')return run(()=>chat(input))
   const token=epoch
@@ -133,7 +158,7 @@ function send(){
   return run(async()=>{
     try{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight});await advance(token)}
     catch(e){
-      if(token===epoch&&current.value?.input===input&&!current.value.steps.length){
+      if(token===epoch&&current.value?.input===input&&!current.value.reply&&!current.value.steps.length){
         tasks.value.pop()
         text.value=input
       }
@@ -142,8 +167,17 @@ function send(){
   })
 }
 const rows=computed(()=>{
+  const positions=new Map(messages.value.map((m,i)=>[m.id,i]))
+  const hidden=new Set<string>()
+  const local=tasks.value.map(t=>{
+    if(t.turnId){
+      hidden.add(t.turnId+'-0')
+      hidden.add(t.turnId+'-1')
+    }
+    return {order:(positions.get(t.turnId+'-0')??t.anchor)*2,m:undefined,t}
+  })
   const normal=messages.value.map((m,i)=>({order:i*2+1,m,t:undefined as Turn|undefined}))
-  const local=tasks.value.map(t=>({order:t.anchor*2,m:undefined,t}))
+    .filter(row=>!hidden.has(row.m.id))
   return [...normal,...local].sort((a,b)=>a.order-b.order).slice(-60)
 })
 </script>
@@ -155,7 +189,7 @@ const rows=computed(()=>{
         <strong>和{{petName}}聊聊</strong>
         <small>{{localLabel || (llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI'))}}</small>
         <select class="provider" :value="selected" :disabled="busy||!native||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
-        <small>{{llm.provider==='ollama'?'本机任务仅在本次聊天保留，普通对话沿用同步设置':view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
+        <small>{{llm.provider==='ollama'?'问题与最终答复沿用同步设置。关闭后任务继续，代批撤销。':view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
       </div>
       <div class="header-actions">
         <button :disabled="busy" @click="emit('tools')">设置</button>
@@ -170,7 +204,7 @@ const rows=computed(()=>{
         <template v-else-if="t">
           <article class="user"><b>你 · 本机任务</b><p>{{t.input}}</p></article>
           <article class="pc-result">
-            <b>{{petName}} · {{t.model||'本机'}} · 不同步</b>
+            <b>{{petName}} · {{t.model||'本机'}} · 操作明细仅本机</b>
             <details v-for="(step,index) in t.steps" :key="index" :open="!t.reply||!step.ok">
               <summary>{{step.ok?'已执行':'未成功'}} · {{apps[step.id]}}</summary>
               <pre v-if="step.command">{{step.command}}</pre>
@@ -195,11 +229,11 @@ const rows=computed(()=>{
     </section>
     <section v-else-if="permissionOpen" class="approval">
       <strong>本次聊天的权限</strong>
-      <small>直接说出需求即可。默认逐步批准。每条 PowerShell 命令都在 Windows 对话框中单独确认，结果仅供本机模型继续处理。</small>
+      <small>直接说出需求即可。默认逐步批准。每条 PowerShell 命令都在 Windows 对话框中单独确认，原始输出仅在本机处理，最终答复可能包含本机信息并随对话同步。</small>
       <label><input type="checkbox" v-model="delegate"> 帮我批准低风险操作</label>
       <small>仅限配置查询、记事本、计算器和任务管理器。终端窗口需单独批准。关闭聊天或切换模型即失效。</small>
       <small v-if="grants.length">已代批：{{grants.map(id=>apps[id]).join('、')}}</small>
-      <button v-if="tasks.length" @click="tasks=[]">清除本机任务记录</button>
+      <button v-if="tasks.some(t=>t.turnId)" @click="tasks=tasks.filter(t=>!t.turnId)">清除本机操作明细</button>
       <button v-if="grants.length||delegate" @click="revoke">撤销全部代批</button>
     </section>
     <form @submit.prevent="send">
@@ -207,7 +241,7 @@ const rows=computed(()=>{
       <div class="send" v-if="!pending">
         <button v-if="llm.provider==='ollama'" type="button" :disabled="busy||!native" @click="permissionOpen=!permissionOpen">{{permissionOpen?'收起权限':delegate||grants.length?'帮我批准':'请求批准'}}</button>
         <small>Ctrl + Enter 发送</small>
-        <button class="primary" :disabled="busy||!native||!text.trim()">{{busy?status||'处理中…':'发送'}}</button>
+        <button class="primary" :disabled="busy||!native||!session||!text.trim()">{{busy?status||'处理中…':'发送'}}</button>
       </div>
     </form>
     <p v-if="visual?.job.state==='drawing'" class="info">正在画图…</p>

@@ -722,6 +722,27 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     else { response["visualIntent"]=intent; }
     Ok(response)
 }
+// Use the existing durable conversation queue. Never enqueue the tool transcript.
+fn record_pc_turn(service: &Service, data: Value) -> Result<Value, String> {
+    let session = pet_session("");
+    if data["session"] != session {
+        return Err("聊天会话已改变。".into());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let at = chrono::Utc::now().timestamp_millis();
+    let input = data["input"].as_str().filter(|v| !v.trim().is_empty()).ok_or("缺少任务问题。")?;
+    let reply = data["reply"].as_str().filter(|v| !v.trim().is_empty()).ok_or("缺少任务答复。")?;
+    for (index, role, text) in [(0, "user", input), (1, "assistant", reply)] {
+        service.record("conversation", json!({
+            "session":session, "id":format!("{id}-{index}"), "at":at,
+            "role":role, "text":text
+        }))?;
+    }
+    let mut response = result(service, None)?;
+    response["turnId"] = json!(id);
+    Ok(response)
+}
+
 #[tauri::command]
 pub async fn companion_chat(
     window: WebviewWindow,
@@ -736,6 +757,10 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
+    if action == "recordPcTurn" {
+        return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
+            .await.map_err(|_| "任务记录保存中断。".to_string())?;
+    }
     if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&window,&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
     if action.starts_with("visual") { return crate::companion_visual::dispatch(service,chat,action,data).await; }
     if action == "send" {
@@ -953,6 +978,23 @@ mod tests {
             &json!({"pending":1,"oldestPending":now-LEARNING_INTERVAL_MS}),
             now
         ));
+    }
+
+    #[test]
+    fn local_pc_turn_survives_restart_without_tool_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::new(root.path(), json!({})).unwrap();
+        let out = record_pc_turn(&service, json!({
+            "session":pet_session(""), "input":"查看配置", "reply":"已完成",
+            "steps":[{"text":"raw-private-output"}]
+        })).unwrap();
+        drop(service);
+        let restored = Service::new(root.path(), json!({})).unwrap().status().unwrap();
+        let messages = &restored["document"]["conversations"];
+        assert_eq!(messages[0]["text"], "查看配置");
+        assert_eq!(messages[1]["text"], "已完成");
+        assert_eq!(messages[1]["id"], format!("{}-1", out["turnId"].as_str().unwrap()));
+        assert!(!restored.to_string().contains("raw-private-output"));
     }
 
     #[test]

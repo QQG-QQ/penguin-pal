@@ -9,8 +9,11 @@ function mount(...plans){
  const code=readFileSync(new URL('../src/components/CompanionChat.vue',import.meta.url),'utf8').split('<script setup lang="ts">')[1].split('</script>')[0].replace(/^import .*$/gm,'')
  const js=ts.transpile(code,{target:ts.ScriptTarget.ES2022})
  const props=reactive({active:true,native:false,session:'first'})
- const calls=[]
+ const calls=[],records=[]
  const invoke=async(_, {action,payload})=>{
+   if(action==='recordPcTurn'){records.push(payload);return {turnId:'turn'+records.length}}
+   if(action==='llmGet')return {provider:'ollama',localModel:'local:1'}
+   if(action==='localChoices')return ['local:1']
    calls.push([action,payload])
    if(payload?.id==='plan'){
      const next=plans.shift()
@@ -21,12 +24,12 @@ function mount(...plans){
    if(payload?.id==='analyze')return {text:'analysis',model:'local:1'}
    return {}
  }
- const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',js+';return {text,send,approve,decline,pending,grants,delegate,revoke,tasks,current,llm,error}')
+ const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',js+';return {text,send,approve,decline,pending,grants,delegate,revoke,tasks,current,llm,error,rows}')
  const state=setup(ref,watch,computed,()=>props,()=>()=>{},invoke,nextTick)
  props.native=true
  state.llm.value={provider:'ollama',localModel:'local:1'}
  const ask=async prompt=>{state.text.value=prompt;await state.send()}
- return {...state,props,calls,ask}
+ return {...state,props,calls,ask,records}
 }
 test('the entire multiline request reaches the model, and approval resumes that request',async()=>{
  const q='分析一下我电脑配置，如果我想安装\ndeepseek-v4.1-flash本地部署，需要升级电脑什么配置'
@@ -41,14 +44,15 @@ test('the entire multiline request reaches the model, and approval resumes that 
  assert.equal(t.current.value.reply,'已完成')
  assert.equal(t.error.value,'')
  t.props.active=false
- assert.equal(t.tasks.value.length,0)
+ assert.equal(t.tasks.value.length,1)
+ assert.deepEqual(t.records,[{session:'first',input:q,reply:'已完成'}])
 })
 test('a second tool request needs its own approval and rejection stops the loop',async()=>{
  const t=mount('report','notepad')
  await t.ask('请调查并记录结果')
  await t.approve()
  assert.equal(t.pending.value.id,'notepad')
- t.decline()
+ await t.decline()
  assert.deepEqual(t.calls.map(c=>c[1].id),['plan','report','plan'])
  assert.ok(t.current.value.reply.includes('拒绝'))
 })
@@ -70,7 +74,7 @@ test('remember approval for a single action only and clear on session change',as
  assert.equal(t.calls.filter(c=>c[1].id==='notepad').length,2)
  await t.ask('打开 CMD')
  assert.equal(t.pending.value.id,'cmd')
- t.decline()
+ await t.decline()
  t.props.session='second'
  await t.ask('打开记事本')
  assert.equal(t.pending.value.id,'notepad')
@@ -82,4 +86,37 @@ test('duplicate tool steps stop, and normal chat remains available',async()=>{
  assert.equal(t.calls.filter(c=>c[1].id==='report').length,1)
  await t.ask('你好')
  assert.equal(t.calls.at(-1)[0],'send')
+})
+
+test('closing during an approved operation continues to the next approval',async()=>{
+ const t=mount('report','notepad','answer')
+ await t.ask('先查配置再打开记事本')
+ const work=t.approve(true)
+ t.props.active=false
+ await work
+ assert.equal(t.pending.value.id,'notepad')
+ assert.deepEqual(t.grants.value,[])
+ t.props.active=true
+ await nextTick()
+ await t.approve()
+ assert.equal(t.records.length,1)
+ t.props.view={document:{conversations:[
+   {session:'first',role:'user',id:'turn1-0',text:'先查配置再打开记事本'},
+   {session:'first',role:'assistant',id:'turn1-1',text:'已完成'}
+ ]}}
+ assert.equal(t.rows.value.length,1)
+ t.tasks.value=[]
+ assert.equal(t.rows.value.length,2)
+ assert.equal(t.rows.value[1].m.text,'已完成')
+ assert.equal(t.records[0].reply,'已完成')
+})
+test('a direct local answer completes while hidden and is recorded once',async()=>{
+ const t=mount('answer')
+ const work=t.ask('继续分析')
+ t.props.active=false
+ await work
+ assert.equal(t.records.length,1)
+ t.props.active=true
+ await nextTick()
+ assert.equal(t.current.value.reply,'已完成')
 })
