@@ -45,6 +45,10 @@ async function agent(op:string,extra:Record<string,unknown>={}){
   if(before!==value.job?.version){await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}
 }
 function act(op:string,extra:Record<string,unknown>={}){return run(()=>agent(op,extra))}
+function delegateRoutine(){
+  const enabled=!state.value.delegate
+  return act('policy',{delegate:enabled,web:state.value.web==='off'?'off':enabled?'auto':'ask'})
+}
 function revoke(){permissionOpen.value=false;return agent('revoke').catch(e=>error.value=String(e))}
 watch(()=>props.active, (active,_,cleanup)=>{
   if(!props.native)return
@@ -129,15 +133,15 @@ function send(queue=false){
     </section>
     <section v-else-if="permissionOpen" class="approval">
       <label>联网工具<select :value="state.web" @change="act('policy',{web:($event.target as HTMLSelectElement).value,delegate:state.delegate})"><option value="ask">逐次批准</option><option value="auto">帮我批准</option><option value="off">关闭</option></select></label>
-      <small>联网代批限首步和搜索结果中的网址。关闭联网工具不限制单独批准的终端命令。</small>
-      <label><input type="checkbox" :checked="state.delegate" @change="act('policy',{delegate:!state.delegate,web:state.web})">代批配置查询、记事本、计算器及任务管理器</label>
-      <small>关闭聊天撤销代批，任务继续。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
+      <label><input type="checkbox" :checked="state.delegate" @change="delegateRoutine">帮我批准常规操作</label>
+      <small>代批常用应用、复核和基础查询。本地模型还可查询硬件、读取明确指定的源码和目录。开启时一并代批公开搜索和结果链接，保留已关闭的联网设置。</small>
+      <small>隐私数据、文件修改、桌面控制和影响不明确的命令仍会询问。关闭聊天撤销代批。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
       <button @click="revoke">撤销代批</button>
     </section>
     <form @submit.prevent="send()">
       <textarea v-model="text" aria-label="聊天内容" :placeholder="activeJob?'补充要求，或加入队列…':'直接说出你的需求…'" rows="2" maxlength="3000" :disabled="busy||!native" @keydown.ctrl.enter.prevent="send()"/>
       <div class="send">
-        <button type="button" :disabled="!!pending" @click="permissionOpen=!permissionOpen">{{state.web==='off'?'联网已关':state.delegate||state.grants.length||state.web==='auto'?'帮我批准':'请求批准'}}</button>
+        <button type="button" :disabled="!!pending" @click="permissionOpen=!permissionOpen">{{state.delegate?(state.web==='auto'?'帮我批准':state.web==='off'?'常规代批 · 联网已关':'常规代批'):state.grants.length?'部分代批':state.web==='auto'?'联网代批':state.web==='off'?'联网已关':'请求批准'}}</button>
         <button type="button" v-if="state.busy&&job?.state!=='saving'" @click="act('stop')">停止</button>
         <button type="button" v-if="activeJob" :disabled="!text.trim()" @click="send(true)">排队</button>
         <button class="primary" :disabled="busy||!native||!session||!text.trim()||job?.state==='saving'">{{activeJob?'追加要求':'发送'}}</button>

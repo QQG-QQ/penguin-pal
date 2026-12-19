@@ -39,6 +39,104 @@ fn web(k: &str) -> bool {
 fn low(k: &str) -> bool {
     matches!(k, "report" | "calc" | "taskmgr" | "notepad")
 }
+fn basic_query(cmd: &str) -> bool {
+    matches!(
+        cmd.trim().to_ascii_lowercase().as_str(),
+        "get-date"
+            | "get-location"
+            | "get-timezone"
+            | "get-culture"
+            | "get-uiculture"
+            | "get-host"
+            | "get-random"
+    )
+}
+fn public_query(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    !query.is_empty()
+        && query.chars().count() <= 120
+        && query
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .-+()".contains(c))
+        && ![
+            "密码",
+            "密钥",
+            "身份证",
+            "手机号",
+            "住址",
+            "口令",
+            "token",
+            "secret",
+            "password",
+            "cookie",
+            "apikey",
+            "api key",
+            "sk-",
+        ]
+        .iter()
+        .any(|v| lower.contains(v))
+        && !query
+            .split_whitespace()
+            .any(|v| v.is_ascii() && v.len() > 32)
+        && !query
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|v| v.len() >= 7)
+}
+fn named_source(input: &str, arg: &str, list: bool) -> bool {
+    let path = Path::new(arg);
+    if !input.contains(arg)
+        || !path.is_absolute()
+        || !matches!(path.components().next(),Some(std::path::Component::Prefix(pre)) if matches!(pre.kind(),std::path::Prefix::Disk(_)))
+        || arg.chars().skip(2).any(|c| c == ':')
+    {
+        return false;
+    }
+    if path.ancestors().any(|p| p.is_symlink())
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let lower = arg.to_lowercase();
+    if [
+        "secret",
+        "credential",
+        "password",
+        "token",
+        "appdata",
+        "密钥",
+        "隐私",
+        "密码",
+    ]
+    .iter()
+    .any(|v| lower.contains(v))
+        || lower.split(['\\', '/']).any(|part| part.starts_with('.'))
+    {
+        return false;
+    }
+    if list {
+        return path.parent().is_some() && path.is_dir();
+    }
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("rs" | "vue" | "ts" | "js" | "mjs" | "py" | "css" | "md" | "cpp" | "h" | "java")
+    ) && path.is_file()
+}
+fn repeated_web(j: &Value, k: &str, arg: &str) -> bool {
+    web(k)
+        && j["steps"].as_array().into_iter().flatten().any(|v| {
+            v["ok"] == true
+                && v["id"] == k
+                && if k == "search" {
+                    s(&v["command"])
+                        .split_whitespace()
+                        .eq(arg.split_whitespace())
+                } else {
+                    s(&v["command"]) == arg
+                }
+        })
+}
 fn write(root: &Path, v: &Value) -> R<()> {
     let bytes = dpapi::protect(&serde_json::to_vec(v).map_err(|_| "任务编码失败")?)
         .ok_or("无法加密任务")?;
@@ -85,20 +183,54 @@ impl State {
     fn auto(&self, p: &Value) -> bool {
         let k = s(&p["proposal"]);
         let steps = self.job["steps"].as_array().unwrap();
+        let arg = s(&p["command"]);
+        let local = self.job["provider"] == "ollama";
+        let clean = steps.iter().all(|v| {
+            matches!(
+                s(&v["id"]),
+                "report" | "calc" | "notepad" | "taskmgr" | "search" | "readWeb" | "review"
+            )
+        });
         if web(k) {
-            return self.web == "auto"
-                && (steps.is_empty()
-                    || k == "readWeb"
-                        && steps.iter().any(|v| {
-                            v["id"] == "search"
-                                && v["links"]
-                                    .as_array()
-                                    .is_some_and(|a| a.contains(&p["command"]))
+            if self.web != "auto" {
+                return false;
+            }
+            if k == "search" {
+                return clean
+                    && public_query(arg)
+                    && (steps.is_empty()
+                        || arg.split_whitespace().all(|word| {
+                            s(&self.job["input"])
+                                .to_lowercase()
+                                .contains(&word.to_lowercase())
                         }));
+            }
+            return web_tools::page_url(arg)
+                .is_ok_and(|u| u.query().is_none() && u.fragment().is_none())
+                && (s(&self.job["input"]).contains(arg)
+                    || steps.iter().any(|v| {
+                        v["id"] == "search"
+                            && v["ok"] == true
+                            && v["links"]
+                                .as_array()
+                                .is_some_and(|l| l.contains(&p["command"]))
+                    }));
         }
-        low(k)
-            && (self.delegate || self.grants.iter().any(|x| x == k))
-            && steps.iter().all(|v| low(s(&v["id"])))
+        if low(k) {
+            return (self.delegate || self.grants.iter().any(|g| g == k))
+                && (k != "report" || local || self.grants.iter().any(|g| g == k));
+        }
+        if !self.delegate {
+            return false;
+        }
+        match k {
+            "review" => true,
+            "command" => basic_query(arg),
+            "readFile" | "listFiles" => {
+                local && named_source(s(&self.job["input"]), arg, k == "listFiles")
+            }
+            _ => false,
+        }
     }
     fn check(&self) -> R<()> {
         if self.stop.load(Ordering::SeqCst) {
@@ -200,6 +332,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
             return Err("补充内容过长".into());
         }
         a.job["input"] = json!(updated);
+        a.job["avoid"] = Value::Null;
         a.job["pending"] = Value::Null;
         a.persist()?;
         if a.running {
@@ -351,6 +484,11 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     if worker.is_some() {
         tools.clear()
     }
+    if j["avoid"] == "answer" {
+        tools.clear()
+    } else if let Some(skip) = j["avoid"].as_str() {
+        tools.retain(|v| *v != skip)
+    }
     let mut document = json!({});
     if j["provider"] == "codex" {
         document["brain"]["config"]["model"] =
@@ -358,7 +496,7 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     }
     bridge(
         service,
-        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
     )
 }
 fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> R<()> {
@@ -438,6 +576,15 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             if k == "command" {
                 pc_tools::validated_command(s(&p["command"]))?;
             }
+            if repeated_web(&j, &k, s(&p["command"])) {
+                a.job["avoid"] = if j["avoid"].is_string() {
+                    json!("answer")
+                } else {
+                    json!(k)
+                };
+                a.persist()?;
+                continue;
+            }
             if web(&k) {
                 let cfg = web_tools::settings(&root, None)?;
                 p["revision"] = cfg["revision"].clone();
@@ -463,6 +610,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             {
                 return Err("重复操作已暂停，请补充要求。".into());
             }
+            a.job["avoid"] = Value::Null;
             if !a.auto(&p) {
                 p["nonce"] = json!(id());
                 a.job["pending"] = p;
@@ -550,7 +698,7 @@ mod tests {
         let mut a = State {
             delegate: true,
             web: "auto".into(),
-            job: json!({"steps":[]}),
+            job: json!({"steps":[],"provider":"ollama","input":"DeepSeek 参数"}),
             ..Default::default()
         };
         let auto =
@@ -560,9 +708,25 @@ mod tests {
         ] {
             assert!(!auto(&a, k))
         }
-        assert!(auto(&a, "search") && auto(&a, "report"));
-        a.job["steps"] = json!([{"id":"search","links":["https://example.org"]}]);
-        assert!(!auto(&a, "report") && !auto(&a, "search") && auto(&a, "readWeb"));
+        let search = |q: &str| json!({"proposal":"search","command":q});
+        assert!(a.auto(&search("DeepSeek 参数")) && auto(&a, "report"));
+        assert!(!a.auto(&search("me@example.com")));
+        assert!(!a.auto(&search("token abc")));
+        assert!(basic_query("Get-Date"));
+        assert!(!basic_query("Get-Date; Write-Output 1"));
+        assert!(!basic_query("Get-Content private.txt"));
+        a.job["steps"] = json!([{"id":"search","ok":true,"command":"DeepSeek 参数","links":["https://example.org"]}]);
+        assert!(repeated_web(&a.job, "search", "DeepSeek  参数"));
+        assert!(!repeated_web(&a.job, "search", "DeepSeek 显存"));
+        assert!(a.auto(&search("DeepSeek")));
+        assert!(!a.auto(&search("private data")));
+        a.web = "off".into();
+        assert!(!a.auto(&search("DeepSeek")));
+        a.web = "auto".into();
+        a.job["provider"] = json!("deepseek");
+        assert!(!auto(&a, "report"));
+        a.job["provider"] = json!("ollama");
+        assert!(auto(&a, "report") && !auto(&a, "search") && auto(&a, "readWeb"));
         assert!(!a.auto(&json!({"proposal":"readWeb","command":"https://other.example"})));
     }
     #[test]

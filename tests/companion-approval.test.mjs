@@ -15,7 +15,7 @@ function mount(provider){
    calls.push(payload)
    return {job:{id:'j',state:'pending',pending:{nonce:'n'}},grants:[]}
  }
- const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',ts.transpile(code,{target:ts.ScriptTarget.ES2022})+';return {text,send,act,llm,revoke}')
+ const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',ts.transpile(code,{target:ts.ScriptTarget.ES2022})+';return {text,send,act,llm,revoke,delegateRoutine,state}')
  const t=setup(ref,watch,computed,()=>props,()=>()=>{},invoke,nextTick)
  t.llm.value={provider}
  return {...t,props,calls}
@@ -156,4 +156,25 @@ test('parallel agents overlap, see only their assignment and cannot redirect edi
  const result=await run({action:'agentPlan',provider:cloud,files})
  assert.equal(peak,2)
  assert.deepEqual(result.edits.map(v=>v.path),['alpha.txt','beta.txt'])
+})
+test('routine delegation includes web unless explicitly disabled',async()=>{
+ const t=mount('ollama')
+ await nextTick()
+ await t.delegateRoutine()
+ assert.equal(t.calls.at(-1).web,'auto')
+ assert.equal(t.calls.at(-1).delegate,true)
+ t.state.value.web='off'
+ await t.delegateRoutine()
+ assert.equal(t.calls.at(-1).web,'off')
+})
+test('repeat recovery keeps evidence and offers reading or answering',async t=>{
+ const steps=[{id:'search',ok:true,text:'evidence',command:'DeepSeek'}]
+ t.mock.method(globalThis,'fetch',async(_,opts)=>{
+   const b=JSON.parse(opts.body)
+   assert.match(b.messages[1].content,/evidence/)
+   assert.ok(!b.tools.some(v=>v.function.name==='search'))
+   return Response.json({choices:[{message:{content:JSON.stringify({action:'answer',answer:'参考已有结果'})}}]})
+ })
+ const r=await plan({...base,steps,provider:cloud,recovery:'search',tools:['report','readWeb']})
+ assert.equal(r.proposal,'answer')
 })
