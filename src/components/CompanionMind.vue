@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
 import {mindConfig,emotionLabels,moodFace,type MindConfig} from '../lib/companionMind'
 import type {ChatRuntime,ChatView,SyncView} from '../lib/companionSync'
@@ -161,6 +162,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <input v-else v-model="codexModel" maxlength="100" placeholder="留空则沿用 Codex CLI 当前模型" :disabled="busy||!native"/>
       </label>
       <small>聊天、记忆整理和主动搭话使用这里保存的模型。</small>
+      <WebSettings v-if="native"/>
       <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
     </div>
     <div v-if="tab==='outreach'">

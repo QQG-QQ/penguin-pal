@@ -96,6 +96,13 @@ export class Rpc {
 }
 const disabled=['hooks','apps','plugins','memories','shell_tool','unified_exec','code_mode','computer_use','browser_use','browser_use_external','image_generation','multi_agent','multi_agent_v2']
 export async function run(request,{factory}={}){
+  const agent=request.action==='agentPlan'
+  const adapter=agent?await import('./agent-plan.mjs'):null
+  const child=r=>run(r,{factory})
+  if(agent&&request.files)return adapter.editors(request,child)
+  if(agent&&request.provider)return adapter.plan(request)
+  const planning=agent?adapter.context(request,request.context||16384):null
+  if(planning?.compress)return adapter.summarize(request,planning.compress,request.pinned,request.context||16384,child)
   if(request.pcReport||request.action==='pcPlan'||request.action==='pcAnalysis'){
     if(request.provider?.kind!=='ollama')throw Error('本机工具只允许本机 Ollama 处理。')
     return ollama(request,'','')
@@ -152,7 +159,7 @@ let extra='context.knownFacts列出已有事实键：同一属性必须沿用已
     const activeConfig=configResult.config??{}
     const followsCli=Boolean(activeConfig.model||(activeConfig.model_provider&&activeConfig.model_provider!=='openai'))
     const model=request.document?.brain?.config?.model?.trim()||(followsCli?'':'gpt-6.1-sol')
-    const {thread}=await rpc.request('thread/start',{ephemeral:true,cwd:request.cwd,approvalPolicy:'never',sandbox:'read-only',baseInstructions:instruction+'\n'+extra+(tone?'\n'+tone:''),developerInstructions:instruction+'\n'+extra,config:{mcp_servers:mcp},...(model?{model}:{})})
+    const {thread}=await rpc.request('thread/start',{ephemeral:true,cwd:request.cwd,approvalPolicy:'never',sandbox:'read-only',baseInstructions:planning?.system||instruction+'\n'+extra+(tone?'\n'+tone:''),developerInstructions:planning?.system||instruction+'\n'+extra,config:{mcp_servers:mcp},...(model?{model}:{})})
     let resolveTurn,rejectTurn
     const completed=new Promise((resolve,reject)=>{resolveTurn=resolve;rejectTurn=reject})
     completed.catch(()=>{}) // Notifications can fail before turn/start returns.
@@ -170,10 +177,11 @@ let extra='context.knownFacts列出已有事实键：同一属性必须沿用已
     }
     rpc.listeners.add(listener)
     try{
-      const {recalled,mood,input}=prepareInput(request,sources)
-      await rpc.request('turn/start',{threadId:thread.id,approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false},outputSchema:resultSchema,input:[{type:'text',text:input}]})
+      const {recalled,mood,input}=planning||prepareInput(request,sources)
+      await rpc.request('turn/start',{threadId:thread.id,approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false},outputSchema:planning?.schema||resultSchema,input:[{type:'text',text:input}]})
       await completed
       let output;try{output=JSON.parse(replies.at(-1)??'')}catch{throw Error('模型没有返回有效的陪伴数据')}
+      if(agent)return adapter.normalize(output,planning.choices,model)
       const validated=validateResult(output,sources,request.action==='reply'&&request.learnExperiences===true)
       if(request.action==='analysis'&&(validated.analyses.length!==sources.length||sources.some(s=>!validated.analyses.some(a=>a.sourceId===s.id))))throw Error('这批对话未完整整理，已保留待重试')
       return {...validated,recallReport:recalled.report,usedMoodEventId:request.action==='analysis'?'':mood.eventId,moodText:request.action==='analysis'?'':mood.text}

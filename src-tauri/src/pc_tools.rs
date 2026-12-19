@@ -75,7 +75,7 @@ fn report() -> Result<String, String> {
     }
     Ok(text)
 }
-fn validated_command(raw: &str) -> Result<&str, String> {
+pub(super) fn validated_command(raw: &str) -> Result<&str, String> {
     let line = raw.trim();
     if line.is_empty() || line.chars().count()>480 || line.chars().any(|c|
         c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')) {
@@ -112,6 +112,9 @@ fn confirm_command(_: &WebviewWindow, _: &str, _: &std::path::Path) -> Result<bo
 }
 
 fn run_once(line: &str, dir: &std::path::Path) -> Result<Value, String> {
+    controlled(line,dir,&AtomicBool::new(false),60)
+}
+pub(super) fn controlled(line:&str,dir:&std::path::Path,stop:&AtomicBool,seconds:u64)->Result<Value,String>{
     use std::io::Read;
     let line = validated_command(line)?;
     let mut cmd = Command::new(system_dir()?.join("WindowsPowerShell/v1.0/powershell.exe"));
@@ -160,7 +163,7 @@ fn run_once(line: &str, dir: &std::path::Path) -> Result<Value, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < Duration::from_secs(60) => {
+            Ok(None) if !stop.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(seconds) => {
                 std::thread::sleep(Duration::from_millis(80))
             }
             _ => {
@@ -223,7 +226,9 @@ pub(super) fn dispatch(
         )?;
         if matches!(plan["proposal"].as_str(), Some("search"|"readWeb")) {
             if !web {return Err("联网已关闭。".into())}
-            return Ok(plan);
+            let cfg=web_tools::settings(&service.chat_root()?,None)?;
+            let label=if plan["proposal"]=="search"{"searchLabel"}else{"readLabel"};
+            return Ok(json!({"proposal":plan["proposal"],"command":plan["command"],"routes":cfg[label],"revision":cfg["revision"]}));
         }
         if plan["proposal"] == "answer" {
             return Ok(plan);
@@ -237,6 +242,10 @@ pub(super) fn dispatch(
             json!({"proposal":if action=="report"||program(action).is_some(){action}else{"none"}}),
         );
     }
+    simple(service,chat,data)
+}
+pub(super) fn simple(service:&Service,chat:&ChatService,data:Value)->Result<Value,String>{
+    let id=data["id"].as_str().ok_or("请选择工具")?;
     if id == "report" {
         if data["confirmed"] != true {
             return Err("请先批准本机只读查询".into());

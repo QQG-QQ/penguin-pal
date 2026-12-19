@@ -21,185 +21,52 @@ const messages=computed(()=>props.view?.document.conversations.filter(m=>m.sessi
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
-const webMode=ref<'ask'|'auto'|'off'>('ask')
-const isWeb=(id:string)=>id==='search'||id==='readWeb'
-const apps={search:'Bing 搜索',readWeb:'读取网页',taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell',report:'读取电脑配置',command:'PowerShell 命令'}
-type App=keyof typeof apps
-type Proposal={id:App;command:string}
-type Step=Proposal & {text:string;ok:boolean;links?:string[]}
-type Turn={input:string;steps:Step[];reply:string;anchor:number;model?:string;turnId?:string}
-const delegate=ref(false),pending=ref<Proposal>(),grants=ref<App[]>([]),permissionOpen=ref(false)
-const tasks=ref<Turn[]>([]),status=ref('')
-const current=computed(()=>tasks.value[tasks.value.length-1])
-let epoch=0
-function revoke(){
-  if(webMode.value==='auto')webMode.value='ask'
-  delegate.value=false;grants.value=[];permissionOpen.value=false}
-function resetPc(){
-  ++epoch
-  revoke()
-  pending.value=undefined
-  tasks.value=[]
-  info.value=''
-  error.value=''
-}
-watch(()=>props.active,active=>{
-  if(!active)revoke()
-  else void nextTick(()=>history.value?.scrollTo({top:history.value.scrollHeight}))
-},{flush:'sync'})
-watch([()=>props.session,selected],resetPc,{flush:'sync'})
-function isApp(name:unknown):name is App{
-  return typeof name==='string'&&Object.prototype.hasOwnProperty.call(apps,name)
-}
-function allowed(id:App,target:string){
-  const steps=current.value?.steps??[]
-  if(isWeb(id)){
-    if(webMode.value!=='auto'||!props.active)return false
-    if(!steps.length)return true
-    return id==='readWeb'&&steps.some(s=>s.id==='search'&&s.links?.includes(target))
+const state=ref<any>({web:'ask',grants:[]}),permissionOpen=ref(false)
+const job=computed(()=>state.value.job)
+const pending=computed(()=>job.value?.pending)
+const activeJob=computed(()=>job.value&&job.value.state!=='done')
+const rows=computed(()=>messages.value.slice(-60))
+const apps:Record<string,string>={search:'联网搜索',readWeb:'读取网页',taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell',report:'读取电脑配置',command:'执行 PowerShell',readFile:'读取文件',listFiles:'列出目录',patch:'修改文件',undo:'撤销修改',desktop:'桌面控件',browser:'浏览器',parallel:'并行读取并生成补丁',applyBatch:'写入并行修改',review:'独立复核',skill:'载入技能',mcp:'运行 MCP 服务'}
+const labels:Record<string,string>={planning:'正在规划',pending:'等待批准',executing:'正在执行',saving:'正在生成并保存答复',paused:'已暂停',done:'已完成'}
+let serial=0,lastDone='',lastId=''
+async function agent(op:string,extra:Record<string,unknown>={}){
+  const n=++serial
+  const value=await call('agent',{op,id:job.value?.id??null,nonce:pending.value?.nonce,...extra})
+  if(n!==serial)return
+  const before=job.value?.version
+  state.value=value
+  if(value.job&&(value.job.state==='done'&&value.job.id!==lastDone||lastId&&value.job.id!==lastId)){
+    const refreshed=await call('agent',{op:'refresh'})
+    emit('received',refreshed)
+    emit('reaction',value.job.input)
+    if(value.job.state==='done')lastDone=value.job.id
   }
-  if(steps.some(s=>isWeb(s.id)))return false
-  return id!=='command'&&(grants.value.includes(id)||(delegate.value&&['report','notepad','calc','taskmgr'].includes(id)))
+  lastId=value.job?.id||''
+  if(before!==value.job?.version){await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}
 }
-function timeline(){
-  const list=messages.value.map((m,i)=>({role:m.role,text:m.text,order:i*2+1}))
-  for(const t of tasks.value.slice(0,-1)){
-    if(t.turnId)continue
-    list.push({role:'user',text:t.input,order:t.anchor*2})
-    list.push({role:'assistant',text:t.reply,order:t.anchor*2})
+function act(op:string,extra:Record<string,unknown>={}){return run(()=>agent(op,extra))}
+function revoke(){permissionOpen.value=false;return agent('revoke').catch(e=>error.value=String(e))}
+watch(()=>props.active, (active,_,cleanup)=>{
+  if(!props.native)return
+  if(!active)return
+  let stopped=false,timer:ReturnType<typeof setTimeout>
+  async function poll(){
+    try{if(!busy.value)await agent('status')}catch(e){error.value=String(e)}
+    if(!stopped)timer=setTimeout(poll,state.value.busy?600:2400)
   }
-  return list.sort((a,b)=>a.order-b.order).slice(-8).map(m=>({role:m.role,text:m.text.slice(0,800)}))
-}
-async function chat(input:string){
-  status.value='正在想…'
-  const value:ChatView=await call('send',{text:input})
-  emit('received',value)
-  emit('reaction',input)
-  const actual=localChoices.value.find(c=>c[0]===(value as ChatView & {localModel?:string}).localModel)
-  if(actual&&selected.value==='penguin-auto')info.value='本轮使用 '+actual[1]
-  text.value=''
-}
-async function advance(token:number,approved?:Proposal){
-  const turn=current.value
-  if(!turn||token!==epoch)return
-  try{if(!turn.reply)await nextStep(token,approved)}
-  catch(e){
-    if(token===epoch&&turn.steps.length)turn.reply='任务中断，请检查本机操作结果。'
-    throw e
-  }finally{
-    if(token===epoch&&turn.reply&&!turn.turnId){
-      const saved=await call('recordPcTurn',{session:props.session,input:turn.input,reply:turn.reply})
-      if(token===epoch){
-        turn.turnId=saved.turnId
-        emit('received',saved)
-      }
-    }
-  }
-}
-async function nextStep(token:number,approved?:Proposal){
-  const t=current.value
-  if(!t||token!==epoch)return
-  while(token===epoch){
-    if(approved){
-      const {id,command}=approved
-      status.value=isWeb(id)?apps[id]+'…':id==='command'?'等待系统批准或执行…':'正在执行…'
-      const result=await call('pcTool',id==='command'?{id,command}:isWeb(id)?{id,command,confirmed:true}:{id,confirmed:true})
-      if(token!==epoch)return
-      if(result.declined){t.reply='已拒绝这条命令，任务已停止。';return}
-      t.steps.push({id,command,links:result.links,text:String(result.text||'').slice(0,4000),ok:result.ok!==false})
-      approved=undefined
-      await nextTick()
-      history.value?.scrollTo({top:history.value.scrollHeight})
-    }
-    status.value=t.steps.length?'正在检查结果…':'正在理解任务…'
-    const plan=await call('pcTool',{id:'plan',question:t.input,web:webMode.value!=='off',steps:t.steps.map(({id,command,text,ok})=>({id,command,text,ok})),history:timeline()})
-    if(token!==epoch)return
-    if(plan.proposal==='none'&&!t.steps.length){
-      tasks.value.pop()
-      text.value=t.input
-      await chat(t.input)
-      return
-    }
-    if(plan.proposal==='answer'&&plan.answer){
-      const sources=new Map<string,string>()
-      for(const step of t.steps){
-        if(step.ok)for(const link of step.links??[]){
-          if(step.id==='readWeb'||!sources.has(link))sources.set(link,step.id==='readWeb'?'已读取':'搜索摘要')
-        }
-      }
-      const refs=[...sources].sort((a,b)=>Number(a[1]!=='已读取')-Number(b[1]!=='已读取')).slice(0,5)
-      t.reply=plan.answer+(refs.length?'\n\n来源\n'+refs.map(([url,label])=>label+' · '+url).join('\n'):'')
-      t.model=plan.model
-      return
-    }
-    const id=plan.proposal
-    if(!isApp(id))throw Error('没有可执行的下一步。')
-    if(t.steps.length>=6){t.reply='本轮已执行六步，已暂停。请核对结果后再继续。';return}
-    if(isWeb(id)&&webMode.value==='off'){t.reply='联网已关闭，本次未访问网络。';return}
-    const cmd=id==='command'||isWeb(id)?String(plan.command||''):''
-    if(t.steps.some(s=>s.id===id&&s.command===cmd)){
-      t.reply='同一步骤已经执行过，已停止重复操作。请查看上方结果。'
-      return
-    }
-    const p={id,command:cmd}
-    if(id==='command'||allowed(id,cmd)){
-      if(id==='command'&&!cmd)throw Error('没有可审阅的命令，未执行。')
-      approved=p
-      continue
-    }
-    pending.value=p
-    return
-  }
-}
-function approve(remember=false){
-  const p=pending.value
-  if(!p||busy.value||!props.active)return
-  pending.value=undefined
-  if(remember&&isWeb(p.id))webMode.value='auto'
-  else if(remember&&p.id!=='command'&&!grants.value.includes(p.id))grants.value.push(p.id)
-  return run(()=>advance(epoch,p))
-}
-function decline(){
-  pending.value=undefined
-  if(current.value){
-    current.value.reply='已拒绝这一步，后续操作已停止。'
-    return run(()=>advance(epoch))
-  }
-}
-function send(){
+  void poll()
+  cleanup(()=>{stopped=true;clearTimeout(timer);void revoke()})
+},{immediate:true})
+watch(selected,()=>{if(props.native)void revoke()})
+function send(queue=false){
   const input=text.value.trim()
-  if(!input||!props.session||busy.value||pending.value||!props.active||!props.native)return
+  if(!input||!props.active||!props.native||!props.session||busy.value)return
   permissionOpen.value=false
-  if(llm.value.provider!=='ollama')return run(()=>chat(input))
-  const token=epoch
-  if(tasks.value.length>=30)tasks.value.shift()
-  tasks.value.push({input,steps:[],reply:'',anchor:messages.value.length})
-  text.value=''
   return run(async()=>{
-    try{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight});await advance(token)}
-    catch(e){
-      if(token===epoch&&current.value?.input===input&&!current.value.reply&&!current.value.steps.length){
-        tasks.value.pop()
-        text.value=input
-      }
-      throw e
-    }
+    await agent(queue?'queue':activeJob.value?'append':'start',{input})
+    if(text.value.trim()===input)text.value=''
   })
 }
-const rows=computed(()=>{
-  const positions=new Map(messages.value.map((m,i)=>[m.id,i]))
-  const hidden=new Set<string>()
-  const local=tasks.value.map(t=>{
-    if(t.turnId){
-      hidden.add(t.turnId+'-0')
-      hidden.add(t.turnId+'-1')
-    }
-    return {order:(positions.get(t.turnId+'-0')??t.anchor)*2,m:undefined,t}
-  })
-  const normal=messages.value.map((m,i)=>({order:i*2+1,m,t:undefined as Turn|undefined}))
-    .filter(row=>!hidden.has(row.m.id))
-  return [...normal,...local].sort((a,b)=>a.order-b.order).slice(-60)
-})
 </script>
 
 <template>
@@ -208,8 +75,8 @@ const rows=computed(()=>{
       <div>
         <strong>和{{petName}}聊聊</strong>
         <small>{{localLabel || (llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI'))}}</small>
-        <select class="provider" :value="selected" :disabled="busy||!native||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
-        <small>{{llm.provider==='ollama'?'问题与最终答复沿用同步设置。关闭后任务继续，代批撤销。':view?.mode==='server'?'对话与陪伴状态自动同步':'对话与陪伴状态保存在本机'}}</small>
+        <select class="provider" :value="selected" :disabled="busy||!native||!!state.busy||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
+        <small>{{llm.provider==='ollama'?'本地推理 · 问答沿用同步设置':'云端推理 · 历史和获准的工具结果会发给服务商'}}</small>
       </div>
       <div class="header-actions">
         <button :disabled="busy" @click="emit('tools')">设置</button>
@@ -219,59 +86,61 @@ const rows=computed(()=>{
     <p class="mood">心情 {{Math.round(view?.document.pet.mood??70)}} · {{view?.document.pet.moodReason||'平稳陪伴'}}<small>心情随互动温和变化，之后慢慢恢复平稳。</small></p>
     <div ref="history" class="history" aria-live="polite">
       <p v-if="!rows.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
-      <template v-for="({m,t},i) in rows" :key="m?.id??('pc'+i)">
+      <template v-for="m in rows" :key="m.id">
         <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><p>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
-        <template v-else-if="t">
-          <article class="user"><b>你 · 本机任务</b><p>{{t.input}}</p></article>
-          <article class="pc-result">
-            <b>{{petName}} · {{t.model||'本机'}} · 操作明细仅本机</b>
-            <details v-for="(step,index) in t.steps" :key="index" :open="!t.reply||!step.ok">
-              <summary>{{step.ok?'已执行':'未成功'}} · {{apps[step.id]}}</summary>
-              <pre v-if="step.command">{{step.command}}</pre>
-              <p>{{step.text}}</p>
-            </details>
-            <p>{{t.reply||(pending?'等待批准':busy?status:'任务已中断')}}</p>
-          </article>
-        </template>
       </template>
+      <article v-if="activeJob" class="user"><p>{{job.input}}</p></article>
+      <article v-if="job" class="pc-result">
+        <b>{{job.model||job.provider}} · {{labels[job.state]}} · {{job.steps.length}} 步 {{job.size?' · 窗口 '+job.size:''}}</b>
+        <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
+        <details v-for="(step,i) in job.steps" :key="i">
+          <summary>{{step.ok?'完成':'失败'}} · {{apps[step.id]}} {{step.provider}}</summary>
+          <pre>{{step.command}}</pre><small v-for="reason in step.failures" :key="reason">{{reason}}</small>
+          <p>{{step.text}}{{step.truncated?'…已截断':''}}</p>
+        </details>
+        <p v-if="job.state==='executing'">{{apps[job.operation.proposal]}} {{job.operation.command}}</p>
+        <p v-if="job.note">{{job.note}}</p>
+        <small v-if="job.queue.length">待处理 {{job.queue.length}} 项 · {{job.queue[0]}}</small>
+        <button v-if="job.state==='done'&&job.queue.length" @click="act('next')">开始下一项</button>
+        <button v-if="job.state==='paused'&&!state.busy" @click="act('resume')">继续</button>
+        <button v-if="!state.busy&&!pending" @click="act('clear')">清除任务、队列及撤销记录</button>
+      </article>
     </div>
-    <section v-if="pending" role="group" aria-label="操作批准" class="approval">
-      <small>本地模型建议 · 等待批准</small>
-      <template v-if="isWeb(pending.id)">
-        <strong>{{pending.id==='search'?'允许把以下搜索词发给 Bing 吗？':'允许访问以下网页吗？'}}</strong>
-        <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto">{{pending.command}}</pre>
-        <small>联网代批仅限每轮首个步骤及搜索结果中的网址。后续新搜索和其他网址仍会询问。</small>
+    <section v-if="pending" class="approval" aria-label="操作批准">
+      <strong>{{apps[pending.proposal]}} · {{job.model||job.provider}}</strong>
+      <small v-if="pending.proposal==='parallel'">每个 Agent 会读取一个完整文件并向当前模型请求补丁。写入前将再次询问。</small>
+      <div v-if="pending.previews" class="batch"><div v-for="edit in pending.previews" :key="edit.path"><strong>{{edit.path}}</strong><pre>− {{edit.before}}
++ {{edit.after}}</pre></div></div>
+      <template v-if="pending.preview">
+        <small>{{pending.preview.path}} · 将替换以下片段</small>
+        <pre class="diff">− {{pending.preview.before}}
++ {{pending.preview.after}}</pre>
       </template>
-      <strong v-else>{{pending.id==='report'?'允许读取这台电脑的配置吗？':'允许打开'+apps[pending.id]+'吗？'}}</strong>
-      <small v-if="pending.id==='report'">运行内置只读 PowerShell 查询，读取 CPU、显卡、内存及磁盘余量。结果交给本机模型继续处理，不同步。</small>
-      <small v-else-if="!isWeb(pending.id)">仅启动程序，不执行聊天里的命令，不传入参数或文件。</small>
+      <small v-if="pending.routes">失败后依次切换 · {{pending.routes}}</small>
+      <pre v-if="!pending.preview&&!pending.previews">{{pending.command}} {{pending.server}}</pre>
+      <small>{{job.provider==='ollama'?'结果交给本地模型':'批准后，结果将发给当前云端模型'}}。最终答复沿用同步设置。</small>
+      <small v-if="pending.proposal==='desktop'">窗口识别可能包含私人信息。ocr 在本机识别指定窗口，返回识别文字。</small>
+      <small v-if="pending.proposal==='command'">在用户目录执行，可能修改电脑或访问网络。已执行的命令无法自动回滚。</small>
       <div class="pc-actions">
-        <button class="primary" @click="approve(false)">批准一次</button>
-        <button v-if="isWeb(pending.id)&&webMode!=='auto'" @click="approve(true)">本次聊天帮我批准联网</button>
-        <button v-if="['report','notepad','calc','taskmgr'].includes(pending.id)" @click="approve(true)">本次帮我批准同类操作</button>
-        <button @click="decline">拒绝</button>
+        <button class="primary" @click="act('approve')">批准一次</button>
+        <button v-if="['report','notepad','calc','taskmgr','search','readWeb'].includes(pending.proposal)" @click="act('approve',{remember:true})">{{['search','readWeb'].includes(pending.proposal)?'本次聊天代批联网':'本次聊天代批同类'}}</button>
+        <button @click="act('decline')">拒绝</button>
       </div>
-      <small v-if="!isWeb(pending.id)">代批仅限本次聊天中明确提出的同一操作，关闭聊天或切换模型后失效。</small>
     </section>
     <section v-else-if="permissionOpen" class="approval">
-      <strong>本次聊天的权限</strong>
-      <small>直接说出需求即可。默认逐步批准。每条 PowerShell 命令都在 Windows 对话框中单独确认，原始输出仅在本机处理，最终答复可能包含本机信息并随对话同步。</small>
-      <label>联网工具<select v-model="webMode">
-        <option value="ask">逐次请求批准</option><option value="auto">本次聊天帮我批准联网</option><option value="off">禁止联网工具</option>
-      </select></label>
-      <small>代批允许每轮第一步向 Bing 发送搜索词或访问网址，以及读取搜索结果中的网址。关闭聊天即撤销。离线模式优先。此设置不限制单独批准的 PowerShell 命令。</small>
-      <label><input type="checkbox" v-model="delegate"> 帮我批准低风险操作</label>
-      <small>仅限配置查询、记事本、计算器和任务管理器。终端窗口需单独批准。关闭聊天或切换模型即失效。</small>
-      <small v-if="grants.length">已代批：{{grants.map(id=>apps[id]).join('、')}}</small>
-      <button v-if="tasks.some(t=>t.turnId)" @click="tasks=tasks.filter(t=>!t.turnId)">清除本机操作明细</button>
-      <button v-if="grants.length||delegate||webMode==='auto'" @click="revoke">撤销全部代批</button>
+      <label>联网工具<select :value="state.web" @change="act('policy',{web:($event.target as HTMLSelectElement).value,delegate:state.delegate})"><option value="ask">逐次批准</option><option value="auto">帮我批准</option><option value="off">关闭</option></select></label>
+      <small>联网代批限首步和搜索结果中的网址。关闭联网工具不限制单独批准的终端命令。</small>
+      <label><input type="checkbox" :checked="state.delegate" @change="act('policy',{delegate:!state.delegate,web:state.web})">代批配置查询、记事本、计算器及任务管理器</label>
+      <small>关闭聊天撤销代批，任务继续。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
+      <button @click="revoke">撤销代批</button>
     </section>
-    <form @submit.prevent="send">
-      <textarea v-model="text" aria-label="聊天内容" :placeholder="'和'+petName+'说句话，或直接说想做什么…'" :rows="pending?2:3" maxlength="3000" :disabled="busy||!native||!!pending" @keydown.ctrl.enter.prevent="send"/>
-      <div class="send" v-if="!pending">
-        <button v-if="llm.provider==='ollama'" type="button" :disabled="busy||!native" @click="permissionOpen=!permissionOpen">{{permissionOpen?'收起权限':webMode==='off'?'联网已关':delegate||grants.length||webMode==='auto'?'帮我批准':'请求批准'}}</button>
-        <small>Ctrl + Enter 发送</small>
-        <button class="primary" :disabled="busy||!native||!session||!text.trim()">{{busy?status||'处理中…':'发送'}}</button>
+    <form @submit.prevent="send()">
+      <textarea v-model="text" aria-label="聊天内容" :placeholder="activeJob?'补充要求，或加入队列…':'直接说出你的需求…'" rows="2" maxlength="3000" :disabled="busy||!native" @keydown.ctrl.enter.prevent="send()"/>
+      <div class="send">
+        <button type="button" :disabled="!!pending" @click="permissionOpen=!permissionOpen">{{state.web==='off'?'联网已关':state.delegate||state.grants.length||state.web==='auto'?'帮我批准':'请求批准'}}</button>
+        <button type="button" v-if="state.busy&&job?.state!=='saving'" @click="act('stop')">停止</button>
+        <button type="button" v-if="activeJob" :disabled="!text.trim()" @click="send(true)">排队</button>
+        <button class="primary" :disabled="busy||!native||!session||!text.trim()||job?.state==='saving'">{{activeJob?'追加要求':'发送'}}</button>
       </div>
     </form>
     <p v-if="visual?.job.state==='drawing'" class="info">正在画图…</p>
@@ -279,7 +148,7 @@ const rows=computed(()=>{
   </section>
 </template>
 <style scoped>
-.approval{padding:12px;border:1px solid #a3cadf;border-radius:14px;background:#fff;display:grid;gap:6px;font-size:13px}.pc-result{max-width:100%;font-size:13px}.pc-result pre{white-space:pre-wrap;overflow-wrap:anywhere}.pc-result details{margin:8px 0}.pc-result summary{cursor:pointer;color:#246481}.pc-result button{margin-top:6px}.approval .pc-actions{margin:2px 0}.pc article{max-width:100%;margin:9px 0;font-size:12px}.pc small{margin:6px 0}.pc-actions{display:flex;flex-wrap:wrap;gap:5px;margin:9px 0}.pc-actions button{font-size:12px;padding:5px 8px}
+.batch{max-height:26vh;overflow:auto;overflow-wrap:anywhere}.approval pre{max-height:150px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr;unicode-bidi:isolate}.approval{padding:12px;border:1px solid #a3cadf;border-radius:14px;background:#fff;display:grid;gap:6px;font-size:13px}.pc-result{max-width:100%;font-size:13px}.pc-result pre{white-space:pre-wrap;overflow-wrap:anywhere}.pc-result details{margin:8px 0}.pc-result summary{cursor:pointer;color:#246481}.pc-result button{margin-top:6px}.approval .pc-actions{margin:2px 0}.pc article{max-width:100%;margin:9px 0;font-size:12px}.pc small{margin:6px 0}.pc-actions{display:flex;flex-wrap:wrap;gap:5px;margin:9px 0}.pc-actions button{font-size:12px;padding:5px 8px}
 .header-actions{display:flex;gap:6px;align-self:flex-start}.header-actions button:first-child{font-size:12px;padding:5px 9px}
 .chat-image{margin:9px 0 0}.chat-image img{display:block;max-width:100%;max-height:240px;border-radius:11px;object-fit:contain;background:#edf6fb}.chat-image figcaption{margin-top:5px;font-size:11px;line-height:1.5;color:#40677e}
 

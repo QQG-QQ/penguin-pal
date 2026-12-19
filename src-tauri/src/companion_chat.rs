@@ -19,6 +19,8 @@ use std::{
 use tauri::WebviewWindow;
 #[path = "pc_tools.rs"]
 mod pc_tools;
+#[path="agent_runtime.rs"]
+mod agent_runtime;
 #[path = "web_tools.rs"]
 mod web_tools;
 #[path = "companion_scheduler.rs"]
@@ -36,6 +38,7 @@ struct Gate {
 }
 #[derive(Clone)]
 pub struct ChatService {
+    agent: agent_runtime::Runtime,
     scheduler: Scheduler,
     tick_running: Arc<AtomicBool>,
     gate: Arc<Mutex<Gate>>,
@@ -48,6 +51,7 @@ impl ChatService {
     }
     pub fn new() -> Self {
         Self {
+            agent: Default::default(),
             scheduler: Scheduler::default(),
             tick_running: Arc::new(AtomicBool::new(false)),
             gate: Arc::new(Mutex::new(Gate::default())),
@@ -236,6 +240,7 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let engine = root.join("chat-engine.mjs");
     let helper = root.join("conversation-events.mjs");
     for (path, source) in [
+        (&root.join("agent-plan.mjs"),include_bytes!("../resources/companion/agent-plan.mjs").as_slice()),
         (
             &engine,
             include_bytes!("../resources/companion/chat-engine.mjs").as_slice(),
@@ -271,6 +276,8 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
+        if request["action"]=="agentPlan" && request["binding"]!=agent_runtime::binding(&llm){return Err("模型配置变化，已暂停".into())}
+        request.as_object_mut().unwrap().remove("binding");
         if (request.get("pcReport").is_some() || request["action"]=="pcPlan") && llm.provider!="ollama" {return Err("本机数据仅允许本机 Ollama 分析。请先切换到本地模型。".into())}
         if llm.provider=="ollama" {
             let (provider,slot)=crate::local_ai::chat(&service.chat_root()?, &llm.local_model,
@@ -759,9 +766,13 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
+    if action=="agent" {return tauri::async_runtime::spawn_blocking(move||agent_runtime::handle(service,chat,data)).await.map_err(|_|"任务后台中断")?;}
     if action == "recordPcTurn" {
         return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
             .await.map_err(|_| "任务记录保存中断。".to_string())?;
+    }
+    if action=="webGet"||action=="webSave"{
+        return web_tools::settings(&service.chat_root()?,(action=="webSave").then_some(data));
     }
     if action=="pcTool" && matches!(data["id"].as_str(),Some("search"|"readWeb")) {
         if data["confirmed"] != true {return Err("需要先批准联网请求。".into())}
@@ -769,7 +780,7 @@ pub async fn companion_chat(
         if crate::local_ai::offline(&root)||crate::companion_llm::load(&root).provider!="ollama" {
             return Err("联网工具仅供未开启离线模式的本地模型使用。".into())
         }
-        return Ok(web_tools::fetch(data["id"].as_str().unwrap(),data["command"].as_str().unwrap_or_default()).await
+        return Ok(web_tools::fetch(&root,data["id"].as_str().unwrap(),data["command"].as_str().unwrap_or_default(),data["revision"].as_str().unwrap_or_default()).await
             .unwrap_or_else(|e|json!({"ok":false,"text":e})));
     }
     if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&window,&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
@@ -1033,7 +1044,6 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
             let start = Instant::now();
-            let mut requests = 0;
             while start.elapsed() < Duration::from_secs(20) {
                 let Ok((mut stream, _)) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(10));
@@ -1079,13 +1089,16 @@ mod tests {
                     assert!(!String::from_utf8_lossy(&buf).contains("mock-cloud-only"));
                     let body: Value = serde_json::from_slice(&buf).unwrap();
                     assert_eq!(body["model"], crate::local_ai::QWEN);
-                    let reply = json!({"reply":"本地测试成功","topic":"编译","analyses":[]});
+                    let reply = if body["format"]["properties"].get("action").is_some(){
+                        if body["messages"][1]["content"].as_str().unwrap().contains("demo-data"){
+                            json!({"action":"answer","answer":"已回读"})
+                        }else{json!({"action":"readFile","command":body["messages"][1]["content"].as_str().unwrap().lines().last().unwrap()})}
+                    }else{json!({"reply":"本地测试成功","topic":"编译","analyses":[]})};
                     json!({"message":{"content":reply.to_string()}})
                 }
                 .to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
-                requests += 1;
-                if requests == 3 {
+                if data.contains("已回读") {
                     return;
                 }
             }
@@ -1094,6 +1107,28 @@ mod tests {
         let response = reply_text(&service, &ChatService::new(), "分析编译报错", false).unwrap();
         assert_eq!(response["reply"], "本地测试成功");
         assert_eq!(response["localModel"], crate::local_ai::QWEN);
+        let chat=ChatService::new();
+        let call=|d| agent_runtime::handle(service.clone(),chat.clone(),d);
+        let wait=||{
+            for _ in 0..200{
+                let st=call(json!({"op":"status"})).unwrap();
+                if st["busy"]==false{return st["job"].clone()}
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("Agent 超时")
+        };
+        let path=root.path().join("sample.txt");
+        fs::write(&path,"demo-data").unwrap();
+        call(json!({"op":"start","input":path})).unwrap();
+        let j=wait();
+        assert_eq!(j["state"],"pending","{j}");
+        assert_eq!(j["pending"]["proposal"],"readFile");
+        assert!(call(json!({"op":"approve","id":j["id"],"nonce":"expired"})).is_err());
+        call(json!({"op":"approve","id":j["id"],"nonce":j["pending"]["nonce"]})).unwrap();
+        let done=wait();
+        assert_eq!(done["state"],"done","{done}");
+        assert_eq!(done["reply"],"已回读");
+        assert_eq!(done["steps"][0]["text"],"demo-data");
         server.join().unwrap();
     }
     #[test]

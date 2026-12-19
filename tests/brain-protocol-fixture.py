@@ -10,7 +10,9 @@ spec.loader.exec_module(server)
 value = json.loads(sys.stdin.buffer.read())
 document = value["document"]
 times = value.get("times", [value["now"]] * len(value["operations"]))
-for operation, at in zip(value["operations"], times, strict=True):
+if len(value["operations"]) != len(times):
+    raise ValueError("operation and timestamp counts differ")
+for operation, at in zip(value["operations"], times):
     server.apply(document, operation, at)
 server.validate(document)
 sys.stdout.buffer.write(json.dumps(document, ensure_ascii=False).encode("utf-8"))
