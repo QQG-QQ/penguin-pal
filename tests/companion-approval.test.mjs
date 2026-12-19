@@ -194,3 +194,14 @@ test('failed searches allow one rewrite and cannot loop when offline sources are
  assert.equal(out.proposal,'answer')
  assert.match(out.answer,/无法核实/)
 })
+test('hardware verification uses measured results and leaves readFile for real files',()=>{
+ const req={...base,prompt:'联网查询信息，查查DeepSeek-V4.1-Flash 参数和配置推荐，结合我电脑配置给出我建议',steps:[{id:'readFile',ok:false,text:'文件不存在'}],correction:'核对缺失的结果'}
+ const first=context(req,8192)
+ assert.match(first.system,/核对缺失的结果/)
+ assert.ok(first.choices.includes('report'))
+ req.steps.push({id:'report',ok:true,text:'GPU test'})
+ const measured=context(req,8192)
+ assert.ok(!measured.choices.includes('report'))
+ assert.match(measured.input,/GPU test/)
+ assert.match(measured.system,/摘要、论坛、博客不能证明官方参数/)
+})

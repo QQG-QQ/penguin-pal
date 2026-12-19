@@ -108,13 +108,26 @@ fn rpc(arg: &str, c: &Value, stop: &AtomicBool) -> R<Value> {
     worker.join().map_err(|_| "MCP 中断")?
 }
 pub(super) fn text(path: &Path) -> R<String> {
-    if !path.is_absolute()
-        || !path.is_file()
-        || path.metadata().map_err(|_| "无效路径")?.len() > 1024 * 1024
-    {
-        return Err("请选择小于 1 MiB 的本地 UTF8 文件".into());
+    if !path.is_absolute() {
+        return Err("需要本地文件的绝对路径".into());
     }
-    fs::read_to_string(path).map_err(|_| "读取 UTF8 文件失败".into())
+    let describe = |e: std::io::Error| {
+        match e.kind() {
+            std::io::ErrorKind::NotFound => "文件不存在",
+            std::io::ErrorKind::PermissionDenied => "访问文件被拒绝",
+            std::io::ErrorKind::InvalidData => "文件不是有效的 UTF-8 文本",
+            _ => "无法读取文件",
+        }
+        .to_string()
+    };
+    let meta = path.metadata().map_err(describe)?;
+    if !meta.is_file() {
+        return Err("目标不是普通文件，请用列目录工具查看目录".into());
+    }
+    if meta.len() > 1024 * 1024 {
+        return Err("文件超过 1 MiB 限制".into());
+    }
+    fs::read_to_string(path).map_err(describe)
 }
 pub(super) fn preview(arg: &str, undo: bool, j: &Value) -> R<Value> {
     let v = if undo {

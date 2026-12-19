@@ -22,6 +22,19 @@ const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName
 async function call(action:string,payload:unknown=null){return invoke<any>('companion_chat',{action,payload})}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work();await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}catch(e){error.value=String(e)}finally{busy.value=false}}
 const state=ref<any>({web:'ask',grants:[]}),permissionOpen=ref(false)
+const diagnostics=ref<any[]>(),confirmClear=ref(false)
+async function showDiagnostics(clear=false){
+  try{
+    diagnostics.value=await call('agent',{op:clear?'clearDiagnostics':'diagnostics'})
+    confirmClear.value=false
+  }catch(e){error.value=String(e)}
+}
+function sources(content:string){
+  const lines=content.split('\n')
+  const refs:string[]=[]
+  while(lines.length&&/^(已读正文|仅搜索摘要|搜索摘要|已读取) · .*https:\/\//.test(lines[lines.length-1]))refs.unshift(lines.pop()!)
+  return {body:lines.join('\n'),refs}
+}
 const job=computed(()=>state.value.job)
 const pending=computed(()=>job.value?.pending)
 const activeJob=computed(()=>job.value&&job.value.state!=='done')
@@ -91,13 +104,14 @@ function send(queue=false){
     <div ref="history" class="history" aria-live="polite">
       <p v-if="!rows.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
       <template v-for="m in rows" :key="m.id">
-        <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><p>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
+        <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><template v-if="m.role==='assistant'"><p>{{sources(m.text).body}}</p><details v-if="sources(m.text).refs.length"><summary>参考来源 · {{sources(m.text).refs.length}}</summary><p v-for="link in sources(m.text).refs" :key="link">{{link}}</p></details></template><p v-else>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
       </template>
       <article v-if="activeJob" class="user"><p>{{job.input}}</p></article>
       <article v-if="job" class="pc-result">
-        <b>{{job.model||job.provider}} · {{labels[job.state]}} · {{job.steps.length}} 步 {{job.size?' · 窗口 '+job.size:''}}</b>
+        <b>{{job.model||job.provider}} · {{job.state==='done'&&job.steps.some((v:any)=>v.ok===false)?'已结束 · 有失败步骤':labels[job.state]}} · {{job.steps.length}} 步 {{job.size?' · 窗口 '+job.size:''}}</b>
         <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
-        <details v-for="(step,i) in job.steps" :key="i">
+        <small v-if="job.diagnosticError">诊断记录保存失败</small>
+        <details :open="step.ok===false" v-for="(step,i) in job.steps" :key="i">
           <summary>{{step.ok?'完成':'失败'}} · {{apps[step.id]}} {{step.provider}}</summary>
           <pre>{{step.command}}</pre><small v-for="reason in step.failures" :key="reason">{{reason}}</small>
           <p>{{step.text}}{{step.truncated?'…已截断':''}}</p>
@@ -136,6 +150,16 @@ function send(queue=false){
       <label><input type="checkbox" :checked="state.delegate" @change="delegateRoutine">帮我批准常规操作</label>
       <small>代批常用应用、复核和基础查询。本地模型还可查询硬件、读取明确指定的源码和目录。开启时一并代批公开搜索和结果链接，保留已关闭的联网设置。</small>
       <small>隐私数据、文件修改、桌面控制和影响不明确的命令仍会询问。关闭聊天撤销代批。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
+      <button @click="diagnostics?diagnostics=undefined:showDiagnostics()">{{diagnostics?'收起诊断':'查看最近任务诊断'}}</button>
+      <section v-if="diagnostics" class="batch">
+        <small>仅本机加密保存最近 30 个任务，不记录原始路径、提示词和工具输出。共 {{diagnostics.length}} 项</small>
+        <details v-for="d in diagnostics" :key="d.id">
+          <summary>{{new Date(d.at).toLocaleString()}} · {{d.provider}} · {{d.events.length}} 步</summary>
+          <small>决策 {{d.decisions?.map((v:any)=>apps[v.tool]||v.tool).join(' → ')}}</small>
+          <small v-for="(e,i) in d.events" :key="i">{{apps[e.tool]||e.tool}} · {{e.ok?'成功':'失败'}} {{e.pathKind}} {{e.reason}}</small>
+        </details>
+        <button v-if="diagnostics.length" :disabled="state.busy" @click="confirmClear?showDiagnostics(true):confirmClear=true">{{confirmClear?'确认清空诊断历史':'清空诊断历史'}}</button>
+      </section>
       <button @click="revoke">撤销代批</button>
     </section>
     <form @submit.prevent="send()">

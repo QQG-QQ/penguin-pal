@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 #[path = "agent_actions.rs"]
 mod actions;
+#[path = "agent_diagnostics.rs"]
+mod diagnostics;
 #[path = "agent_parallel.rs"]
 mod parallel;
 type R<T> = Result<T, String>;
@@ -195,7 +197,11 @@ fn restore(root: &Path) -> R<Value> {
 impl State {
     fn persist(&mut self) -> R<()> {
         self.job["version"] = json!(id());
-        write(&self.root, &self.job)
+        write(&self.root, &self.job)?;
+        if self.job["skipLog"] != true && diagnostics::save(&self.root, &self.job).is_err() {
+            self.job["diagnosticError"] = json!(true)
+        }
+        Ok(())
     }
     fn view(&self) -> Value {
         let mut j = self.job.clone();
@@ -295,6 +301,23 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         }
         return Ok(a.view());
     }
+    if op == "diagnostics" {
+        return Ok(json!(diagnostics::read(&root)?));
+    }
+    if op == "clearDiagnostics" {
+        if a.running {
+            return Err("任务结束后可清除诊断".into());
+        }
+        let file = root.join("agent-diagnostics.bin");
+        if file.exists() {
+            fs::remove_file(file).map_err(|_| "无法清除诊断")?
+        }
+        if a.job.is_object() {
+            a.job["skipLog"] = json!(true);
+            a.persist()?
+        }
+        return Ok(json!([]));
+    }
     if op == "status" {
         return Ok(a.view());
     }
@@ -358,6 +381,8 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
             return Err("补充内容过长".into());
         }
         a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len());
+        a.job["verified"] = json!(false);
+        a.job["correction"] = Value::Null;
         a.job["input"] = json!(updated);
         a.job["avoid"] = Value::Null;
         a.job["pending"] = Value::Null;
@@ -512,6 +537,9 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     if online && !catalog["servers"].as_array().unwrap().is_empty() {
         tools.push("mcp")
     }
+    if j["skipFile"] == true {
+        tools.retain(|k| *k != "readFile")
+    }
     if worker.is_some() {
         tools.clear()
     }
@@ -536,7 +564,7 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     }
     bridge(
         service,
-        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":j["correction"],"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
     )
 }
 fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> R<()> {
@@ -568,6 +596,17 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 a.persist()?;
                 continue;
             }
+            diagnostics::decision(&mut a.job, &k);
+            let steps = j["steps"].as_array().unwrap();
+            if k == "answer"
+                && j["verified"] != true
+                && steps.iter().any(|v| v["ok"] == false || web(s(&v["id"])))
+            {
+                a.job["verified"] = json!(true);
+                a.job["correction"]=json!("提交前核对：逐项对照用户要求与本轮成功结果。如缺本机实测配置且用户需要它，选 report；不要猜测路径。失败步骤无法补救则在答复开头说明未完成项。引用第三方来源时明确为第三方，不声称官方证实。已满足则直接 answer。");
+                a.persist()?;
+                continue;
+            }
             if k == "answer" || k == "none" {
                 a.job["state"] = json!("saving");
                 a.persist()?;
@@ -576,20 +615,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                     let response = reply_text(service, chat, s(&j["input"]), true)?;
                     s(&response["reply"]).to_string()
                 } else {
-                    let mut answer = s(&p["answer"]).to_string();
-                    let mut urls = std::collections::BTreeMap::new();
-                    for item in j["steps"].as_array().unwrap() {
-                        for link in item["links"].as_array().into_iter().flatten() {
-                            if item["id"] == "readWeb" {
-                                urls.insert(s(link), "已读取");
-                            } else {
-                                urls.entry(s(link)).or_insert("搜索摘要");
-                            }
-                        }
-                    }
-                    for (link, label) in urls.iter().take(8) {
-                        answer.push_str(&format!("\n{label} · {link}"))
-                    }
+                    let (answer, _) = diagnostics::finish(&j, s(&p["answer"]));
                     record_pc_turn(
                         service,
                         json!({"session":j["session"],"input":j["input"],"reply":answer}),
@@ -599,7 +625,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 a = lock(chat)?;
                 a.job["state"] = json!("done");
                 a.job["reply"] = json!(reply);
-                a.job["note"] = json!("");
+                a.job["note"] = json!(diagnostics::finish(&j, "").1);
                 return a.persist();
             }
             let arg = s(&p["command"]);
@@ -610,6 +636,20 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             {
                 return Err("参数不可审阅".into());
             }
+            if k == "readFile"
+                && (!Path::new(arg).is_absolute()
+                    || arg.contains("://")
+                    || steps
+                        .iter()
+                        .any(|v| v["id"] == "readFile" && v["ok"] == false && v["command"] == arg))
+            {
+                a.job["skipFile"] = json!(true);
+                a.job["correction"]=json!("文件参数无效或已读取失败，不猜路径。硬件实测选 report，网址选 readWeb，确需用户文件时请用户提供具体路径。");
+                a.persist()?;
+                continue;
+            }
+            a.job["correction"] = Value::Null;
+            a.job["skipFile"] = Value::Null;
             if k == "patch" || k == "undo" {
                 p["preview"] = actions::preview(arg, k == "undo", &j)?;
             }
@@ -709,6 +749,12 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
         if k == "search" && v["ok"] != false {
             a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len() + 1);
         }
+        v["at"] = json!(chrono::Utc::now().timestamp_millis());
+        v["approval"] = json!(if p["nonce"].is_string() {
+            "manual"
+        } else {
+            "auto"
+        });
         v["id"] = json!(k);
         v["command"] = json!(arg);
         v["ok"] = json!(v["ok"] != false);
@@ -721,6 +767,23 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_agent_clear_diagnostics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = Service::new(tmp.path(), json!({})).unwrap();
+        let chat = ChatService::new();
+        let call = |op: &str| handle(service.clone(), chat.clone(), json!({"op":op})).unwrap();
+        call("status");
+        {
+            let mut a = lock(&chat).unwrap();
+            a.job = json!({"id":"sim","state":"done","steps":[]});
+            a.persist().unwrap();
+        }
+        assert_eq!(call("diagnostics")[0]["id"], "sim");
+        call("clearDiagnostics");
+        assert_eq!(call("diagnostics"), json!([]));
+        assert_eq!(call("status")["job"]["id"], "sim");
+    }
     #[test]
     fn local_agent_restore_revokes_approval() {
         let tmp = tempfile::tempdir().unwrap();
