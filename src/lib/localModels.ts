@@ -1,10 +1,10 @@
-export interface Hardware {gpu?:string; vram?:number; vfree?:number; ram?:number; available?:number; free?:number}
+export interface Hardware {temperature?:number;watts?:number;gpu?:string; vram?:number; vfree?:number; ram?:number; available?:number; free?:number}
 export type Entry = {name:string;size:number;kvBytes?:number;context_length?:number;size_vram?:number;expires_at?:string;digest?:string;caps?:string[];license?:string;context?:number|string;revision?:string;file?:string;parts?:number;label?:string;blocked?:string;details?:{parameter_size?:string;quantization_level?:string}}
 export type Family = {id:string;source:string;summary:string;caps:string[];publisher?:string;base?:string;popularity?:number;date?:string;license?:string;revision?:string}
 export type Catalog = {updated:number;checked?:number;families:Family[];versions:Record<string,Entry[]>;warnings?:string[]}
 export type Bench = {at:number;speed:number;peak:number;ttft?:number;load?:number;scores:Record<string,{ok:boolean;error?:string;sample?:string}>}
-export type Rule = {role?:string;enabled?:boolean;bench?:Bench;revision?:string}
-export type Policy = {keepMinutes?:number;learningModel?:string;strategy:string;daily:boolean;game:boolean;models:Record<string,Rule>}
+export type Rule = {effort?:string;limit?:number;role?:string;enabled?:boolean;bench?:Bench;revision?:string}
+export type Policy = {maxTemp?:number;keepMinutes?:number;learningModel?:string;strategy:string;daily:boolean;game:boolean;models:Record<string,Rule>}
 export const roles:Record<string,string>={auto:'自动判断',chat:'日常聊天',writing:'写作翻译',code:'代码开发',thinking:'逻辑推理',vision:'图片理解',tools:'工具调用',background:'后台陪伴'}
 export const tests:Record<string,string>={writing:'中文指令',thinking:'数学',python:'Python',cpp:'C++',embedded:'嵌入式',json:'JSON',vision:'图片理解',tools:'工具调用'}
 export const strategies:Record<string,string>={balanced:'均衡',quality:'质量优先',speed:'速度优先',eco:'节省资源'}

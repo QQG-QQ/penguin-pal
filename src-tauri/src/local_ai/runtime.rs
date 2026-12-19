@@ -13,7 +13,9 @@ struct ManagedChild {
 }
 
 #[cfg(windows)]
-pub(crate) fn bind_lifetime(child: &Child) -> windows::core::Result<std::os::windows::io::OwnedHandle> {
+pub(crate) fn bind_lifetime(
+    child: &Child,
+) -> windows::core::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::{
         core::PCWSTR,
@@ -364,13 +366,31 @@ pub(super) fn hardware(dir: &Path) -> Value {
             if let Ok(out) = hidden(&PathBuf::from(system).join("System32/nvidia-smi.exe"))
                 .stdout(Stdio::piped())
                 .args([
-                    "--query-gpu=name,memory.total,memory.free",
+                    "--query-gpu=name,memory.total,memory.free,temperature.gpu,power.draw",
                     "--format=csv,noheader,nounits",
                 ])
                 .output()
             {
                 let s = String::from_utf8_lossy(&out.stdout);
-                if let Some((name, total, free)) = gpu_memory(&s).filter(|_| out.status.success()) {
+                let mut rows = vec![];
+                for line in s.lines() {
+                    let mut parts = line.rsplitn(3, ',').map(str::trim);
+                    let power = parts.next().and_then(|v| v.parse::<f64>().ok());
+                    let temp = parts.next().and_then(|v| v.parse::<u64>().ok());
+                    if let Some(row) = parts.next() {
+                        rows.push(row);
+                        if temp > info["temperature"].as_u64() {
+                            info["temperature"] = json!(temp)
+                        }
+                        if power > info["watts"].as_f64() {
+                            info["watts"] = json!(power)
+                        }
+                    }
+                }
+                let memory = rows.join("\n");
+                if let Some((name, total, free)) =
+                    gpu_memory(&memory).filter(|_| out.status.success())
+                {
                     info["gpu"] = json!(name);
                     info["vram"] = json!(total);
                     info["vfree"] = json!(free)

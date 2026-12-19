@@ -30,10 +30,20 @@ pub(super) fn preferences(root: &Path, v: Value) -> Result<Value, String> {
     if !matches!(strategy, "balanced" | "quality" | "speed" | "eco") {
         return Err("调度策略无效".into());
     }
+    if v.get("maxTemp").is_some() && !matches!(v["maxTemp"].as_u64(), Some(65..=88)) {
+        return Err("温度阈值须为 65 到 88°C".into());
+    }
     let models = v["models"].as_object().ok_or("调度列表无效")?;
     if models.len() > 512
         || models.iter().any(|(id, m)| {
             !store::local(id)
+                || (m.get("limit").is_some()
+                    && !matches!(m["limit"].as_u64(), Some(0 | 2048..=2147483647)))
+                || (m.get("effort").is_some()
+                    && !matches!(
+                        m["effort"].as_str(),
+                        Some("auto" | "off" | "low" | "medium" | "high")
+                    ))
                 || !m["enabled"].is_boolean()
                 || !matches!(
                     m["role"].as_str(),
@@ -79,11 +89,17 @@ pub(super) fn preferences(root: &Path, v: Value) -> Result<Value, String> {
         if let Some(id) = learning {
             p["learningModel"] = json!(id);
         }
+        if let Some(t) = v.get("maxTemp") {
+            p["maxTemp"] = t.clone()
+        }
         p["strategy"] = json!(strategy);
         p["daily"] = json!(v["daily"] != false);
         p["game"] = json!(v["game"] == true);
         for (id, rule) in models {
-            for k in ["enabled", "role"] {
+            for k in ["enabled", "role", "limit", "effort"] {
+                if rule.get(k).is_none() {
+                    continue;
+                }
                 p["models"][id][k] = rule[k].clone();
             }
         }
@@ -286,6 +302,19 @@ mod tests {
         let mut v = json!({"strategy":"eco","game":true,"models":{"test:4b":{"enabled":true,"role":"code"}}});
         preferences(r, v.clone()).unwrap();
         assert_eq!(load(r)["models"]["test:4b"]["bench"]["speed"], 21);
+        v["maxTemp"] = json!(78);
+        v["models"]["test:4b"]["limit"] = json!(131072);
+        v["models"]["test:4b"]["effort"] = json!("high");
+        preferences(r, v.clone()).unwrap();
+        let saved = load(r);
+        assert_eq!(saved["maxTemp"], 78);
+        assert_eq!(saved["models"]["test:4b"]["limit"], 131072);
+        assert_eq!(saved["models"]["test:4b"]["effort"], "high");
+        for (field, value) in [("limit", json!(1)), ("effort", json!("bad"))] {
+            let mut invalid = v.clone();
+            invalid["models"]["test:4b"][field] = value;
+            assert!(preferences(r, invalid).is_err());
+        }
         v["keepMinutes"] = json!(0);
         v["learningModel"] = json!("test:4b");
         let saved = preferences(r, v.clone()).unwrap();

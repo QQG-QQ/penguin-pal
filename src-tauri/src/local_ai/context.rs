@@ -55,9 +55,53 @@ pub(super) fn kv_bytes(info: &Value) -> Option<u64> {
         .checked_mul(2)
         .map(|n| n.max(32768))
 }
+pub(super) fn guard(p: &Value, h: &Value) -> Result<(), String> {
+    let max = p["maxTemp"].as_u64().unwrap_or(82);
+    if let Some(t) = h["temperature"].as_u64().filter(|v| *v >= max) {
+        return Err(format!(
+            "硬件保护：GPU {t}°C，已达到 {max}°C 阈值。请降温后继续。"
+        ));
+    }
+    if h["available"]
+        .as_u64()
+        .is_some_and(|n| n < 1024 * 1024 * 1024)
+    {
+        return Err("硬件保护：可用内存不足 1 GiB，请释放内存后继续。".into());
+    }
+    Ok(())
+}
+pub(super) fn effective(m: &Value, h: &Value) -> u64 {
+    let auto = window(m, h);
+    let cap = m["context"].as_u64().filter(|v| *v > 0).unwrap_or(auto);
+    let Some(n) = m["limit"].as_u64().filter(|n| *n >= 2048) else {
+        return auto;
+    };
+    let kv = m["kvBytes"].as_u64().filter(|n| *n > 0).unwrap_or(98304);
+    let size = m["size"].as_u64().unwrap_or_default();
+    if size == 0 {
+        return auto.min(n);
+    }
+    let bytes = h["vfree"].as_f64().unwrap_or_default() * 0.92
+        + h["available"].as_f64().unwrap_or_default() * 0.55;
+    let safe = ((bytes - size as f64 * 1.10 - 0.65 * 1073741824.0) / kv as f64) as u64;
+    n.min(cap).min(auto.max(safe / 1024 * 1024))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_guard_and_limit() {
+        let h = json!({"available":8u64<<30,"vfree":15u64<<30,"temperature":80});
+        assert!(guard(&json!({}), &h).is_ok());
+        assert!(guard(&json!({"maxTemp":80}), &h).is_err());
+        assert!(guard(&json!({}), &json!({"available":123})).is_err());
+        let mut m = json!({"size":3u64<<30,"context":262144,"limit":131072,"kvBytes":32768});
+        assert_eq!(effective(&m, &h), 131072);
+        m["limit"] = json!(8192);
+        assert_eq!(effective(&m, &h), 8192);
+        m["limit"] = json!(262144);
+        assert!(effective(&m, &json!({"available":4u64<<30})) < 262144);
+    }
     #[test]
     fn hybrid_metadata_is_architecture_independent() {
         let mut info = json!({"general.architecture":"example","example.block_count":32,

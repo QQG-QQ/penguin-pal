@@ -279,10 +279,10 @@ async function ollama(request,instruction,extra){
   let replyOnly=false
   let reduced=false
   for(let attempt=0;attempt<2;attempt++){
-    const res=await fetch(baseUrl+'/api/chat',{method:'POST',redirect:'error',
-      headers:{'content-type':'application/json'},signal:AbortSignal.timeout(180000),
-      body:JSON.stringify({model,stream:false,...(policy.models?.[model]?.caps?.includes('thinking')?{think:false}:{}),...(formatEnabled?{format}:{}),messages,keep_alive:keepAlive,
-        options:{num_ctx:ctx,num_predict:Math.min(planning?1800:4096,Math.floor(ctx/2)),temperature:pc||attempt?0:0.35}})})
+    const {reasoning,localRequest}=await import('./agent-plan.mjs')
+    const {think,predict}=reasoning(rule,ctx,Math.min(planning?1800:4096,Math.floor(ctx/2)),request.action==='analysis'||request.action==='opener')
+    const res=await localRequest(baseUrl+'/api/chat',{model,stream:false,think,...(formatEnabled?{format}:{}),messages,keep_alive:keepAlive,
+        options:{num_ctx:ctx,num_predict:predict,temperature:pc||attempt?0:0.35}})
     if(!res.ok&&formatEnabled&&/format|schema|json|structured|400/i.test(await res.clone().text())){
       formatEnabled=false
       continue

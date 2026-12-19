@@ -84,6 +84,22 @@ test('a newly installed local model uses its own capabilities',async t=>{
  assert.equal(r.proposal,'readFile')
  assert.equal(r.command,'sample')
 })
+test('local effort falls back to boolean and preserves a large context',async t=>{
+ const model='other:latest',seen=[]
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+   if(url.endsWith('tags'))return Response.json({models:[{name:model}]})
+   const body=JSON.parse(opts.body)
+   assert.equal(body.options.num_ctx,131072)
+   assert.equal(body.options.num_predict,8192)
+   seen.push(body.think)
+   if(typeof body.think==='string')return new Response('think requires boolean',{status:400})
+   return Response.json({message:{content:'invalid'}})
+ })
+ const r=await plan({...base,tools:[],steps:[{id:'report',ok:true,text:'ok'}],provider:{kind:'ollama',baseUrl:'http://127.0.0.1:11434',model,policy:{models:{[model]:{window:131072,effort:'high',caps:['thinking','completion']}}}}})
+ assert.deepEqual(seen,['high',true,'high',true])
+ assert.equal(r.proposal,'answer')
+ assert.match(r.answer,/未能给出可靠总结/)
+})
 test('Codex app server returns proposals without executing them',async()=>{
  const rpc={listeners:new Set(),notify(){},close(){},async request(method,p){
  if(method==='config/read')return {config:{model:'fixture'}}

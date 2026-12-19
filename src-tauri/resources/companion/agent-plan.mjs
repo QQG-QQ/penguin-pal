@@ -43,6 +43,22 @@ export function normalize(obj,choices,model){
  if(!id||id==='answer'&&!obj.answer?.trim())throw Error('无效工具或答复')
  return {proposal:id,command:typeof obj.command==='string'?obj.command:'',answer:id==='answer'?obj.answer.trim():'',model}
 }
+export function reasoning(rule,ctx,normal,background=false){
+ const effort=rule.effort||'off'
+ const level={low:2048,medium:4096,high:8192}[effort]
+ const supported=rule.caps?.includes('thinking')
+ const think=!supported?undefined:background||effort==='off'?false:level?effort:undefined
+ return {think,predict:typeof think==='string'?Math.min(level,Math.floor(ctx*.24)):normal}
+}
+export async function localRequest(url,body,timeout=180000){
+ const send=()=>fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+ let res=await send()
+ if(res.status===400&&typeof body.think==='string'&&/think/i.test(await res.clone().text())){
+   body.think=true
+   res=await send()
+ }
+ return res
+}
 export async function plan(req){
  const p=req.provider,local=p.kind==='ollama',policy=p.policy||{}
  let model=p.model
@@ -60,10 +76,13 @@ export async function plan(req){
    const {system,input,schema,choices,compress}=context(req,size)
    if(compress)return summarize(req,compress,model,size,plan)
    const body={model,stream:false,messages:[{role:'system',content:system},{role:'user',content:input}]}
-   if(local)Object.assign(body,{options:{num_ctx:size,num_predict:Math.min(4096,Math.floor(size*.22)),temperature:0},...(rule.caps?.includes('thinking')?{think:false}:{})})
+   if(local){
+     const {think,predict}=reasoning(rule,size,Math.min(4096,Math.floor(size*.22)),req.summaryOnly)
+     Object.assign(body,{think,keep_alive:Number.isInteger(p.keepSeconds)?(p.keepSeconds===0?0:p.keepSeconds+'s'):'5m',options:{num_ctx:size,num_predict:predict,temperature:0}})
+   }
    if(mode==='schema')Object.assign(body,local?{format:schema}:{response_format:{type:'json_object'}})
    if(mode==='native'&&choices.some(id=>tools[id]))body.tools=choices.filter(id=>tools[id]).map(name=>({type:'function',function:{name,description:tools[name],parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}}))
-   const res=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),headers:{'content-type':'application/json',...(!local?{authorization:'Bearer '+p.apiKey}:{})},body:JSON.stringify(body)})
+   const res=local?await localRequest(url,body):await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),headers:{'content-type':'application/json',...(!local?{authorization:'Bearer '+p.apiKey}:{})},body:JSON.stringify(body)})
    if(!res.ok){
      if(local&&size>2048&&/out of memory|allocate|cudaMalloc/i.test(await res.text())){size=Math.floor(size/2);continue}
      if([400,422].includes(res.status)&&mode!=='text')continue
@@ -75,6 +94,9 @@ export async function plan(req){
      const parsed=fn?{...(typeof fn.arguments==='string'?JSON.parse(fn.arguments):fn.arguments),action:fn.name}:JSON.parse(msg.content.trim().replace(/^```(?:json)?\s*|\s*```$/gi,''))
      return {...normalize(parsed,choices,model),size,mode}
    }catch{}
+ }
+ if(!req.tools.length&&req.steps.length&&!req.worker){
+   return {proposal:'answer',answer:'本轮已停止重复调用。模型未能给出可靠总结，请查看已完成的步骤，未核实的结论暂不采用。',model,size}
  }
  if(req.networkStatus==='unavailable'&&!req.worker&&!req.summaryOnly){
    return {proposal:'answer',answer:'本轮搜索未获取可用资料，无法核实最新信息。请查看操作明细中的来源和错误原因。若网络需要代理，可在联网来源中启用系统代理后重试。',model}

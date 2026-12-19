@@ -381,6 +381,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
             return Err("补充内容过长".into());
         }
         a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len());
+        a.job["forceAnswer"] = json!(false);
         a.job["verified"] = json!(false);
         a.job["correction"] = Value::Null;
         a.job["input"] = json!(updated);
@@ -500,6 +501,18 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
     Ok(snapshot)
 }
 
+fn restrict_repeats(j: &Value, tools: &mut Vec<&str>) {
+    let steps = j["steps"].as_array().unwrap();
+    if steps.iter().any(|s| s["id"] == "review") {
+        tools.retain(|k| *k != "review");
+    }
+    let attempts = j["decisions"].as_array().map_or(0, |d| {
+        d.iter().rev().take_while(|d| d["tool"] != "answer").count()
+    });
+    if attempts >= steps.len() + 5 || j["forceAnswer"] == true {
+        tools.clear()
+    }
+}
 fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) -> R<Value> {
     let _slot = chat
         .scheduler
@@ -537,6 +550,7 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     if online && !catalog["servers"].as_array().unwrap().is_empty() {
         tools.push("mcp")
     }
+    restrict_repeats(j, &mut tools);
     if j["skipFile"] == true {
         tools.retain(|k| *k != "readFile")
     }
@@ -564,7 +578,7 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     }
     bridge(
         service,
-        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":j["correction"],"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":if tools.is_empty()&&worker.is_none(){json!("不要再调用工具，使用已有结果直接回答，明确列出无法核实的内容。")}else{j["correction"].clone()},"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
     )
 }
 fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> R<()> {
@@ -688,7 +702,9 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 .count()
                 == 2
             {
-                return Err("重复操作已暂停，请补充要求。".into());
+                a.job["forceAnswer"] = json!(true);
+                a.persist()?;
+                continue;
             }
             a.job["avoid"] = Value::Null;
             if !a.auto(&p) {
@@ -798,6 +814,16 @@ mod tests {
         assert!(job["pending"].is_null());
         assert_eq!(job["steps"], v["steps"]);
         assert_eq!(job["queue"], v["queue"]);
+    }
+    #[test]
+    fn local_review_loop() {
+        let mut tools = vec!["readWeb", "report", "review"];
+        let mut j = json!({"steps":[{"id":"search","ok":false},{"id":"readWeb","ok":true},{"id":"report","ok":true},{"id":"review","ok":true}]});
+        restrict_repeats(&j, &mut tools);
+        assert!(!tools.contains(&"review"));
+        j["decisions"] = json!(vec![json!({"tool":"readWeb"}); 12]);
+        restrict_repeats(&j, &mut tools);
+        assert!(tools.is_empty());
     }
     #[test]
     fn local_agent_web_recovery() {

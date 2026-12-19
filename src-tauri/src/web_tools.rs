@@ -164,6 +164,8 @@ use std::{collections::BTreeMap, fs, io::Write, path::Path};
 struct Config {
     #[serde(default)]
     system_proxy: bool,
+    #[serde(default)]
+    auto_proxy: bool,
     search: Vec<String>,
     read: Vec<String>,
     endpoints: BTreeMap<String, String>,
@@ -174,6 +176,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             system_proxy: false,
+            auto_proxy: true,
             search: vec!["bing".into(), "duck".into()],
             read: vec!["direct".into()],
             endpoints: BTreeMap::new(),
@@ -192,6 +195,9 @@ fn load(root: &Path) -> Result<Config, String> {
         .map_err(|_| "联网配置无效".into())
 }
 impl Config {
+    fn fallback(&self, id: &str, search: bool) -> bool {
+        search && self.auto_proxy && !self.system_proxy && matches!(id, "bing" | "duck")
+    }
     fn routes(&self, search: bool) -> &[String] {
         if search {
             &self.search
@@ -228,7 +234,7 @@ impl Config {
             .join(" → ")
     }
     fn view(&self) -> Value {
-        json!({"system_proxy":self.system_proxy,"search":self.search,"read":self.read,"endpoints":self.endpoints,"revision":self.revision,"saved":self.keys.keys().collect::<Vec<_>>(),"searchLabel":self.labels(true),"readLabel":self.labels(false)})
+        json!({"system_proxy":self.system_proxy,"auto_proxy":self.auto_proxy,"search":self.search,"read":self.read,"endpoints":self.endpoints,"revision":self.revision,"saved":self.keys.keys().collect::<Vec<_>>(),"searchLabel":self.labels(true),"readLabel":self.labels(false)})
     }
     fn validate(&self) -> Result<(), String> {
         for (search, allowed) in [
@@ -407,9 +413,18 @@ pub(super) async fn fetch(
         if crate::local_ai::offline(root) {
             return Err("离线模式已开启".into());
         }
-        let Ok(result) =
-            tokio::time::timeout_at(deadline, fetch_one(&cfg, id, search, input)).await
-        else {
+        let attempt = async {
+            let mut retry = false;
+            let first = fetch_one(&cfg, id, search, input, cfg.system_proxy, &mut retry).await;
+            if retry && cfg.fallback(id, search) && !crate::local_ai::offline(root) {
+                if let Err(reason) = first {
+                    failures.push(format!("{}（直连）：{}", cfg.label(id), reason));
+                    return fetch_one(&cfg, id, search, input, true, &mut retry).await;
+                }
+            }
+            first
+        };
+        let Ok(result) = tokio::time::timeout_at(deadline, attempt).await else {
             failures.push(format!("{}：联网总时限已到", cfg.label(id)));
             break;
         };
@@ -484,7 +499,14 @@ fn network_error(err: reqwest::Error) -> String {
     }
     .into()
 }
-async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<Value, String> {
+async fn fetch_one(
+    cfg: &Config,
+    id: &str,
+    search: bool,
+    input: &str,
+    system: bool,
+    retry: &mut bool,
+) -> Result<Value, String> {
     if input.trim().is_empty()
         || input.chars().any(char::is_control)
         || search && input.chars().count() > 240
@@ -493,7 +515,7 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
     }
     let mut url = request_url(cfg, id, search, input)?;
     let mut visited = vec![];
-    let proxy = cfg.system_proxy && matches!(id, "bing" | "duck");
+    let proxy = system && search && matches!(id, "bing" | "duck");
     let mut response = loop {
         if visited.contains(&url) || visited.len() >= 4 {
             return Err("搜索跳转循环或超过三次".into());
@@ -506,8 +528,14 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
             let addresses =
                 tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
                     .await
-                    .map_err(|_| "域名解析超时")?
-                    .map_err(|_| "域名解析失败")?
+                    .map_err(|_| {
+                        *retry = true;
+                        "域名解析超时"
+                    })?
+                    .map_err(|_| {
+                        *retry = true;
+                        "域名解析失败"
+                    })?
                     .collect::<Vec<_>>();
             if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
                 return Err("不允许访问本机或内网地址。".into());
@@ -536,7 +564,10 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
                 req.bearer_auth(key)
             };
         }
-        let response = req.send().await.map_err(network_error)?;
+        let response = req.send().await.map_err(|e| {
+            *retry = e.is_connect() || e.is_timeout();
+            network_error(e)
+        })?;
         if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
             && matches!(id, "bing" | "duck")
         {
@@ -585,6 +616,7 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
     let body = std::str::from_utf8(&bytes).map_err(|_| "仅支持 UTF-8 网页")?;
     if search {
         if id == "duck" && (body.contains("anomaly-modal") || body.contains("challenge-form")) {
+            *retry = true;
             return Err("搜索服务要求人机验证".into());
         }
         return parse_search(id, body, input);
@@ -624,6 +656,12 @@ mod tests {
         assert!(redirect("direct", &base, "/search").is_err());
         let old = Config::default().view();
         assert_eq!(old["system_proxy"], false);
+        let mut cfg = Config::default();
+        assert!(cfg.fallback("duck", true));
+        assert!(!cfg.fallback("bing", false));
+        assert!(!cfg.fallback("custom", true));
+        cfg.auto_proxy = false;
+        assert!(!cfg.fallback("bing", true));
     }
     #[test]
     fn local_web_boundaries() {
@@ -770,9 +808,16 @@ mod tests {
                 .unwrap()
                 .to_lowercase()
                 .contains("deepseek"));
-            let page = fetch_one(&Config::default(), "direct", false, "https://example.com/")
-                .await
-                .unwrap();
+            let page = fetch_one(
+                &Config::default(),
+                "direct",
+                false,
+                "https://example.com/",
+                false,
+                &mut false,
+            )
+            .await
+            .unwrap();
             assert!(page["text"]
                 .as_str()
                 .unwrap()

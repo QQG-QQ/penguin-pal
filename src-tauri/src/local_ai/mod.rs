@@ -291,11 +291,12 @@ pub fn chat(
     };
     ensure_up(&cfg, root)?;
     let hw = context::snapshot(&cfg);
+    context::guard(&p, &hw)?;
     p["capacity"] = hw.clone();
     p["capacity"]["sampled"] = json!(true);
     if let Some(models) = p["models"].as_object_mut() {
         for rule in models.values_mut().filter(|m| m.is_object()) {
-            rule["window"] = json!(context::window(rule, &hw));
+            rule["window"] = json!(context::effective(rule, &hw));
         }
     }
     if !automatic && action == "reply" {
@@ -419,7 +420,11 @@ async fn generate(root: &Path, base: &str, model: &str, kind: &str) -> Result<Va
             .into_iter()
             .find(|m| m["name"] == model)
             .ok_or("请先安装对话模型")?;
-        body["options"] = json!({"num_ctx":context::window(&entry,&context::snapshot(&cfg))});
+        let p = policy::load(root);
+        let hw = context::snapshot(&cfg);
+        context::guard(&p, &hw)?;
+        entry["limit"] = p["models"][model]["limit"].clone();
+        body["options"] = json!({"num_ctx":context::effective(&entry,&hw)});
     }
     if kind == "test" {
         body["prompt"] = json!("用一句简短中文介绍你自己。");

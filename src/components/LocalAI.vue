@@ -61,6 +61,13 @@ function loadedText(id:string){
   if(!running(id))return newer(id)?'有新版本':'已安装'
   return '已加载 · '+(state.value?.dedicated&&attached.value.length===1?gb(state.value.dedicated)+' 专用显存':gb(running(id)?.size_vram)+' 估算')
 }
+const windowsFor=(cap:number)=>{
+ const list:number[]=[]
+ for(let n=2048;n<cap&&n<=2147483647;n*=2)list.push(n)
+ if(cap>=2048&&cap<=2147483647)list.push(cap)
+ return list
+}
+const previewOptions=computed(()=>windowsFor(Math.max(0,...(state.value?.models||[]).map(m=>Number(m.context)||0),...Object.values(catalog.value?.versions||{}).flat().map(m=>Number(m.context)||0))||Number(ctx.value)||4096))
 const recommended=(v:Entry)=>autoWindow(full(v),hardware.value,reclaim.value)
 const preview=(v:Entry)=>ctx.value?Math.min(ctx.value,Number(full(v).context)||Infinity):recommended(v)
 const tokens=(n:number)=>n%1024===0?n/1024+'K':String(n)
@@ -324,7 +331,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <button :disabled="!!syncing||state.offline" @click="sync()">{{syncing==='refreshStore'?'正在更新…':'更新目录'}}</button>
         </div>
         <div class="row"><small>{{results.length}} 个系列 · {{dateText(catalog.updated)}} · {{state.policy.daily?'每日同步':'手动同步'}}</small>
-          <select v-model.number="ctx" aria-label="估算上下文"><option :value="0">自动估算上下文</option><option v-for="n in [4096,8192,16384,32768,65536]" :value="n" :key="n">估算上下文 {{n/1024}}K</option></select>
+          <select v-model.number="ctx" aria-label="估算上下文"><option :value="0">自动估算上下文</option><option v-for="n in previewOptions" :value="n" :key="n">预览 {{tokens(n)}}</option></select>
         </div>
         <small class="warning" v-for="w in catalog.warnings" :key="w">{{w}}</small>
         <div class="chips"><button v-for="c in categories" :key="c" :aria-pressed="category===c" @click="category=c">{{c}}</button></div>
@@ -402,8 +409,24 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           </div>
           <div class="buttons modes"><button v-for="(label,key) in strategies" :key="key" :disabled="saving||busy" :aria-pressed="key===state.policy.strategy" @click="save({strategy:key})">{{label}}</button></div>
           <p>根据任务、可用显存、实测表现和加载状态打分。质量优先偏向匹配能力，速度优先参考吞吐和首字延迟，节省资源优先小模型。DSH 连续工具调用尽量沿用同一模型。</p>
+          <div class="row"><div><strong>硬件保护 · GPU {{hardware.temperature==null?'温度未知':hardware.temperature+'°C'}} · {{hardware.watts==null?'功耗未知':hardware.watts.toFixed(1)+' W'}}</strong>
+            <small>本地聊天在推理前检查温度和可用内存。达到阈值或内存不足 1 GiB 时暂停新请求。无温度读数时只检查内存。</small></div>
+            <label>暂停温度 <select aria-label="暂停温度" :disabled="saving||busy" :value="state.policy.maxTemp??82" @change="save({maxTemp:Number(($event.target as HTMLSelectElement).value)})"><option v-for="n in 24" :key="n" :value="64+n">{{64+n}}°C</option></select></label>
+          </div>
+          <p>下列设置用于桌宠本地对话，模型商店的上下文预览不修改这里。手动上限受模型、显存和内存限制。思考档位由模型支持情况决定，仅支持开关时按生成预算区分。</p>
           <div class="row" v-for="m in state.models" :key="m.name">
             <div><strong>{{m.name}}</strong><small>{{caps(m)}} · {{grade(m)}} {{running(m.name)?' · 已加载':''}}</small></div>
+            <label>上下文上限
+              <select :aria-label="m.name+' 上下文上限'" :disabled="busy||saving" :value="rule(m.name).limit||0" @change="save({},m.name,{limit:Number(($event.target as HTMLSelectElement).value)})">
+                <option :value="0">自动 · {{tokens(recommended(m))}}</option>
+                <option v-for="n in windowsFor(Number(m.context)||recommended(m))" :key="n" :value="n">{{tokens(n)}}</option>
+              </select>
+            </label>
+            <label>思考强度
+              <select :aria-label="m.name+' 思考强度'" :disabled="busy||saving||!m.caps?.includes('thinking')" :value="rule(m.name).effort||'off'" @change="save({},m.name,{effort:($event.target as HTMLSelectElement).value})">
+                <option value="auto">{{m.caps?.includes('thinking')?'自动':'未声明支持'}}</option><option value="off">关闭</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option>
+              </select>
+            </label>
             <select :value="rule(m.name).role||'auto'" :disabled="busy||saving" :aria-label="m.name+' 擅长任务'" @change="save({},m.name,{role:($event.target as HTMLSelectElement).value})">
               <option v-for="(label,k) in roles" :value="k" :key="k">{{label}}</option>
             </select>
