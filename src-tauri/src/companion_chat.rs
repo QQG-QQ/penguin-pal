@@ -19,6 +19,8 @@ use std::{
 use tauri::WebviewWindow;
 #[path = "pc_tools.rs"]
 mod pc_tools;
+#[path = "web_tools.rs"]
+mod web_tools;
 #[path = "companion_scheduler.rs"]
 mod scheduler;
 use scheduler::{Scheduler, Task};
@@ -760,6 +762,15 @@ pub async fn companion_chat(
     if action == "recordPcTurn" {
         return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
             .await.map_err(|_| "任务记录保存中断。".to_string())?;
+    }
+    if action=="pcTool" && matches!(data["id"].as_str(),Some("search"|"readWeb")) {
+        if data["confirmed"] != true {return Err("需要先批准联网请求。".into())}
+        let root=service.chat_root()?;
+        if crate::local_ai::offline(&root)||crate::companion_llm::load(&root).provider!="ollama" {
+            return Err("联网工具仅供未开启离线模式的本地模型使用。".into())
+        }
+        return Ok(web_tools::fetch(data["id"].as_str().unwrap(),data["command"].as_str().unwrap_or_default()).await
+            .unwrap_or_else(|e|json!({"ok":false,"text":e})));
     }
     if action=="pcTool" {return tauri::async_runtime::spawn_blocking(move||pc_tools::dispatch(&window,&service,&chat,data)).await.map_err(|_|"本机工具执行中断")?;}
     if action.starts_with("visual") { return crate::companion_visual::dispatch(service,chat,action,data).await; }

@@ -216,10 +216,15 @@ pub(super) fn dispatch(
         if steps.len() > 6 || history.len() > 8 || data.to_string().len() > 120000 {
             return Err("任务过长，请拆分操作。".into());
         }
+        let web = data["web"]!=false && !crate::local_ai::offline(&service.chat_root()?);
         let plan = bridge(
             service,
-            json!({"action":"pcPlan","document":{},"prompt":prompt,"steps":steps,"history":history}),
+            json!({"action":"pcPlan","document":{},"prompt":prompt,"steps":steps,"history":history,"web":web}),
         )?;
+        if matches!(plan["proposal"].as_str(), Some("search"|"readWeb")) {
+            if !web {return Err("联网已关闭。".into())}
+            return Ok(plan);
+        }
         if plan["proposal"] == "answer" {
             return Ok(plan);
         }

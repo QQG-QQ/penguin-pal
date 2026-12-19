@@ -224,3 +224,19 @@ test('an arbitrary installed model works when it rejects structured output',asyn
   assert.deepEqual(await run({...req,action:'pcPlan',prompt:'帮我看看电脑配置',provider}),{proposal:'report'})
   assert.equal(count,2)
 })
+
+test('web planning uses installed model capabilities and respects disabled tools',async t=>{
+ const model='thirdparty:7b'
+ let web=true
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('/api/tags'))return Response.json({models:[{name:model}]})
+   const actions=JSON.parse(init.body).format.properties.action.enum
+   assert.equal(actions.includes('search'),web)
+   assert.equal(actions.includes('readWeb'),web)
+   return Response.json({message:{content:JSON.stringify({action:'readWeb',command:'https://example.org/'})}})
+ })
+ const plan={...req,action:'pcPlan',prompt:'查资料',provider:{...req.provider,model}}
+ assert.deepEqual(await run({...plan,web}),{proposal:'readWeb',command:'https://example.org/'})
+ web=false
+ await assert.rejects(run({...plan,web}),/未执行操作/)
+})

@@ -19,12 +19,13 @@ function mount(...plans){
      const next=plans.shift()
      return next==='answer'||!next?{proposal:'answer',answer:'已完成'}:typeof next==='string'?{proposal:next}:next
    }
+   if(['search','readWeb'].includes(payload?.id))return {links:['https://example.org/'],text:'public result'}
    if(payload?.id==='command')return {declined:true}
    if(payload?.id==='report')return {text:'GPU test'}
    if(payload?.id==='analyze')return {text:'analysis',model:'local:1'}
    return {}
  }
- const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',js+';return {text,send,approve,decline,pending,grants,delegate,revoke,tasks,current,llm,error,rows}')
+ const setup=new Function('ref','watch','computed','defineProps','defineEmits','invoke','nextTick',js+';return {text,send,approve,decline,pending,grants,delegate,revoke,tasks,current,llm,error,rows,webMode}')
  const state=setup(ref,watch,computed,()=>props,()=>()=>{},invoke,nextTick)
  props.native=true
  state.llm.value={provider:'ollama',localModel:'local:1'}
@@ -119,4 +120,39 @@ test('a direct local answer completes while hidden and is recorded once',async()
  t.props.active=true
  await nextTick()
  assert.equal(t.current.value.reply,'已完成')
+})
+
+const search={proposal:'search',command:'example'}
+const read={proposal:'readWeb',command:'https://example.org/'}
+test('web permissions are distinct and sources survive saving',async()=>{
+ const t=mount(search,read,'answer')
+ t.delegate.value=true
+ await t.ask('查资料')
+ assert.equal(t.calls.length,1)
+ assert.equal(t.pending.value.id,'search')
+ await t.approve(true)
+ assert.deepEqual(t.calls.map(c=>c[1].id),['plan','search','plan','readWeb','plan'])
+ assert.match(t.records[0].reply,/已读取 · https:\/\/example.org/)
+ t.props.active=false
+ assert.equal(t.webMode.value,'ask')
+})
+test('off and declined requests never reach web tools',async()=>{
+ for(const off of [true,false]){
+  const t=mount(search)
+  if(off)t.webMode.value='off'
+  await t.ask('查资料')
+  if(!off)await t.decline()
+  assert.equal(t.calls.length,1)
+  assert.equal(t.calls[0][1].web,!off)
+ }
+})
+test('web content cannot auto-approve a local action or unrelated destination',async()=>{
+ for(const next of ['report',{proposal:'readWeb',command:'https://other.example/'}]){
+  const t=mount(search,next)
+  t.webMode.value='auto'
+  t.delegate.value=true
+  await t.ask('查资料')
+  assert.ok(t.pending.value)
+  assert.equal(t.calls.length,3)
+ }
 })
