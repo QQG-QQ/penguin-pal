@@ -74,6 +74,7 @@ fn results(body: &str, query: &str) -> Result<Value, String> {
         quick_xml::de::from_str(body).map_err(|_| "搜索服务未返回有效结果，可能受到访问限制。")?;
     render_results(feed.channel.item, query)
 }
+const NO_MATCH: &str = "没有找到可用的公开网页。";
 fn render_results(entries: Vec<Entry>, query: &str) -> Result<Value, String> {
     let mut links: Vec<String> = vec![];
     let mut text = String::new();
@@ -120,7 +121,7 @@ fn render_results(entries: Vec<Entry>, query: &str) -> Result<Value, String> {
         }
     }
     if links.is_empty() {
-        return Err("没有找到可用的公开网页。".into());
+        return Err(NO_MATCH.into());
     }
     Ok(json!({"text":text,"links":links}))
 }
@@ -161,6 +162,8 @@ use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 #[derive(serde::Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
+    system_proxy: bool,
     search: Vec<String>,
     read: Vec<String>,
     endpoints: BTreeMap<String, String>,
@@ -170,6 +173,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            system_proxy: false,
             search: vec!["bing".into(), "duck".into()],
             read: vec!["direct".into()],
             endpoints: BTreeMap::new(),
@@ -224,7 +228,7 @@ impl Config {
             .join(" → ")
     }
     fn view(&self) -> Value {
-        json!({"search":self.search,"read":self.read,"endpoints":self.endpoints,"revision":self.revision,"saved":self.keys.keys().collect::<Vec<_>>(),"searchLabel":self.labels(true),"readLabel":self.labels(false)})
+        json!({"system_proxy":self.system_proxy,"search":self.search,"read":self.read,"endpoints":self.endpoints,"revision":self.revision,"saved":self.keys.keys().collect::<Vec<_>>(),"searchLabel":self.labels(true),"readLabel":self.labels(false)})
     }
     fn validate(&self) -> Result<(), String> {
         for (search, allowed) in [
@@ -397,6 +401,7 @@ pub(super) async fn fetch(
         page_url(input)?;
     }
     let mut failures = vec![];
+    let mut no_match = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(50);
     for id in cfg.routes(search) {
         if crate::local_ai::offline(root) {
@@ -414,12 +419,71 @@ pub(super) async fn fetch(
                 v["failures"] = json!(failures);
                 return Ok(v);
             }
-            Err(e) => failures.push(format!("{}：{}", cfg.label(id), e)),
+            Err(e) => {
+                no_match |= e == NO_MATCH;
+                failures.push(format!("{}：{}", cfg.label(id), e))
+            }
         }
+    }
+    if search && no_match {
+        return Ok(json!({"ok":false,"noMatch":true,"text":failures.join("\n")}));
     }
     Err(failures.join("\n"))
 }
 
+fn redirect(id: &str, base: &Url, location: &str) -> Result<Url, String> {
+    let next = base.join(location).map_err(|_| "无效跳转地址")?;
+    page_url(next.as_str())?;
+    let allowed = match id {
+        "bing" => {
+            matches!(
+                next.domain(),
+                Some("www.bing.com" | "cn.bing.com" | "bing.com")
+            ) && next.path() == "/search"
+        }
+        "duck" => {
+            matches!(
+                next.domain(),
+                Some("duckduckgo.com" | "html.duckduckgo.com")
+            ) && matches!(next.path(), "/html/" | "/html")
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Err("跳转超出已批准的搜索服务范围".into());
+    }
+    let mut next = next;
+    next.set_fragment(None);
+    Ok(next)
+}
+fn network_error(err: reqwest::Error) -> String {
+    use std::error::Error;
+    if err.is_timeout() {
+        return "请求超时，请检查连接或代理".into();
+    }
+    let mut cause = err.source();
+    while let Some(e) = cause {
+        let msg = e.to_string().to_lowercase();
+        if msg.contains("certificate") || msg.contains("certvalid") {
+            return "TLS 证书校验失败，请检查系统时间或代理证书".into();
+        }
+        if msg.contains("tunnel") || msg.contains("proxy") {
+            return "代理连接或隧道建立失败".into();
+        }
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            if let Some(code) = io.raw_os_error() {
+                return format!("网络连接失败（系统错误 {code}）");
+            }
+        }
+        cause = e.source()
+    }
+    if err.is_connect() {
+        "无法建立连接，请检查网络或尝试系统代理"
+    } else {
+        "请求发送或响应接收失败"
+    }
+    .into()
+}
 async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<Value, String> {
     if input.trim().is_empty()
         || input.chars().any(char::is_control)
@@ -427,48 +491,68 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
     {
         return Err("联网参数无效。".into());
     }
-    let url = request_url(cfg, id, search, input)?;
-    let host = url.domain().unwrap();
-    // Pin the checked address for this request. Never follow an unapproved redirect.
-    let addresses =
-        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
-            .await
-            .map_err(|_| "域名解析超时")?
-            .map_err(|_| "域名解析失败")?
-            .collect::<Vec<_>>();
-    if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
-        return Err("不允许访问本机或内网地址。".into());
-    }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .resolve_to_addrs(host, &addresses)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(18))
-        .user_agent("PenguinPal/1.8 (Windows; public web reader)")
-        .build()
-        .map_err(|_| "联网初始化失败")?;
-    let mut req = if matches!(id, "deepseek" | "custom" | "reader") {
-        client.post(url.clone()).json(&if search {
-            json!({"query":input,"count":5,"need_content":false})
+    let mut url = request_url(cfg, id, search, input)?;
+    let mut visited = vec![];
+    let proxy = cfg.system_proxy && matches!(id, "bing" | "duck");
+    let mut response = loop {
+        if visited.contains(&url) || visited.len() >= 4 {
+            return Err("搜索跳转循环或超过三次".into());
+        }
+        visited.push(url.clone());
+        let host = url.domain().unwrap();
+        // Pin the checked address for this request. Never follow an unapproved redirect.
+        let mut builder = reqwest::Client::builder();
+        if !proxy {
+            let addresses =
+                tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
+                    .await
+                    .map_err(|_| "域名解析超时")?
+                    .map_err(|_| "域名解析失败")?
+                    .collect::<Vec<_>>();
+            if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
+                return Err("不允许访问本机或内网地址。".into());
+            }
+            builder = builder.no_proxy().resolve_to_addrs(host, &addresses);
+        }
+        let client = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(18))
+            .user_agent("PenguinPal/1.8 (Windows; public web reader)")
+            .build()
+            .map_err(|_| "联网初始化失败")?;
+        let mut req = if matches!(id, "deepseek" | "custom" | "reader") {
+            client.post(url.clone()).json(&if search {
+                json!({"query":input,"count":5,"need_content":false})
+            } else {
+                json!({"url":input})
+            })
         } else {
-            json!({"url":input})
-        })
-    } else {
-        client.get(url.clone())
-    };
-    if let Some(key) = cfg.keys.get(id) {
-        req = if id == "brave" {
-            req.header("X-Subscription-Token", key)
-        } else {
-            req.bearer_auth(key)
+            client.get(url.clone())
         };
-    }
-    let mut response = req
-        .send()
-        .await
-        .map_err(|_| "网络或证书错误，请检查网络连接。")?;
+        if let Some(key) = cfg.keys.get(id) {
+            req = if id == "brave" {
+                req.header("X-Subscription-Token", key)
+            } else {
+                req.bearer_auth(key)
+            };
+        }
+        let response = req.send().await.map_err(network_error)?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+            && matches!(id, "bing" | "duck")
+        {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or("跳转未提供有效地址")?;
+            url = redirect(id, &url, location)
+                .map_err(|e| format!("HTTP {}：{e}", response.status()))?;
+            continue;
+        }
+        break response;
+    };
     if !response.status().is_success() {
-        return Err(format!("访问失败 HTTP {}，未自动跳转。", response.status()));
+        return Err(format!("访问失败 HTTP {}", response.status()));
     }
     let mime = response
         .headers()
@@ -500,6 +584,9 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
     }
     let body = std::str::from_utf8(&bytes).map_err(|_| "仅支持 UTF-8 网页")?;
     if search {
+        if id == "duck" && (body.contains("anomaly-modal") || body.contains("challenge-form")) {
+            return Err("搜索服务要求人机验证".into());
+        }
         return parse_search(id, body, input);
     }
     let text = if id != "direct" {
@@ -519,6 +606,25 @@ async fn fetch_one(cfg: &Config, id: &str, search: bool, input: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_web_redirects() {
+        let base = page_url("https://www.bing.com/search?q=test").unwrap();
+        assert!(redirect("bing", &base, "https://cn.bing.com/search?q=test").is_ok());
+        assert!(redirect("bing", &base, "/search?q=test&format=rss").is_ok());
+        for dest in [
+            "http://www.bing.com/search",
+            "https://www.bing.com.evil.org/search",
+            "https://localhost/search",
+            "/login",
+            "https://user@cn.bing.com/search",
+        ] {
+            assert!(redirect("bing", &base, dest).is_err())
+        }
+        assert!(redirect("custom", &base, "/search").is_err());
+        assert!(redirect("direct", &base, "/search").is_err());
+        let old = Config::default().view();
+        assert_eq!(old["system_proxy"], false);
+    }
     #[test]
     fn local_web_boundaries() {
         for s in [
@@ -638,6 +744,27 @@ mod tests {
                 .unwrap();
             assert_eq!(found["provider"], "Bing");
             assert_eq!(found["failures"].as_array().unwrap().len(), 1);
+            let mut defaults = serde_json::to_value(Config::default()).unwrap();
+            defaults["revision"] = json!(revision);
+            let current = settings(root, Some(defaults)).unwrap();
+            let found = fetch(
+                root,
+                "search",
+                "DeepSeek-V4.1-Flash 参数 显存 配置要求",
+                current["revision"].as_str().unwrap(),
+            )
+            .await
+            .unwrap();
+            println!(
+                "provider={} links={} failures={}",
+                found["provider"],
+                found["links"].as_array().map_or(0, Vec::len),
+                found["failures"]
+            );
+            assert!(
+                found["links"].as_array().is_some_and(|l| !l.is_empty()),
+                "{found}"
+            );
             assert!(found["text"]
                 .as_str()
                 .unwrap()

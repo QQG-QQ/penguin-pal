@@ -1,6 +1,6 @@
 [package]
 name = "penguin-pal"
-version = "1.9.1"
+version = "1.9.2"
 description = "AI Desktop Pet Assistant"
 authors = ["PenguinPal Team"]
 edition = "2021"
@@ -30,7 +30,7 @@ ssh2 = "0.9.6"
 serialport = { version = "4.8", default-features = false }
 opendal = { version = "=0.54.1", features = ["blocking", "services-ftp", "services-webdav", "services-s3"] }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "system-proxy"] }
 base64 = "0.22"
 # === Whisper 语音识别依赖 ===
 whisper-rs = { version = "0.12", optional = true }

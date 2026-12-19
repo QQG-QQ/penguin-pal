@@ -123,19 +123,45 @@ fn named_source(input: &str, arg: &str, list: bool) -> bool {
         Some("rs" | "vue" | "ts" | "js" | "mjs" | "py" | "css" | "md" | "cpp" | "h" | "java")
     ) && path.is_file()
 }
+fn recent_failures(j: &Value) -> impl Iterator<Item = &Value> {
+    j["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .skip(j["retryFrom"].as_u64().unwrap_or_default() as usize)
+        .filter(|v| web(s(&v["id"])) && v["ok"] == false)
+}
+fn retry_policy(j: &Value) -> &'static str {
+    let mut failures = recent_failures(j).filter(|v| v["id"] == "search");
+    match failures.next() {
+        Some(first)
+            if first["noMatch"] == true && failures.next().is_none() && j["avoid"] != "search" =>
+        {
+            "rewrite"
+        }
+        Some(_) => "unavailable",
+        None if recent_failures(j).next().is_some() => "readFailed",
+        _ => "",
+    }
+}
 fn repeated_web(j: &Value, k: &str, arg: &str) -> bool {
     web(k)
-        && j["steps"].as_array().into_iter().flatten().any(|v| {
-            v["ok"] == true
-                && v["id"] == k
-                && if k == "search" {
-                    s(&v["command"])
-                        .split_whitespace()
-                        .eq(arg.split_whitespace())
-                } else {
-                    s(&v["command"]) == arg
-                }
-        })
+        && j["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["ok"] == true)
+            .chain(recent_failures(j))
+            .any(|v| {
+                v["id"] == k
+                    && if k == "search" {
+                        s(&v["command"])
+                            .split_whitespace()
+                            .eq(arg.split_whitespace())
+                    } else {
+                        s(&v["command"]) == arg
+                    }
+            })
 }
 fn write(root: &Path, v: &Value) -> R<()> {
     let bytes = dpapi::protect(&serde_json::to_vec(v).map_err(|_| "任务编码失败")?)
@@ -331,6 +357,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         if updated.chars().count() > 12000 {
             return Err("补充内容过长".into());
         }
+        a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len());
         a.job["input"] = json!(updated);
         a.job["avoid"] = Value::Null;
         a.job["pending"] = Value::Null;
@@ -406,6 +433,10 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         }
         "resume" | "append" if a.job.is_object() && a.job["state"] != "done" => {}
         _ => return Err("任务状态已改变".into()),
+    }
+    if matches!(op, "resume" | "append") {
+        a.job["retryFrom"] = json!(a.job["steps"].as_array().map_or(0, Vec::len));
+        a.job["avoid"] = Value::Null;
     }
     a.stop = Default::default();
     a.check()?;
@@ -484,6 +515,15 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     if worker.is_some() {
         tools.clear()
     }
+    let recovery = retry_policy(j);
+    if recovery == "unavailable" {
+        tools.retain(|v| {
+            !matches!(
+                *v,
+                "search" | "command" | "browser" | "mcp" | "cmd" | "powershell"
+            )
+        })
+    }
     if j["avoid"] == "answer" {
         tools.clear()
     } else if let Some(skip) = j["avoid"].as_str() {
@@ -496,7 +536,7 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     }
     bridge(
         service,
-        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
     )
 }
 fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> R<()> {
@@ -666,6 +706,9 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
         if let Some(backup) = v.as_object_mut().unwrap().remove("backup") {
             a.job["backup"] = backup
         }
+        if k == "search" && v["ok"] != false {
+            a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len() + 1);
+        }
         v["id"] = json!(k);
         v["command"] = json!(arg);
         v["ok"] = json!(v["ok"] != false);
@@ -692,6 +735,22 @@ mod tests {
         assert!(job["pending"].is_null());
         assert_eq!(job["steps"], v["steps"]);
         assert_eq!(job["queue"], v["queue"]);
+    }
+    #[test]
+    fn local_agent_web_recovery() {
+        let mut j = json!({"steps":[{"id":"search","command":"example query","ok":false}]});
+        assert!(repeated_web(&j, "search", "example  query"));
+        assert_eq!(retry_policy(&j), "unavailable");
+        j["steps"][0]["noMatch"] = json!(true);
+        assert_eq!(retry_policy(&j), "rewrite");
+        j["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"search","command":"example","ok":false,"noMatch":true}));
+        assert_eq!(retry_policy(&j), "unavailable");
+        j["retryFrom"] = json!(2);
+        assert_eq!(retry_policy(&j), "");
+        assert!(!repeated_web(&j, "search", "example"));
     }
     #[test]
     fn local_agent_delegation() {

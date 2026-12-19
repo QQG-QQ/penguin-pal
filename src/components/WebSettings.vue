@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {ref,onMounted,computed} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
-type Settings={search:string[];read:string[];revision:string;endpoints:Record<string,string>;saved:string[]}
+type Settings={system_proxy:boolean;search:string[];read:string[];revision:string;endpoints:Record<string,string>;saved:string[]}
 const labels:Record<string,string>={bing:'Bing',duck:'DuckDuckGo',deepseek:'DeepSeek',brave:'Brave',searx:'SearXNG',custom:'自定义搜索',direct:'本机直读',reader:'自定义网页读取'}
 const groups=[
  {id:'search',name:'搜索顺序',choices:['bing','duck','deepseek','brave','searx','custom']},
@@ -29,6 +29,8 @@ onMounted(()=>sync())
   <summary>联网来源（可选）</summary>
   <p>无需密钥即可搜索和阅读网页。按顺序尝试，失败时向下一家发送相同的搜索词或网址。第三方 API 可能收费。</p>
   <fieldset v-if="cfg" :disabled="busy" @input="note=''">
+   <label><input type="checkbox" v-model="cfg.system_proxy">Bing 和 DuckDuckGo 使用系统代理设置</label>
+   <small>默认直连。启用后遵循环境变量或 Windows 手动代理设置。网页直读和其他服务仍直连。</small>
    <div v-for="g in groups" :key="g.id">
     <strong>{{g.name}}</strong>
     <div v-for="(id,i) in cfg[g.id]" :key="id" class="line">

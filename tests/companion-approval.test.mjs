@@ -178,3 +178,19 @@ test('repeat recovery keeps evidence and offers reading or answering',async t=>{
  const r=await plan({...base,steps,provider:cloud,recovery:'search',tools:['report','readWeb']})
  assert.equal(r.proposal,'answer')
 })
+test('failed searches allow one rewrite and cannot loop when offline sources are exhausted',async t=>{
+ const req={...base,provider:cloud,tools:['search','report'],steps:[{id:'search',command:'abc',ok:false,text:'HTTP 302'}]}
+ const rewrite=context({...req,networkStatus:'rewrite'},8192)
+ assert.ok(rewrite.choices.includes('search'))
+ assert.match(rewrite.system,/改写/)
+ t.mock.method(globalThis,'fetch',async(_,opts)=>{
+   const body=JSON.parse(opts.body)
+   assert.ok(!body.tools?.some(t=>t.function.name==='search'))
+   assert.match(body.messages[0].content,/停止搜索/)
+   assert.doesNotMatch(body.messages[0].content,/相同联网操作已成功/)
+   return Response.json({choices:[{message:{content:JSON.stringify({action:'search',command:'abc'})}}]})
+ })
+ const out=await plan({...req,networkStatus:'unavailable'})
+ assert.equal(out.proposal,'answer')
+ assert.match(out.answer,/无法核实/)
+})
