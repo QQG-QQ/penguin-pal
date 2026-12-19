@@ -2,6 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import LocalAI from './LocalAI.vue'
+import LocalWorkspace from './LocalWorkspace.vue'
+const localClient=ref(false)
+const localRefresh=ref(0)
 import AiAntigravity from './AiAntigravity.vue'
 import AiUsage from './AiUsage.vue'
 import AiMcpForm from './AiMcpForm.vue'
@@ -143,7 +146,7 @@ async function loadHistory() {
 }
 
 async function loadPage() {
-  if(page.value==='local')return
+  if(page.value==='local'||localClient.value){localRefresh.value++;return}
   const app = client.value
   if (managesAntigravity.value) {
     antigravityRefresh.value++
@@ -165,6 +168,7 @@ async function loadPage() {
 function focusPage(next: Page) {
   void task(async () => {
     page.value = next
+    if(next==='local')localClient.value=true
     if (next !== 'tools') codexQuota.value = null
     closeConnectionEditor()
     mcpEditor.value = null
@@ -175,6 +179,7 @@ function focusPage(next: Page) {
 
 function focusClient(next: Client) {
   void task(async () => {
+    localClient.value=false
     client.value = next
     closeConnectionEditor()
     accountStatus.value = null
@@ -552,23 +557,29 @@ onMounted(refresh)
         <button v-if="page!=='local'" class="quiet" :disabled="busy" @click="refresh" >{{ busy ? '处理中…' : '刷新' }}</button>
       </header>
 
-      <div v-if="page !== 'backups' && page !== 'local'"  class="clients" aria-label="选择客户端">
+      <div v-if="page !== 'local'" class="clients" aria-label="选择客户端">
+        <button :disabled="busy" :aria-pressed="localClient" @click="localClient=true;error='';notice='';infoNote='';localRefresh++">本地 AI</button>
+        <button v-if="page==='backups'" :disabled="busy" :aria-pressed="!localClient" @click="focusClient(client)">其他客户端</button>
+        <template v-else>
         <button v-for="item in visibleClients" :key="item.id" :disabled="busy"
           :title="item.executable ? '已找到客户端程序' : item.configured ? '已找到客户端配置' : '未找到客户端程序或配置'"
-          :aria-pressed="client === item.id" @click="focusClient(item.id)">
+          :aria-pressed="!localClient && client === item.id" @click="focusClient(item.id)">
           <i :class="{ installed: item.executable || item.configured }"></i>{{ item.label }}
         </button>
         <button v-if="otherClients.length" :disabled="busy" :aria-expanded="showAllApps" @click="showAllApps = !showAllApps">{{ showAllApps ? '收起客户端' : '更多客户端' }}</button>
         <div v-if="showAllApps" class="more-clients">
           <button v-for="item in otherClients" :key="item.id" :disabled="busy" @click="focusClient(item.id)">{{ item.label }}</button>
         </div>
+        </template>
       </div>
       <p v-if="error" class="banner error" role="alert">{{ error }}</p>
       <p v-else-if="infoNote" class="banner neutral" role="status">{{ infoNote }}</p>
       <p v-else-if="notice" class="banner" role="status">{{ notice }}</p>
 
-      <LocalAI v-if="page==='local'" />
-      <AiAntigravity v-else-if="managesAntigravity"  :refresh="antigravityRefresh" :accounts-only="page === 'accounts'" />
+      <LocalAI v-if="page==='local'||(localClient&&page==='tools')" :key="page+localRefresh" :initial-tab="page==='tools'?1:0" />
+      <LocalWorkspace v-else-if="localClient" :page="page" :key="page+localRefresh" />
+      <template v-else>
+      <AiAntigravity v-if="managesAntigravity"  :refresh="antigravityRefresh" :accounts-only="page === 'accounts'" />
       <template v-else-if="page === 'tools' && detail">
         <section class="card highlighted">
           <div class="spread">
@@ -797,6 +808,7 @@ onMounted(refresh)
             <button :disabled="busy" @click="restore(item)">恢复</button>
           </div>
         </section>
+      </template>
       </template>
     </main>
 

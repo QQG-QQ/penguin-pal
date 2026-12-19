@@ -66,17 +66,39 @@ pub(super) fn cache(root: &Path) -> Value {
     }
     v
 }
-pub(super) fn allowed(root: &Path, name: &str) -> bool {
+fn supported(id: &str, v: &Value) -> bool {
+    let name = v["name"].as_str().unwrap_or_default();
     local(name)
-        && cache(root)["versions"][name.split(':').next().unwrap_or_default()]
-            .as_array()
-            .is_some_and(|a| {
-                a.iter().any(|v| {
-                    v["name"] == name
-                        && v["blocked"].is_null()
-                        && v["parts"].as_u64().unwrap_or(1) == 1
-                })
-            })
+        && name.split_once(':').is_some_and(|(f, _)| f == id)
+        && v["blocked"].is_null()
+        && v["parts"].as_u64().unwrap_or(1) == 1
+        && (!id.starts_with("hf.co/")
+            || v["file"].as_str().is_some_and(|file| {
+                file.to_ascii_lowercase().ends_with(".gguf")
+                    && !file.contains('/')
+                    && !auxiliary(file)
+            }))
+}
+pub(super) fn allowed(root: &Path, name: &str) -> bool {
+    let id = name.split(':').next().unwrap_or_default();
+    cache(root)["versions"][id]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|v| v["name"] == name && supported(id, v)))
+}
+pub(super) fn compatible(mut data: Value) -> Value {
+    let catalog = if data["catalog"].is_object() {
+        &mut data["catalog"]
+    } else {
+        &mut data
+    };
+    if let Some(versions) = catalog["versions"].as_object_mut() {
+        for (id, rows) in versions {
+            if let Some(rows) = rows.as_array_mut() {
+                rows.retain(|v| supported(id, v))
+            }
+        }
+    }
+    data
 }
 fn clean(s: &str) -> String {
     static TAGS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -794,6 +816,14 @@ mod tests {
         remember(&mut index, info, rows.clone());
         save(root.path(), "model-store.json", &index).unwrap();
         assert!(allowed(root.path(), "hf.co/owner/A:Q4_K_M"));
+        let shown = compatible(json!({"catalog":index}));
+        assert_eq!(
+            shown["catalog"]["versions"]["hf.co/owner/A"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(!allowed(root.path(), "hf.co/owner/A:IQ1_M"));
         for row in rows.iter().filter(|r| !r["blocked"].is_null()) {
             assert!(!local(row["name"].as_str().unwrap()));

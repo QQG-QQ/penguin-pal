@@ -3,7 +3,13 @@ import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
 import {type Family,type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,expiryText,dateText,capabilities,spec,versionLabel,displayName,groupRepos,autoWindow,estimate,useCase} from '../lib/localModels'
+const props=defineProps<{initialTab?:number}>()
+import StrataEngine from './StrataEngine.vue'
+const browseStrata=ref<boolean>()
 interface Snapshot {
+  strata:{error?:string;installed:boolean;version:string;selected:boolean;model?:string;context?:number}
+  strataDir:string
+  engine:string
   task?:string; dedicated?:number
   policy:Policy; gaming:boolean; dir:string; external:boolean; detected:boolean; installed:boolean; online:boolean; version:string|null; systemProxy:boolean
   models:Entry[]; running:Entry[]|null; busy:boolean; progress:{stage:string;done:number;total:number}|null
@@ -17,7 +23,7 @@ const canDownload=computed(()=>!busy.value&&!state.value?.external&&!state.value
 
 const tabs=['模型商店','已安装模型','智能调度','引擎管理']
 const categories=['本机推荐','最新','热门','中文','编程','推理','多模态','工具','轻量']
-const tab=ref(0), category=ref(categories[0]), source=ref(''), search=ref(''), page=ref(1)
+const tab=ref(props.initialTab??0), category=ref(categories[0]), source=ref(''), search=ref(''), page=ref(1)
 const catalog=ref<Catalog>({updated:0,families:[],versions:{}}), syncing=ref(''), picks=ref<Record<string,string>>({})
 const compare=ref<Entry[]>([]), details=ref<Entry>(), showCompare=ref(false), terms=ref(''), ctx=ref(0)
 const queue=ref<string[]>([]), jobLabel=ref(''), saving=ref(false)
@@ -89,11 +95,13 @@ function priority(v:Entry){
   return rank*100+(installed(v.name)?25:0)+(/q[45]_k_m/i.test(v.name)?6:0)
     +(rank>=3?Math.min(20,v.size/1e9):-Math.min(20,v.size/1e9))
 }
+const pendingVersions=ref(false)
 const results=computed(()=>{
   const q=search.value.trim().toLowerCase(),c=category.value
   const rows=Array.from(families.value.values()).flatMap(f=>{
     if(source.value&&source.value!==f.source)return []
-    const list=versions(f.id)
+    const list=versions(f.id).filter(v=>!state.value?.external||!!installed(v.name))
+    if(!list.length&&(state.value?.external||!pendingVersions.value||Object.prototype.hasOwnProperty.call(catalog.value.versions,f.id)))return []
     const use=useCase(f)
     const match=onlineIds.value.has(f.id)||[f.id,f.base,f.summary,f.publisher,use,capabilities(f.caps)].join(' ').toLowerCase().includes(q)
     const candidates=list.filter(v=>(match||displayName(v).toLowerCase().includes(q))&&(c!=='轻量'||v.size>0&&v.size<=4*1073741824))
@@ -109,7 +117,7 @@ const results=computed(()=>{
   return groupRepos(rows,repos.value)
 })
 const pages=computed(()=>Math.max(1,Math.ceil(results.value.length/8)))
-watch([category,source,search],()=>{page.value=1;picks.value={};repos.value={}})
+watch([category,source,search,pendingVersions],()=>{page.value=1;picks.value={};repos.value={}})
 watch([source,search],()=>{hits.value=[];searchNotes.value=[];searched.value=false})
 watch(pages,n=>page.value=Math.min(page.value,n))
 let lastStore=0
@@ -129,7 +137,21 @@ async function sync(action='refreshStore',id?:string){
       if(stale())return
       catalog.value=data.catalog
       hits.value=data.hits
-      searchNotes.value=data.warnings
+      searchNotes.value=[...data.warnings]
+      // Resolve a few top matches, leaving the rest available on demand.
+      if(!state.value?.external){
+        const missing=data.hits.filter(f=>!Object.prototype.hasOwnProperty.call(data.catalog.versions,f.id))
+        for(const f of missing.slice(0,3)){
+          if(stale()||disposed||state.value?.offline) return
+          try{
+            const next=await command<Catalog>('versions',f.id)
+            if(stale()||disposed)return
+            catalog.value=next
+          }catch(e){if(!stale())searchNotes.value.push(f.id+' · '+String(e))}
+        }
+        if(stale()||disposed)return
+        if(missing.length>3)searchNotes.value.push('还有 '+(missing.length-3)+' 个仓库待查，可勾选「包含待查版本的仓库」。')
+      }
       searched.value=true
       page.value=1
       repos.value={}
@@ -137,6 +159,7 @@ async function sync(action='refreshStore',id?:string){
     }else{
       catalog.value=await command<Catalog>(action,id)
       if(action==='versions'&&id&&!stale()){
+        if(!versions(id).length)message.value='该仓库没有当前引擎支持的安装版本。'
         const info=catalog.value.families.find(f=>f.id===id)
         if(info){
           hits.value=hits.value.map(f=>f.id===id?info:f)
@@ -232,7 +255,8 @@ async function refresh(force=false){
   try{
     const next=await command<Snapshot>('status')
     if(!disposed&&!saving.value&&JSON.stringify(next)!==JSON.stringify(state.value))state.value=next
-    if(Date.now()-lastStore>30000)void sync("store")
+    if(browseStrata.value===undefined||next.strata.selected)browseStrata.value=next.strata.selected||!!(next.busy&&next.progress?.stage.includes('Strata'))
+    if(!browseStrata.value&&Date.now()-lastStore>30000)void sync("store")
     if(force||Date.now()-lastCheck>10000){
       lastCheck=Date.now()
       hardware.value=await command<Hardware>('hardware')
@@ -288,6 +312,17 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <small>{{m.sub}}</small>
         </div>
       </div>
+      <section aria-label="后台任务" class="row">
+        <div><strong>后台任务 · {{state.busy?state.progress?.stage:state.task|| (state.agent?'DSH 推理':state.paused?'已暂停':'空闲')}}</strong>
+        <small>GPU {{hardware.temperature??'—'}} °C · {{hardware.watts?.toFixed(1)??'—'}} W · 可用内存 {{gb(hardware.available)}} · 可用显存 {{gb(hardware.vfree)}}</small></div>
+        <button :disabled="busy" @click="run(state.paused?'resume':'pauseBackground')">{{state.paused?'恢复后台推理':'暂停后台推理'}}</button>
+      </section>
+      <nav class="switches" aria-label="推理引擎">
+        <button :aria-pressed="!browseStrata" :disabled="busy||state.strata.selected" @click="browseStrata=false;refresh(true)">Ollama</button>
+        <button :aria-pressed="browseStrata" :disabled="busy" @click="browseStrata=true">Strata</button>
+      </nav>
+      <StrataEngine v-if="browseStrata" :state="state.strata" :offline="state.offline" :busy="busy" :stage="state.progress?.stage" :dir="state.strataDir" @refresh="refresh(true)" @back="browseStrata=false" />
+      <template v-else>
         <div v-if="active" class="job" role="status">
           <div class="row"><span>{{jobLabel}} {{state.busy?state.progress?.stage||'准备中…':'正在执行…'}}</span>
             <button v-if="['batch','pull','install','import-engine'].includes(pending)||(!pending&&state.busy)" @click="run('cancel')">取消</button>
@@ -324,6 +359,10 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
         <button class="primary" @click="showCompare=true">查看对比 {{compare.length}} / 4</button>
       </div>
       <template v-if="tab===0">
+        <div class="row"><strong>{{state.engine}} {{state.version||''}} · {{state.external?'外部引擎，仅推理':'托管引擎'}}</strong>
+          <label v-if="!state.external"><input type="checkbox" v-model="pendingVersions"> 包含待查版本的仓库</label>
+        </div>
+        <small>{{state.external?'仅显示目录中与外部引擎已安装模型匹配的版本，完整列表见已安装模型。':'按当前引擎支持的安装格式筛选。实际加载取决于引擎版本和硬件，安装后会进行测试。'}}</small>
         <div class="row filters">
           <input v-model="search" type="search" placeholder="输入关键词、系列名或仓库地址" aria-label="搜索模型" @keydown.enter.prevent="!$event.isComposing&&sync('search')">
           <select v-model="source" aria-label="模型来源"><option value="">全部来源</option><option>Ollama</option><option>Hugging Face</option></select>
@@ -335,9 +374,9 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
         </div>
         <small class="warning" v-for="w in catalog.warnings" :key="w">{{w}}</small>
         <div class="chips"><button v-for="c in categories" :key="c" :aria-pressed="category===c" @click="category=c">{{c}}</button></div>
-        <small v-if="search.trim()&&!state.offline" aria-live="polite">{{searched?'联网匹配 '+hits.length+' 个仓库 · 含本地结果':'本地筛选'}}</small>
+        <small v-if="search.trim()&&!state.offline" aria-live="polite">{{searched?'已筛选联网和本地目录':'本地筛选'}}</small>
         <small v-for="note in searchNotes" :key="note" class="warning">{{note}}</small>
-        <section v-if="!results.length">{{syncing==='search'?'正在查询模型目录…':'没有匹配的模型。请尝试缩短关键词、切换来源或清除分类筛选。'}}</section>
+        <section v-if="!results.length">{{syncing==='search'?'正在查询模型目录…':state.external?'目录中没有匹配的已安装版本。':'没有匹配的可安装版本。可勾选「包含待查版本的仓库」后查询版本，或更换来源。'}}</section>
         <div class="catalog">
           <section class="model" v-for="{key,f,v,use,repos:choices} in results.slice((page-1)*8,page*8)" :key="key" :class="{chosen:v&&selected(v.name)}">
             <div class="identity">
@@ -355,7 +394,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
             <small v-if="category==='热门'">来源下载量 {{f.popularity?.toLocaleString()||'未知'}}</small>
             <template v-if="v">
               <select :value="v.name" :aria-label="f.id+' 版本'" @change="picks[f.id]=($event.target as HTMLSelectElement).value">
-                <option v-for="item in versions(f.id)" :value="item.name" :key="item.name">{{versionLabel(item)}} {{installed(item.name)?' · 已安装':''}}</option>
+                <option v-for="item in versions(f.id).filter(item=>!state?.external||installed(item.name))" :value="item.name" :key="item.name">{{versionLabel(item)}} {{installed(item.name)?' · 已安装':''}}</option>
               </select>
               <div class="row fit"><strong :class="fit(v).rank>=4?'positive':'warning'">{{fit(v).title}}</strong><small v-if="v.size">约需 {{gb(fit(v).need)}} · {{tokens(preview(v))}} / {{context(v)}}</small></div>
               <small v-if="!v.blocked">{{fit(v).hint}} · {{ctx?'预览':'自动'}} {{tokens(preview(v))}}</small>
@@ -545,6 +584,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <small>每类一题，用于本机快速筛选。横线表示未测或未声明支持。模型更新后需重新评测。</small>
         </section>
       </div>
+      </template>
     </template>
     <div v-if="confirm" class="overlay" @click.self="confirm=undefined" @keydown.esc="confirm=undefined">
       <section role="alertdialog" aria-modal="true" aria-labelledby="question">

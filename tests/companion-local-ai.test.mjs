@@ -18,6 +18,80 @@ test('local router chooses installed models, pins overrides, and rejects cloud t
   assert.throws(()=>selectModel(auto,[]))
 })
 const req={provider:{kind:'ollama',baseUrl:'http://127.0.0.1:11439',model:auto,policy:{models:{[qwen]:{caps:['completion','thinking'],window:65536,context:32768}}}},action:'reply',sources:[{id:'u1',role:'user',text:'我喜欢小鱼',at:1}],document:{},prompt:'我喜欢小鱼'}
+test('escaped history keeps the most recent text within a small budget',async t=>{
+ const conversations=[{role:'user',text:'"\\\n🐧'.repeat(1000)+'TAIL_MARK',session:'x',id:'1'}]
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('tags'))return Response.json({models:[{name:qwen}]})
+   const b=JSON.parse(init.body)
+   assert.match(b.messages[1].content,/TAIL_MARK/)
+   assert.ok(b.messages[1].content.length<2048)
+   return Response.json({message:{content:'{"reply":"ok","topic":"ok","analyses":[]}'}})
+ })
+ assert.equal((await run({...req,windowLimit:2048,document:{conversations},petSession:'x'})).reply,'ok')
+})
+test('long recent messages and older turns fit a large chat window',async t=>{
+ const conversations=Array.from({length:15},(_,i)=>({id:String(i),session:'pet',role:'user',text:i===0?'OLD_MARK':i===14?'a'.repeat(5900)+'TAIL_MARK':'ok'}))
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('tags'))return Response.json({models:[{name:qwen}]})
+   const b=JSON.parse(init.body)
+   assert.match(b.messages[1].content,/OLD_MARK/)
+   assert.match(b.messages[1].content,/TAIL_MARK/)
+   return Response.json({message:{content:'{"reply":"ok","topic":"ok","analyses":[]}'}})
+ })
+ assert.equal((await run({...req,document:{conversations},petSession:'pet'})).reply,'ok')
+})
+test('planner resizes summary chunks from the last cursor and keeps the reduced window',async t=>{
+ const windows=[]
+ const provider={...req.provider,model:qwen,policy:{models:{[qwen]:{window:8192,caps:['completion']}}}}
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('tags'))return Response.json({models:[{name:qwen}]})
+   const b=JSON.parse(init.body)
+   windows.push(b.options.num_ctx)
+   if(b.options.num_ctx>4096)return new Response('out of memory',{status:500})
+   assert.ok(b.messages[1].content.length<4096)
+   return Response.json({message:{content:'{"action":"answer","answer":"saved"}'}})
+ })
+ const task={action:'agentPlan',history:[{text:'a'.repeat(16000)}],steps:[],prompt:'继续',tools:['report'],provider}
+ let out=await run(task)
+ assert.equal(out.size,4096)
+ for(let i=0;out.proposal==='checkpoint'&&i<15;i++){
+   assert.ok(out.checkpoint.cursor>(task.checkpoint?.cursor||0))
+   task.checkpoint=out.checkpoint
+   task.windowLimit=out.size
+   out=await run(task)
+ }
+ assert.equal(out.proposal,'answer')
+ assert.equal(windows[0],8192)
+ assert.ok(windows.slice(1).every(v=>v===4096))
+})
+test('short native tool overflow skips a larger schema and reaches plain text',async t=>{
+ const modes=[]
+ const provider={...req.provider,model:qwen,policy:{models:{[qwen]:{window:8192,caps:['completion','tools']}}}}
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('tags'))return Response.json({models:[{name:qwen}]})
+   const b=JSON.parse(init.body)
+   modes.push(b.tools?'native':b.format?'schema':'text')
+   if(b.tools)return new Response('maximum context length exceeded',{status:400})
+   return Response.json({message:{content:'{"action":"calc"}'}})
+ })
+ const out=await run({action:'agentPlan',history:[],steps:[],prompt:'计算器',tools:['calc'],provider})
+ assert.equal(out.proposal,'calc')
+ assert.deepEqual(modes,['native','text'])
+})
+test('ordinary replies keep the checkpoint in small windows and empty reply retries',async t=>{
+ let calls=0
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+   const data=JSON.parse(init.body)
+   assert.match(data.messages[1].content,/EARLY_REQUIREMENT/)
+   calls++
+   return Response.json({message:{content:JSON.stringify({reply:calls===1?'':'收到',topic:'',analyses:[]})}})
+ })
+ const provider={...req.provider,policy:{models:{[qwen]:{window:2048}}}}
+ const document={conversations:Array.from({length:12},()=>({session:'a',role:'assistant',text:'很长'.repeat(400)}))}
+ assert.equal((await run({...req,provider,document,petSession:'a',summary:'EARLY_REQUIREMENT'})).reply,'收到')
+ assert.equal(calls,2)
+})
 test('companion sends a local schema request and validates memories without credentials',async t=>{
   let count=0
   t.mock.method(globalThis,'fetch',async(url,init)=>{
@@ -239,4 +313,26 @@ test('web planning uses installed model capabilities and respects disabled tools
  assert.deepEqual(await run({...plan,web}),{proposal:'readWeb',command:'https://example.org/'})
  web=false
  await assert.rejects(run({...plan,web}),/未执行操作/)
+})
+
+test('Strata uses private OpenAI endpoint for conversation and planning',async t=>{
+ const model='strata:sample-quant'
+ const provider={kind:'ollama',engine:'strata',baseUrl:'http://127.0.0.1:11441',model,remoteModel:'sample',localKey:'fixture',policy:{models:{[model]:{caps:['completion'],window:32768}}}}
+ const {plan}=await import('../src-tauri/resources/companion/agent-plan.mjs')
+ let calls=0
+ t.mock.method(globalThis,'fetch',async(url,init)=>{
+   assert.equal(url,'http://127.0.0.1:11441/v1/chat/completions')
+   assert.equal(init.redirect,'error')
+   assert.equal(init.headers.authorization,'Bearer fixture')
+   const body=JSON.parse(init.body)
+   assert.equal(body.model,'sample')
+   assert.ok(body.max_tokens>0)
+   assert.equal(body.keep_alive,undefined)
+   const msg=++calls===1?{reply:'你好',topic:'交流',analyses:[{sourceId:'u1',memories:[],delta:0}]}:{action:'report',command:'',answer:''}
+   return Response.json({choices:[{message:{content:JSON.stringify(msg)}}]})
+ })
+ assert.equal((await run({...req,provider})).reply,'你好')
+ assert.equal((await plan({provider,tools:['report'],prompt:'查看配置',history:[],steps:[]})).proposal,'report')
+ await assert.rejects(run({...req,provider:{...provider,baseUrl:'https://example.org'}}),/Strata/)
+ assert.equal(calls,2)
 })

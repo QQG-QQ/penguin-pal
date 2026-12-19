@@ -8,6 +8,8 @@ mod actions;
 mod diagnostics;
 #[path = "agent_parallel.rs"]
 mod parallel;
+#[path = "agent_workspace.rs"]
+pub(crate) mod workspace;
 type R<T> = Result<T, String>;
 #[derive(Default)]
 struct State {
@@ -55,11 +57,11 @@ fn basic_query(cmd: &str) -> bool {
 }
 fn public_query(query: &str) -> bool {
     let lower = query.to_lowercase();
-    !query.is_empty()
+    !query.trim().is_empty()
         && query.chars().count() <= 120
         && query
             .chars()
-            .all(|c| c.is_alphanumeric() || " .-+()".contains(c))
+            .all(|c| c.is_alphanumeric() || " .-+()_".contains(c))
         && ![
             "密码",
             "密钥",
@@ -74,6 +76,15 @@ fn public_query(query: &str) -> bool {
             "apikey",
             "api key",
             "sk-",
+            "api_key",
+            "api-key",
+            "authorization",
+            "验证码",
+            "银行卡",
+            "护照",
+            "私钥",
+            "access key",
+            "bearer ",
         ]
         .iter()
         .any(|v| lower.contains(v))
@@ -83,6 +94,26 @@ fn public_query(query: &str) -> bool {
         && !query
             .split(|c: char| !c.is_ascii_digit())
             .any(|v| v.len() >= 7)
+}
+// Only delegate known search routes with one decoded query, never arbitrary URL parameters.
+fn browser_query(arg: &str) -> Option<String> {
+    let url = web_tools::page_url(arg).ok()?;
+    if url.fragment().is_some() {
+        return None;
+    }
+    let key = match (url.domain()?, url.path()) {
+        (
+            "www.google.com" | "google.com" | "www.bing.com" | "bing.com" | "cn.bing.com",
+            "/search",
+        )
+        | ("duckduckgo.com" | "www.duckduckgo.com", "/")
+        | ("search.brave.com", "/search") => "q",
+        ("www.baidu.com" | "baidu.com", "/s") => "wd",
+        _ => return None,
+    };
+    let mut pairs = url.query_pairs();
+    let (name, value) = pairs.next()?;
+    (name == key && pairs.next().is_none()).then(|| value.into_owned())
 }
 fn named_source(input: &str, arg: &str, list: bool) -> bool {
     let path = Path::new(arg);
@@ -185,7 +216,9 @@ fn restore(root: &Path) -> R<Value> {
     if !v.is_null() && v["state"] != "done" {
         let uncertain = v["state"] == "executing" || v["state"] == "saving";
         v["state"] = json!("paused");
-        v["note"] = json!(if uncertain {
+        v["note"] = json!(if v["commitAt"].is_i64() {
+            "答复已生成，继续时将完成保存，不会重新执行任务。"
+        } else if uncertain {
             "上次执行结果未知。请先核对实际变化，继续将重新规划。"
         } else {
             "任务已恢复，继续时将重新请求批准。"
@@ -210,32 +243,51 @@ impl State {
             o.remove("backup");
             o.remove("history");
         }
-        json!({"job":j,"busy":self.running,"grants":self.grants,"delegate":self.delegate,"web":self.web})
+        json!({"llmRevision":companion_llm::revision(),"job":j,"busy":self.running,"grants":self.grants,"delegate":self.delegate,"web":self.web})
     }
     fn auto(&self, p: &Value) -> bool {
         let k = s(&p["proposal"]);
         let steps = self.job["steps"].as_array().unwrap();
         let arg = s(&p["command"]);
         let local = self.job["provider"] == "ollama";
-        let clean = steps.iter().all(|v| {
-            matches!(
-                s(&v["id"]),
-                "report" | "calc" | "notepad" | "taskmgr" | "search" | "readWeb" | "review"
-            )
-        });
-        if web(k) {
-            if self.web != "auto" {
+
+        if k == "searchProject" {
+            return local && self.delegate && public_query(arg);
+        }
+        if web(k) || k == "browser" {
+            if self.web != "auto" || self.job["offline"] == true {
                 return false;
             }
+            let input = s(&self.job["input"]).to_lowercase();
+            let safe_search = |query: &str| {
+                public_query(query)
+                    && !query.split_whitespace().any(|w| {
+                        w.len() >= 16
+                            && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            && w.bytes().any(|b| b.is_ascii_digit())
+                    })
+                    && (steps.iter().all(|v| {
+                        matches!(s(&v["id"]), "calc" | "taskmgr" | "notepad")
+                            || (v["id"] == "search"
+                                && public_query(s(&v["command"]))
+                                && v["ok"] == false)
+                    }) || query
+                        .split_whitespace()
+                        .all(|w| input.contains(&w.to_lowercase())))
+            };
             if k == "search" {
-                return clean
-                    && public_query(arg)
-                    && (steps.is_empty()
-                        || arg.split_whitespace().all(|word| {
-                            s(&self.job["input"])
-                                .to_lowercase()
-                                .contains(&word.to_lowercase())
-                        }));
+                return safe_search(arg);
+            }
+            if k == "browser" {
+                if let Some(query) = browser_query(arg) {
+                    return safe_search(&query);
+                }
+                // A normal browser can carry login cookies. Only open an explicitly supplied URL.
+                return web_tools::page_url(arg)
+                    .is_ok_and(|url| url.query().is_none() && url.fragment().is_none())
+                    && s(&self.job["input"])
+                        .split_whitespace()
+                        .any(|word| word == arg);
             }
             return web_tools::page_url(arg)
                 .is_ok_and(|u| u.query().is_none() && u.fragment().is_none())
@@ -308,6 +360,8 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         if a.running {
             return Err("任务结束后可清除诊断".into());
         }
+        workspace::migrate(&root, &service.status()?["document"])?;
+        workspace::archive(&root, None)?;
         let file = root.join("agent-diagnostics.bin");
         if file.exists() {
             fs::remove_file(file).map_err(|_| "无法清除诊断")?
@@ -370,9 +424,15 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         if a.job["queue"].as_array().unwrap().len() >= 20 {
             return Err("队列已满".into());
         }
-        a.job["queue"].as_array_mut().unwrap().push(json!(input));
+        a.job["queue"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"input":input,"thread":workspace::thread(&root)}));
         a.persist()?;
         return Ok(a.view());
+    }
+    if op == "append" && a.job["commitAt"].is_i64() {
+        return Err("请先继续保存上次答复，或将新要求加入队列。".into());
     }
     if op == "append" && a.job.is_object() && a.job["state"] != "done" && a.job["state"] != "saving"
     {
@@ -381,8 +441,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
             return Err("补充内容过长".into());
         }
         a.job["retryFrom"] = json!(a.job["steps"].as_array().unwrap().len());
-        a.job["forceAnswer"] = json!(false);
-        a.job["verified"] = json!(false);
+        new_round(&mut a.job);
         a.job["correction"] = Value::Null;
         a.job["input"] = json!(updated);
         a.job["avoid"] = Value::Null;
@@ -406,22 +465,26 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
                 return Err("请先结束当前任务".into());
             }
             let mut queue = a.job["queue"].as_array().cloned().unwrap_or_default();
-            let prompt = if op == "next" {
+            bind_legacy_queue(&mut queue, s(&a.job["thread"]));
+            let (prompt, thread) = if op == "next" {
                 if queue.is_empty() {
                     return Err("队列为空".into());
                 }
-                queue.remove(0)
+                let entry = queue.remove(0);
+                (entry["input"].clone(), s(&entry["thread"]).to_owned())
             } else {
-                json!(input)
+                (json!(input), workspace::thread(&root))
             };
             let cfg = companion_llm::load(&root);
             let session = pet_session("");
             let view = service.status()?;
+            workspace::migrate(&root, &view["document"])?;
+            let ids = workspace::messages(&root, &thread)?;
             let history: Vec<_> = view["document"]["conversations"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|v| v["session"] == session)
+                .filter(|v| v["session"] == session && ids.contains(s(&v["id"])))
                 .map(|v| json!({"role":v["role"],"text":v["text"]}))
                 .collect();
             let backup = if a.job.is_null() || a.job["binding"] == binding(&cfg) {
@@ -434,7 +497,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
                 }
                 Value::Null
             };
-            a.job = json!({"id":id(),"session":session,"provider":cfg.provider,"binding":binding(&cfg),"input":prompt,"steps":[],"queue":queue,"history":history,"backup":backup,"offline":a.web=="off"});
+            a.job = json!({"id":id(),"session":session,"thread":thread,"provider":cfg.provider,"binding":binding(&cfg),"input":prompt,"steps":[],"queue":queue,"history":history,"backup":backup,"offline":a.web=="off"});
         }
         "approve" | "decline"
             if a.job["state"] == "pending" && d["nonce"] == a.job["pending"]["nonce"] =>
@@ -451,7 +514,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
             if d["remember"] == true {
                 if low(k) {
                     a.grants.push(k.into())
-                } else if web(k) {
+                } else if web(k) || k == "browser" {
                     a.web = "auto".into()
                 }
             }
@@ -461,6 +524,11 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         _ => return Err("任务状态已改变".into()),
     }
     if matches!(op, "resume" | "append") {
+        // A manual resume may follow a window or hardware setting change.
+        if op == "resume" && a.job["commitAt"].is_null() {
+            a.job["size"] = Value::Null;
+        }
+        new_round(&mut a.job);
         a.job["retryFrom"] = json!(a.job["steps"].as_array().map_or(0, Vec::len));
         a.job["avoid"] = Value::Null;
     }
@@ -501,15 +569,91 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
     Ok(snapshot)
 }
 
-fn restrict_repeats(j: &Value, tools: &mut Vec<&str>) {
-    let steps = j["steps"].as_array().unwrap();
-    if steps.iter().any(|s| s["id"] == "review") {
-        tools.retain(|k| *k != "review");
+fn bind_legacy_queue(queue: &mut [Value], thread: &str) {
+    for item in queue.iter_mut().filter(|v| v.is_string()) {
+        *item = json!({"input":item,"thread":thread})
     }
-    let attempts = j["decisions"].as_array().map_or(0, |d| {
-        d.iter().rev().take_while(|d| d["tool"] != "answer").count()
-    });
-    if attempts >= steps.len() + 5 || j["forceAnswer"] == true {
+}
+fn add_usage(job: &mut Value, u: &Value) {
+    if let (Some(input), Some(output)) = (u["input"].as_u64(), u["output"].as_u64()) {
+        for (k, n) in [
+            ("input", input),
+            ("output", output),
+            ("calls", u["calls"].as_u64().unwrap_or(1)),
+        ] {
+            job["usage"][k] = json!(job["usage"][k]
+                .as_u64()
+                .unwrap_or_default()
+                .saturating_add(n))
+        }
+    }
+}
+fn new_round(j: &mut Value) {
+    // Resume and append keep the same task identity and completed operations.
+    j["blocked"] = json!(0);
+    j["verified"] = json!(false);
+    j["skipFile"] = Value::Null;
+}
+fn current_steps(j: &Value) -> &[Value] {
+    j["steps"].as_array().unwrap()
+}
+fn reuse_page(j: &Value, k: &str, arg: &str) -> bool {
+    if k != "browser" || s(&j["input"]).contains(arg) {
+        return false;
+    }
+    let Ok(url) = web_tools::page_url(arg) else {
+        return false;
+    };
+    current_steps(j).iter().any(|v| {
+        v["id"] == "readWeb"
+            && v["ok"] == true
+            && web_tools::page_url(s(&v["command"])).is_ok_and(|old| old == url)
+    })
+}
+fn duplicate(j: &Value, k: &str, arg: &str) -> bool {
+    if web(k) {
+        return repeated_web(j, k, arg);
+    }
+    for prev in current_steps(j).iter().rev() {
+        let id = s(&prev["id"]);
+        let old = s(&prev["command"]);
+        if (id == k || (id == "applyBatch" && k == "parallel"))
+            && (arg == old
+                || match k {
+                    "browser" => web_tools::page_url(arg)
+                        .ok()
+                        .is_some_and(|url| web_tools::page_url(old).ok() == Some(url)),
+                    "desktop" | "patch" | "mcp" | "parallel" => serde_json::from_str::<Value>(arg)
+                        .ok()
+                        .is_some_and(|v| serde_json::from_str::<Value>(old).ok() == Some(v)),
+                    "report" | "calc" | "notepad" | "taskmgr" | "cmd" | "powershell" => true,
+                    _ => false,
+                })
+        {
+            return true;
+        }
+        // A mutation can make another inspection or verification necessary.
+        if prev["ok"] == true
+            && matches!(
+                id,
+                "patch" | "undo" | "applyBatch" | "desktop" | "command" | "mcp"
+            )
+            && matches!(
+                k,
+                "readFile" | "listFiles" | "command" | "desktop" | "patch" | "undo"
+            )
+        {
+            break;
+        }
+    }
+    false
+}
+fn restrict_repeats(j: &Value, tools: &mut Vec<&str>) {
+    let steps = current_steps(j);
+    if steps.iter().any(|s| s["id"] == "review") {
+        tools.retain(|k| *k != "review")
+    }
+    if j["blocked"].as_u64().unwrap_or_default() >= 3 {
         tools.clear()
     }
 }
@@ -550,6 +694,19 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     if online && !catalog["servers"].as_array().unwrap().is_empty() {
         tools.push("mcp")
     }
+    if j["provider"] == "ollama" {
+        let p = workspace::profile(&root)?;
+        if !s(&p["project"]).is_empty() {
+            tools.push("searchProject")
+        }
+        tools.retain(|k| workspace::enabled(&p, k));
+        if !workspace::enabled(&p, "skill") {
+            catalog["skills"] = json!([])
+        }
+        if !workspace::enabled(&p, "mcp") {
+            catalog["servers"] = json!([])
+        }
+    }
     restrict_repeats(j, &mut tools);
     if j["skipFile"] == true {
         tools.retain(|k| *k != "readFile")
@@ -578,8 +735,30 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
     }
     bridge(
         service,
-        json!({"action":"agentPlan","tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":if tools.is_empty()&&worker.is_none(){json!("不要再调用工具，使用已有结果直接回答，明确列出无法核实的内容。")}else{j["correction"].clone()},"checkpoint":j["checkpoint"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        json!({"action":"agentPlan","thread":j["thread"],"tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":if tools.is_empty()&&worker.is_none(){json!("不要再调用工具，使用已有结果直接回答，明确列出无法核实的内容。")}else{j["correction"].clone()},"checkpoint":j["checkpoint"],"tokenScale":j["tokenScale"],"windowLimit":j["size"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
     )
+}
+fn finish_saved_turn(service: &Service, a: &mut State) -> R<()> {
+    let job = &mut a.job;
+    let tid = s(&job["id"]).to_owned();
+    let turn = save_pc_turn(
+        service,
+        job,
+        &tid,
+        job["commitAt"].as_i64().ok_or("缺少保存时间")?,
+    )?;
+    job["userId"] = json!(format!("{tid}-0"));
+    job["replyId"] = json!(format!("{tid}-1"));
+    job["parts"] = turn["parts"].clone();
+    workspace::archive(&a.root, Some(job))?;
+    job["state"] = json!("done");
+    job["note"] = json!(diagnostics::finish(job, "").1);
+    let at = job.as_object_mut().unwrap().remove("commitAt").unwrap();
+    if let Err(e) = a.persist() {
+        a.job["commitAt"] = at;
+        return Err(e);
+    }
+    Ok(())
 }
 fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> R<()> {
     let root = service.chat_root()?;
@@ -588,6 +767,10 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
     loop {
         let mut a = lock(chat)?;
         a.check()?;
+        if a.job["commitAt"].is_i64() {
+            a.job["state"] = json!("saving");
+            return finish_saved_turn(service, &mut a);
+        }
         if count >= 32 || start.elapsed() > Duration::from_secs(1200) {
             return Err("已到本批执行预算，核对后可继续。".into());
         }
@@ -602,8 +785,12 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             if a.job["input"] != j["input"] || a.job["offline"] != j["offline"] {
                 continue;
             }
+            add_usage(&mut a.job, &p["usage"]);
             a.job["model"] = p["model"].clone();
             a.job["size"] = p["size"].clone();
+            if p["tokenScale"].is_number() {
+                a.job["tokenScale"] = p["tokenScale"].clone();
+            }
             let k = s(&p["proposal"]).to_owned();
             if k == "checkpoint" {
                 a.job["checkpoint"] = p["checkpoint"].clone();
@@ -623,22 +810,33 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             }
             if k == "answer" || k == "none" {
                 a.job["state"] = json!("saving");
+                if k == "answer" {
+                    a.job["reply"] = json!(diagnostics::finish(&j, s(&p["answer"])).0);
+                    a.job["commitAt"] = json!(chrono::Utc::now().timestamp_millis());
+                    a.persist()?;
+                    return finish_saved_turn(service, &mut a);
+                }
                 a.persist()?;
                 drop(a);
-                let reply = if k == "none" {
-                    let response = reply_text(service, chat, s(&j["input"]), true)?;
-                    s(&response["reply"]).to_string()
-                } else {
-                    let (answer, _) = diagnostics::finish(&j, s(&p["answer"]));
-                    record_pc_turn(
-                        service,
-                        json!({"session":j["session"],"input":j["input"],"reply":answer}),
-                    )?;
-                    answer
-                };
+                let response = bound_reply(
+                    service,
+                    chat,
+                    s(&j["input"]),
+                    true,
+                    Some(&j["binding"]),
+                    Some(s(&j["thread"])),
+                    j["checkpoint"]["text"].as_str(),
+                    p["size"].as_u64(),
+                )?;
                 a = lock(chat)?;
+                add_usage(&mut a.job, &response["usage"]);
+                a.job["userId"] = response["userId"].clone();
+                a.job["replyId"] = response["replyId"].clone();
+                if workspace::archive(&root, Some(&a.job)).is_err() {
+                    a.job["diagnosticError"] = json!(true)
+                }
                 a.job["state"] = json!("done");
-                a.job["reply"] = json!(reply);
+                a.job["reply"] = response["reply"].clone();
                 a.job["note"] = json!(diagnostics::finish(&j, "").1);
                 return a.persist();
             }
@@ -650,13 +848,15 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             {
                 return Err("参数不可审阅".into());
             }
-            if k == "readFile"
-                && (!Path::new(arg).is_absolute()
-                    || arg.contains("://")
-                    || steps
-                        .iter()
-                        .any(|v| v["id"] == "readFile" && v["ok"] == false && v["command"] == arg))
-            {
+            if duplicate(&j, &k, arg) || (a.web == "auto" && reuse_page(&j, &k, arg)) {
+                a.job["blocked"] = json!(j["blocked"].as_u64().unwrap_or_default() + 1);
+                a.job["avoid"] = json!(k);
+                a.job["correction"]=json!("已跳过相同操作。复用已成功的结果，失败时根据原因更换方案。没有新信息则直接回答并列出限制。");
+                a.persist()?;
+                continue;
+            }
+            if k == "readFile" && (!Path::new(arg).is_absolute() || arg.contains("://")) {
+                a.job["blocked"] = json!(j["blocked"].as_u64().unwrap_or_default() + 1);
                 a.job["skipFile"] = json!(true);
                 a.job["correction"]=json!("文件参数无效或已读取失败，不猜路径。硬件实测选 report，网址选 readWeb，确需用户文件时请用户提供具体路径。");
                 a.persist()?;
@@ -669,15 +869,6 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             }
             if k == "command" {
                 pc_tools::validated_command(s(&p["command"]))?;
-            }
-            if repeated_web(&j, &k, s(&p["command"])) {
-                a.job["avoid"] = if j["avoid"].is_string() {
-                    json!("answer")
-                } else {
-                    json!(k)
-                };
-                a.persist()?;
-                continue;
             }
             if web(&k) {
                 let cfg = web_tools::settings(&root, None)?;
@@ -692,20 +883,6 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             if k == "mcp" {
                 p["server"] = actions::mcp_config(s(&p["command"]))?
             }
-            if j["steps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .take(2)
-                .filter(|x| x["id"] == k && x["command"] == p["command"])
-                .count()
-                == 2
-            {
-                a.job["forceAnswer"] = json!(true);
-                a.persist()?;
-                continue;
-            }
             a.job["avoid"] = Value::Null;
             if !a.auto(&p) {
                 p["nonce"] = json!(id());
@@ -717,6 +894,9 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
         };
         let k = s(&p["proposal"]);
         let arg = s(&p["command"]);
+        if j["provider"] == "ollama" && !workspace::enabled(&workspace::profile(&root)?, k) {
+            return Err("该工具已在本地 AI 授权中心停用".into());
+        }
         if (web(k) || matches!(k, "browser" | "mcp"))
             && (a.web == "off" || crate::local_ai::offline(&root))
         {
@@ -741,6 +921,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 }
                 Err(e) => Err(e),
             },
+            "searchProject" if j["provider"] == "ollama" => workspace::search(&root, arg, &stop),
             "applyBatch" => parallel::apply(&p, &stop),
             "search" | "readWeb" => {
                 tauri::async_runtime::block_on(web_tools::fetch(&root, k, arg, s(&p["revision"])))
@@ -774,6 +955,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
         v["id"] = json!(k);
         v["command"] = json!(arg);
         v["ok"] = json!(v["ok"] != false);
+        a.job["blocked"] = json!(0);
         a.job["steps"].as_array_mut().unwrap().push(v);
         a.job["state"] = json!("planning");
         a.persist()?;
@@ -801,6 +983,47 @@ mod tests {
         assert_eq!(call("status")["job"]["id"], "sim");
     }
     #[test]
+    fn interrupted_index_write_replays_without_duplicate_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path(), json!({})).unwrap();
+        let root = service.chat_root().unwrap();
+        let marker = root.join("conversation-index.bin");
+        fs::create_dir(&marker).unwrap();
+        let mut state = State {
+            root: root.clone(),
+            job: json!({"state":"saving","id":id(),"session":pet_session(""),"thread":"a","input":"a".repeat(9000),"reply":"完成","steps":[],"commitAt":chrono::Utc::now().timestamp_millis()}),
+            ..Default::default()
+        };
+        state.persist().unwrap();
+        assert!(finish_saved_turn(&service, &mut state).is_err());
+        fs::remove_dir(marker).unwrap();
+        state.job = restore(&root).unwrap();
+        assert!(state.job["commitAt"].is_i64());
+        finish_saved_turn(&service, &mut state).unwrap();
+        assert_eq!(
+            service.status().unwrap()["document"]["conversations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(workspace::messages(&root, "a").unwrap().len(), 3);
+        assert_eq!(restore(&root).unwrap()["state"], "done");
+    }
+    #[test]
+    fn queued_messages_keep_their_thread() {
+        let mut q = vec![json!("old"), json!({"input":"new","thread":"b"})];
+        bind_legacy_queue(&mut q, "a");
+        bind_legacy_queue(&mut q, "c");
+        assert_eq!(
+            q,
+            vec![
+                json!({"input":"old","thread":"a"}),
+                json!({"input":"new","thread":"b"})
+            ]
+        );
+    }
+    #[test]
     fn local_agent_restore_revokes_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let v = json!({"state":"executing","input":"sensitive","pending":{"nonce":"old"},"steps":[{"id":"calc"}],"queue":["later"]});
@@ -821,7 +1044,7 @@ mod tests {
         let mut j = json!({"steps":[{"id":"search","ok":false},{"id":"readWeb","ok":true},{"id":"report","ok":true},{"id":"review","ok":true}]});
         restrict_repeats(&j, &mut tools);
         assert!(!tools.contains(&"review"));
-        j["decisions"] = json!(vec![json!({"tool":"readWeb"}); 12]);
+        j["blocked"] = json!(3);
         restrict_repeats(&j, &mut tools);
         assert!(tools.is_empty());
     }
@@ -860,6 +1083,7 @@ mod tests {
         assert!(a.auto(&search("DeepSeek 参数")) && auto(&a, "report"));
         assert!(!a.auto(&search("me@example.com")));
         assert!(!a.auto(&search("token abc")));
+        assert!(!a.auto(&search("longCode123456789abc")));
         assert!(basic_query("Get-Date"));
         assert!(!basic_query("Get-Date; Write-Output 1"));
         assert!(!basic_query("Get-Content private.txt"));
@@ -876,6 +1100,71 @@ mod tests {
         a.job["provider"] = json!("ollama");
         assert!(auto(&a, "report") && !auto(&a, "search") && auto(&a, "readWeb"));
         assert!(!a.auto(&json!({"proposal":"readWeb","command":"https://other.example"})));
+    }
+    #[test]
+    fn browser_approval_scope() {
+        let mut a = State {
+            delegate: true,
+            web: "auto".into(),
+            job: json!({"input":"查询 GPU 参数","steps":[]}),
+            ..Default::default()
+        };
+        let open = |a: &State, url: &str| a.auto(&json!({"proposal":"browser","command":url}));
+        let url = "https://www.bing.com/search?q=GPU+%E5%8F%82%E6%95%B0";
+        assert!(open(&a, url));
+        for bad in [
+            "https://www.bing.com.evil.org/search?q=test",
+            "https://www.google.com/search?q=token%20abc",
+            "https://www.google.com/search?q=test&url=abc",
+            "https://example.org/login",
+            "http://www.bing.com/search?q=test",
+        ] {
+            assert!(!open(&a, bad))
+        }
+        a.job["steps"] = json!([{"id":"search","command":"GPU","ok":false}]);
+        assert!(open(&a, "https://www.baidu.com/s?wd=GPU+requirements"));
+        a.job["steps"] = json!([{"id":"readFile","ok":true}]);
+        assert!(!open(&a, "https://duckduckgo.com/?q=private"));
+        assert!(open(&a, url));
+        for mode in ["ask", "off"] {
+            a.web = mode.into();
+            assert!(!open(&a, url))
+        }
+    }
+    #[test]
+    fn usage_is_reported_only() {
+        let mut j = json!({});
+        add_usage(&mut j, &Value::Null);
+        assert!(j["usage"].is_null());
+        for _ in 0..2 {
+            add_usage(&mut j, &json!({"input":9,"output":4}))
+        }
+        assert_eq!(j["usage"], json!({"input":18,"output":8,"calls":2}));
+    }
+    #[test]
+    fn duplicate_actions() {
+        let mut j = json!({"steps":[{"id":"browser","command":"https://example.org","ok":true},{"id":"desktop","ok":false,"command":r#"{"op":"ocr","name":"bar"}"#}]});
+        let mut page =
+            json!({"steps":[{"id":"readWeb","command":"https://example.org/page","ok":true}]});
+        assert!(reuse_page(&page, "browser", "https://example.org/page"));
+        assert!(!reuse_page(&page, "browser", "https://example.org/other"));
+        page["input"] = json!("打开 https://example.org/page");
+        assert!(!reuse_page(&page, "browser", "https://example.org/page"));
+        assert!(duplicate(&j, "browser", "https://example.org/"));
+        assert!(duplicate(&j, "desktop", r#"{"name":"bar", "op":"ocr"}"#));
+        assert!(!duplicate(&j, "desktop", r#"{"name":"other","op":"ocr"}"#));
+        new_round(&mut j);
+        assert!(duplicate(&j, "browser", "https://example.org/"));
+        j["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"command","command":"test","ok":false}));
+        assert!(duplicate(&j, "command", "test"));
+        j["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"patch","ok":true}));
+        assert!(!duplicate(&j, "command", "test"));
     }
     #[test]
     fn local_agent_patch_undo() {

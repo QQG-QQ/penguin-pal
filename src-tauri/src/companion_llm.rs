@@ -89,7 +89,19 @@ pub fn load(root: &Path) -> LlmConfig {
     config.normalized()
 }
 
+static REVISION:std::sync::Mutex<u64>=std::sync::Mutex::new(0);
+pub(crate) fn revision()->u64{*REVISION.lock().unwrap_or_else(|e|e.into_inner())}
 pub fn save(root: &Path, config: &LlmConfig) -> Result<LlmConfig, String> {
+    save_if_current(root,config,None)
+}
+pub(crate) fn save_if_current(root:&Path,config:&LlmConfig,expected:Option<u64>)->Result<LlmConfig,String>{
+    let mut revision=REVISION.lock().map_err(|_|"模型设置忙")?;
+    if expected.is_some_and(|v|v!=*revision){return Err("准备期间已切换模型或账号，已保留最新选择。".into())}
+    let result=write_config(root,config)?;
+    *revision=revision.wrapping_add(1);
+    Ok(result)
+}
+fn write_config(root:&Path,config:&LlmConfig)->Result<LlmConfig,String>{
     let normalized = config.clone().normalized();
     let mut stored = normalized.clone();
     stored.api_key = seal(&normalized.api_key);
@@ -237,6 +249,17 @@ pub fn public_view(config: &LlmConfig) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_launch_preserves_selection() {
+        let dir=tempfile::tempdir().unwrap();
+        let version=super::revision();
+        let mut c=super::LlmConfig::default();
+        c.provider="deepseek".into();
+        super::save(dir.path(),&c).unwrap();
+        c.provider="ollama".into();
+        assert!(super::save_if_current(dir.path(),&c,Some(version)).is_err());
+        assert_eq!(super::load(dir.path()).provider,"deepseek");
+    }
     #[test]
     fn local_does_not_overwrite_cloud_settings() {
         let dir=tempfile::tempdir().unwrap();

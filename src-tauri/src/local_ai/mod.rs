@@ -8,8 +8,10 @@ mod runtime;
 #[cfg(windows)]
 pub(crate) use runtime::bind_lifetime;
 mod store;
+mod strata;
 mod vram;
 pub fn shutdown() {
+    strata::close();
     stop_gateway();
     stop()
 }
@@ -18,6 +20,11 @@ pub fn restore(root: PathBuf) {
     store::sync_background(root.clone());
     policy::monitor(root.clone());
     if let Ok(cfg) = Settings::load(&root) {
+        #[cfg(windows)]
+        if !cfg.gateway && strata::selected(&root){
+            tauri::async_runtime::spawn(strata::restore(root,cfg));
+            return
+        }
         if cfg.gateway {
             std::thread::spawn(move || {
                 if ensure_up(&cfg, &root).is_ok() {
@@ -289,6 +296,10 @@ pub fn chat(
         _guard: guard,
         hold: None,
     };
+    if model.starts_with("strata:") {
+        context::guard(&p, &context::snapshot(&cfg))?;
+        return Ok((strata::provider(model)?,slot))
+    }
     ensure_up(&cfg, root)?;
     let hw = context::snapshot(&cfg);
     context::guard(&p, &hw)?;
@@ -344,6 +355,8 @@ async fn installed(base: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 pub async fn check_selection(root: &Path, name: &str) -> Result<(), String> {
+    if name.starts_with("strata:"){return strata::provider(name).map(|_|())}
+    if strata::selected(root){return Err("请先在本地 AI 中切回 Ollama".into())}
     if !valid(name) || !configured(root) {
         return Err("请先在 AI 工具 → 本地 AI 中部署模型。".into());
     }
@@ -361,6 +374,10 @@ pub async fn check_selection(root: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 pub async fn catalog(root: &Path) -> Result<Value, String> {
+    if strata::selected(root){
+        let name=crate::companion_llm::load(root).local_model;
+        return Ok(json!({"models":[{"name":name,"caps":["completion"]}],"defaultModel":name}))
+    }
     let cfg = Settings::load(root)?;
     Ok(json!({"models":policy::inventory(root, cfg.base()).await?,"defaultModel":AUTO}))
 }
@@ -487,7 +504,7 @@ async fn status(root: &Path, cfg: &Settings) -> Result<Value, String> {
     };
     let active = crate::companion_llm::load(root);
     Ok(
-        json!({"dir":cfg.dir(),"external":cfg.external,"detected":external,"installed":cfg.dir().join("runtime/ollama.exe").is_file(),
+        json!({"strata":strata::info(root),"strataDir":cfg.parent.join("PenguinPal-Strata"),"engine":"Ollama","dir":cfg.dir(),"external":cfg.external,"detected":external,"installed":cfg.dir().join("runtime/ollama.exe").is_file(),
         "policy":policy::load(root),"gaming":policy::gaming(),"online":version.is_some(),"version":version.unwrap_or_default()["version"],"models":models,"running":loaded,"dedicated":dedicated,"task":task,
         "busy":BUSY.load(Ordering::Acquire),"progress":PROGRESS.lock().map_err(|_|"进度忙")?.clone(),
         "systemProxy": !cfg.external && download::windows_proxy().is_some(),
@@ -511,15 +528,16 @@ pub async fn companion_local_ai(
     let mut cfg = Settings::load(&root)?;
     let dir = cfg.dir();
     match action.as_str() {
+        "workspace"=>return crate::companion_chat::workspace::handle(&root,&service,payload,model.as_deref().unwrap_or("")),
         "search" => {
             let source = payload
                 .as_ref()
                 .and_then(|p| p["source"].as_str())
                 .unwrap_or("");
-            return store::search(&root, model.as_deref().unwrap_or(""), source).await;
+            return store::search(&root, model.as_deref().unwrap_or(""), source).await.map(store::compatible);
         }
         "store" | "versions" | "refreshStore" | "license" => {
-            return store::market(&root, &action, model.as_deref().unwrap_or("")).await
+            return store::market(&root, &action, model.as_deref().unwrap_or("")).await.map(store::compatible)
         }
         "status" => return status(&root, &cfg).await,
         "hardware" => {
@@ -535,13 +553,20 @@ pub async fn companion_local_ai(
     }
     let _busy = take(&BUSY)?;
     CANCEL.store(false, Ordering::Release);
-    progress("准备中", 0, 0);
+    progress(if action.starts_with("strata"){"Strata 准备中"}else{"准备中"}, 0, 0);
     let op = action.as_str();
     if agent_active() || INFERENCE.load(Ordering::Acquire) {
         return Err("正在生成回复，请稍后操作。".into());
     }
     let name = model.as_deref().unwrap_or("");
     let base = cfg.base();
+    if op=="pauseBackground"{pause(&root,true)?;return Ok(json!({"ok":true}))}
+    if op.starts_with("strata"){
+        return strata::manage(&root,&cfg,op,name,&payload.unwrap_or_default()).await
+    }
+    if strata::selected(&root) && !matches!(op,"preferences"|"resume"|"offline"){
+        return Err("请先切回 Ollama".into())
+    }
     if op == "resume" {
         pause(&root, false)?;
         return Ok(json!({"ok":true}));

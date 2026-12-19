@@ -21,6 +21,7 @@ use tauri::WebviewWindow;
 mod pc_tools;
 #[path="agent_runtime.rs"]
 mod agent_runtime;
+pub(crate) use agent_runtime::workspace;
 #[path = "web_tools.rs"]
 mod web_tools;
 #[path = "companion_scheduler.rs"]
@@ -276,12 +277,18 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
-        if request["action"]=="agentPlan" && request["binding"]!=agent_runtime::binding(&llm){return Err("模型配置变化，已暂停".into())}
+        if (request["action"]=="agentPlan"||!request["binding"].is_null()) && request["binding"]!=agent_runtime::binding(&llm){return Err("模型配置变化，已暂停".into())}
+        if matches!(request["action"].as_str(),Some("reply"|"opener"|"analysis")){
+            workspace::restrict_document(&service.chat_root()?,&llm,&mut request)?;
+        }
         request.as_object_mut().unwrap().remove("binding");
         if (request.get("pcReport").is_some() || request["action"]=="pcPlan") && llm.provider!="ollama" {return Err("本机数据仅允许本机 Ollama 分析。请先切换到本地模型。".into())}
         if llm.provider=="ollama" {
             let (provider,slot)=crate::local_ai::chat(&service.chat_root()?, &llm.local_model,
                 request["action"].as_str().unwrap_or(""),request["background"]==true,request["moreBatches"]==true)?;
+            if matches!(request["action"].as_str(),Some("agentPlan"|"reply")){
+                request["localInstructions"]=json!(workspace::prompt(&workspace::profile(&service.chat_root()?)?));
+            }
             _local_slot=slot;
             request["provider"]=provider;
         } else if crate::local_ai::offline(&service.chat_root()?){return Err("离线模式仅允许本地推理。".into())}
@@ -322,6 +329,9 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     }
     let value: Value =
         serde_json::from_slice(&output.stdout).map_err(|_| "聊天后台没有返回有效数据。")?;
+    if request["provider"]["kind"]=="ollama" && workspace::record_usage(&service.chat_root()?,&value["usage"]).is_err(){
+        eprintln!("本地用量统计写入失败");
+    }
     if let Some(error) = value["error"].as_str() {
         return Err(scrub(error, 200));
     }
@@ -706,8 +716,20 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     status("本轮未显示新气泡；可能话题重复或预约已取消")
 }
 pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, queue_visual: bool) -> Result<Value, String> {
+    let root = service.chat_root()?;
+    let cfg = crate::companion_llm::load(&root);
+    let group = workspace::thread(&root);
+    let response = bound_reply(service,chat,prompt,queue_visual,Some(&agent_runtime::binding(&cfg)),Some(&group),None,None)?;
+    if workspace::archive(&root,Some(&json!({
+        "id":response["userId"],"provider":cfg.provider,"model":response["localModel"].as_str().unwrap_or(&cfg.provider),
+        "thread":group,"userId":response["userId"],"replyId":response["replyId"]
+    }))).is_err(){eprintln!("普通回复未能更新会话索引")}
+    Ok(response)
+}
+fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,binding:Option<&Value>,thread:Option<&str>,summary:Option<&str>,window:Option<u64>)->Result<Value,String>{
     if prompt.trim().is_empty() || prompt.chars().count() > 3000 { return Err("请输入 1 至 3000 字的聊天内容。".into()); }
     let _slot=chat.scheduler.acquire(Task::Reply, Duration::from_secs(150))?;
+    workspace::migrate(&service.chat_root()?,&service.status()?["document"])?;
     service.record("social",json!({"type":"user","text":prompt}))?;
     let initial=service.status()?;
     let session=pet_session(initial["document"]["petId"].as_str().ok_or("宠物身份无效。")?);
@@ -715,9 +737,11 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     let _=sync_if_server(service,&initial);
     let view=service.status()?;
     let scene=chat.scene();
-    let output=bridge(service,json!({"action":"reply","document":view["document"],"prompt":scrub(prompt,3000),
-        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"learnExperiences":social(&view)?.enabled}))?;
-    learn(service,&output,&[source],false)?;
+    let output=bridge(service,json!({"action":"reply","windowLimit":window,"summary":summary,"thread":thread,"binding":binding,"document":view["document"],"prompt":scrub(prompt,3000),
+        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}))?;
+    if thread.unwrap_or_default().is_empty(){
+        learn(service,&output,std::slice::from_ref(&source),false)?;
+    }
     let reply=output["reply"].as_str().filter(|s|!s.trim().is_empty()).ok_or("回复为空。")?;
     service.record("social",json!({"type":"reply","text":reply}))?;
     remember_output(service,&output,true)?;
@@ -726,6 +750,9 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     if let Some(model)=output["localModel"].as_str(){response["localModel"]=json!(model)}
     let document=response["status"]["document"].clone();
     let message_id=document["conversations"].as_array().and_then(|items|items.iter().rev().find(|m|m["role"]=="assistant"&&m["session"]==session)).map(|m|m["id"].clone()).unwrap_or(Value::Null);
+    response["usage"]=output["usage"].clone();
+    response["userId"]=source["id"].clone();
+    response["replyId"]=message_id.clone();
     let intent=json!({"visual":output["visual"],"messageId":message_id,"visualDocument":document});
     if queue_visual { crate::companion_visual::schedule(service,prompt,&intent,None); }
     else { response["visualIntent"]=intent; }
@@ -733,21 +760,34 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
 }
 // Use the existing durable conversation queue. Never enqueue the tool transcript.
 fn record_pc_turn(service: &Service, data: Value) -> Result<Value, String> {
+    save_pc_turn(service, &data, &uuid::Uuid::new_v4().to_string(), chrono::Utc::now().timestamp_millis())
+}
+fn save_pc_turn(service: &Service, data: &Value, id: &str, at: i64) -> Result<Value, String> {
     let session = pet_session("");
     if data["session"] != session {
         return Err("聊天会话已改变。".into());
     }
-    let id = uuid::Uuid::new_v4().to_string();
-    let at = chrono::Utc::now().timestamp_millis();
+    let mut messages=Vec::new();
     let input = data["input"].as_str().filter(|v| !v.trim().is_empty()).ok_or("缺少任务问题。")?;
     let reply = data["reply"].as_str().filter(|v| !v.trim().is_empty()).ok_or("缺少任务答复。")?;
+    if input.chars().count()>12000 {return Err("任务要求超过 12000 字。".into())}
+    // Redact the complete text before splitting at the sync protocol's limit.
+    let mut parts = Vec::new();
     for (index, role, text) in [(0, "user", input), (1, "assistant", reply)] {
-        service.record("conversation", json!({
-            "session":session, "id":format!("{id}-{index}"), "at":at,
-            "role":role, "text":text
-        }))?;
+        let clean = scrub(text, usize::MAX);
+        let chars:Vec<_> = clean.chars().collect();
+        for (n,chunk) in chars.chunks(6000).enumerate() {
+            let mid = if n==0 {format!("{id}-{index}")} else {format!("{id}-{index}-{n:06}")};
+            messages.push(json!({
+                "session":session, "id":mid, "at":at,
+                "role":role, "text":chunk.iter().collect::<String>()
+            }));
+            if n>0 {parts.push(json!({"role":role,"id":mid}));}
+        }
     }
+    service.record_turn(&messages)?;
     let mut response = result(service, None)?;
+    response["parts"] = json!(parts);
     response["turnId"] = json!(id);
     Ok(response)
 }
@@ -797,6 +837,7 @@ pub async fn companion_chat(
         return Ok(crate::companion_llm::public_view(&llm));
     }
     if action == "llmSet" {
+        let revision=crate::companion_llm::revision();
         let mut llm = crate::companion_llm::load(&service.chat_root()?);
         if let Some(value) = data["provider"].as_str() {
             if !matches!(value,"codex"|"deepseek"|"ollama"){return Err("未知模型来源。".into())}
@@ -814,7 +855,7 @@ pub async fn companion_chat(
             if !value.trim().is_empty() { llm.api_key = value.to_string(); }
         }
         if data["clearKey"].as_bool() == Some(true) { llm.api_key = String::new(); }
-        let saved = crate::companion_llm::save(&service.chat_root()?, &llm)?;
+        let saved = crate::companion_llm::save_if_current(&service.chat_root()?, &llm,Some(revision))?;
         service.history_note("learningError", "")?;
         return Ok(crate::companion_llm::public_view(&saved));
     }
@@ -1003,6 +1044,30 @@ mod tests {
     }
 
     #[test]
+    fn long_turn_round_trips_with_session_index() {
+        let dir=tempfile::tempdir().unwrap();
+        let service=Service::new(dir.path(),json!({})).unwrap();
+        let root=service.chat_root().unwrap();
+        workspace::migrate(&root,&service.status().unwrap()["document"]).unwrap();
+        let input=format!("{}最后要求","🐧".repeat(11996));
+        let reply=format!("{}最终答案","中".repeat(6010));
+        let turn=record_pc_turn(&service,json!({"session":pet_session(""),"input":input,"reply":reply})).unwrap();
+        let tid=turn["turnId"].as_str().unwrap();
+        workspace::archive(&root,Some(&json!({"id":tid,"thread":"a","userId":format!("{tid}-0"),"replyId":format!("{tid}-1"),"parts":turn["parts"]}))).unwrap();
+        drop(service);
+        let service=Service::new(dir.path(),json!({})).unwrap();
+        let sessions=workspace::handle(&root,&service,None,"sessions").unwrap();
+        assert_eq!(sessions["jobs"][0]["input"],input);
+        assert_eq!(sessions["jobs"][0]["reply"],reply);
+        let mut req=json!({"document":service.status().unwrap()["document"],"thread":"a"});
+        workspace::restrict_document(&root,&crate::companion_llm::LlmConfig::default(),&mut req).unwrap();
+        let rows=req["document"]["conversations"].as_array().unwrap();
+        assert_eq!(rows.len(),4);
+        assert_eq!(rows[1]["role"],"user");
+        assert_eq!(rows[2]["role"],"assistant");
+    }
+
+    #[test]
     fn local_pc_turn_survives_restart_without_tool_transcript() {
         let root = tempfile::tempdir().unwrap();
         let service = Service::new(root.path(), json!({})).unwrap();
@@ -1094,7 +1159,7 @@ mod tests {
                             json!({"action":"answer","answer":"已回读"})
                         }else{json!({"action":"readFile","command":body["messages"][1]["content"].as_str().unwrap().lines().last().unwrap()})}
                     }else{json!({"reply":"本地测试成功","topic":"编译","analyses":[]})};
-                    json!({"message":{"content":reply.to_string()}})
+                    json!({"prompt_eval_count":10,"eval_count":4,"message":{"content":reply.to_string()}})
                 }
                 .to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
@@ -1129,6 +1194,17 @@ mod tests {
         assert_eq!(done["state"],"done","{done}");
         assert_eq!(done["reply"],"已回读");
         assert_eq!(done["steps"][0]["text"],"demo-data");
+        let dir=service.chat_root().unwrap();
+        let usage=workspace::handle(&dir,&service,None,"usage").unwrap();
+        assert_eq!(usage["totals"],json!({"calls":3,"input":30,"output":12}));
+        let mut cloud=crate::companion_llm::LlmConfig::default();
+        cloud.provider="deepseek".into();
+        let mut req=json!({"document":service.status().unwrap()["document"]});
+        workspace::restrict_document(&dir,&cloud,&mut req).unwrap();
+        let rows=req["document"]["conversations"].as_array().unwrap();
+        assert_eq!(rows.len(),4);
+        assert!(rows.iter().any(|m|m["text"]=="本地测试成功"));
+        assert!(rows.iter().any(|m|m["text"]=="已回读"));
         server.join().unwrap();
     }
     #[test]

@@ -11,11 +11,20 @@ const attachments=(id:string)=>props.visual?.entries.filter(x=>x.messageId===id)
 watch(()=>props.visual?.entries.length,async()=>{await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})})
 const llm=ref({provider:'codex',model:'',localModel:'penguin-auto'})
 const localChoices=ref([['penguin-auto','本地 · 自动']])
-async function readLocal(){localChoices.value=[['penguin-auto','本地 · 自动'],...(await call('localChoices') as string[]).map(v=>[v,v])]}
+let generation=0, seenRevision=-1
+async function loadLlm(revision=-1){
+ const id=++generation
+ try{
+  const [value,ids]=await Promise.all([call('llmGet'),call('localChoices') as Promise<string[]>])
+  if(id!==generation)return
+  llm.value=value
+  localChoices.value=ids.some(v=>v.startsWith('strata:'))?ids.map(v=>[v,v.replace(/^strata:/,'Strata · ')]):[['penguin-auto','本地 · 自动'],...ids.map(v=>[v,v])]
+  seenRevision=revision
+ }catch{if(id===generation)seenRevision=-1}
+}
 const selected=computed(()=>llm.value.provider==='ollama'?llm.value.localModel:llm.value.provider)
 const localLabel=computed(()=>localChoices.value.find(c=>c[0]===selected.value)?.[1])
-async function loadLlm(){try{const value=await call('llmGet');llm.value=value;await readLocal()}catch{/* 保留上次读取的来源 */}}
-async function switchProvider(provider:string){await run(async()=>{const local=localChoices.value.some(c=>c[0]===provider);const value=await call('llmSet',local?{provider:'ollama',localModel:provider}:{provider});llm.value=value;info.value=local?'已切换到 '+localLabel.value+'。':value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
+async function switchProvider(provider:string){await run(async()=>{generation++;const local=localChoices.value.some(c=>c[0]===provider);const value=await call('llmSet',local?{provider:'ollama',localModel:provider}:{provider});llm.value=value;info.value=local?'已切换到 '+localLabel.value+'。':value.provider==='deepseek'?'已切换到 DeepSeek（'+(value.model||'deepseek-chat')+'）。':'已切换到 Codex CLI。'})}
 watch(()=>props.active,active=>{if(active&&props.native)void loadLlm()},{immediate:true})
 const messages=computed(()=>props.view?.document.conversations.filter(m=>m.session===props.session)??[])
 const petName=computed(()=>((props.view?.document.brain?.config as any)?.petName||'企鹅').trim()||'企鹅')
@@ -39,7 +48,7 @@ const job=computed(()=>state.value.job)
 const pending=computed(()=>job.value?.pending)
 const activeJob=computed(()=>job.value&&job.value.state!=='done')
 const rows=computed(()=>messages.value.slice(-60))
-const apps:Record<string,string>={search:'联网搜索',readWeb:'读取网页',taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell',report:'读取电脑配置',command:'执行 PowerShell',readFile:'读取文件',listFiles:'列出目录',patch:'修改文件',undo:'撤销修改',desktop:'桌面控件',browser:'浏览器',parallel:'并行读取并生成补丁',applyBatch:'写入并行修改',review:'独立复核',skill:'载入技能',mcp:'运行 MCP 服务'}
+const apps:Record<string,string>={search:'联网搜索',readWeb:'读取网页',taskmgr:'任务管理器',calc:'计算器',notepad:'记事本',cmd:'CMD',powershell:'PowerShell',report:'读取电脑配置',command:'执行 PowerShell',searchProject:'搜索项目源码',readFile:'读取文件',listFiles:'列出目录',patch:'修改文件',undo:'撤销修改',desktop:'桌面控件',browser:'浏览器',parallel:'并行读取并生成补丁',applyBatch:'写入并行修改',review:'独立复核',skill:'载入技能',mcp:'运行 MCP 服务'}
 const labels:Record<string,string>={planning:'正在规划',pending:'等待批准',executing:'正在执行',saving:'正在生成并保存答复',paused:'已暂停',done:'已完成'}
 let serial=0,lastDone='',lastId=''
 async function agent(op:string,extra:Record<string,unknown>={}){
@@ -48,6 +57,7 @@ async function agent(op:string,extra:Record<string,unknown>={}){
   if(n!==serial)return
   const before=job.value?.version
   state.value=value
+  if(op==='status'&&typeof value.llmRevision==='number'&&seenRevision!==value.llmRevision)await loadLlm(value.llmRevision)
   if(value.job&&(value.job.state==='done'&&value.job.id!==lastDone||lastId&&value.job.id!==lastId)){
     const refreshed=await call('agent',{op:'refresh'})
     emit('received',refreshed)
@@ -92,7 +102,7 @@ function send(queue=false){
       <div>
         <strong>和{{petName}}聊聊</strong>
         <small>{{localLabel || (llm.provider==='deepseek'?'DeepSeek '+(llm.model||'deepseek-chat'):(view?.document.brain?.config.model||'Codex CLI'))}}</small>
-        <select class="provider" :value="selected" :disabled="busy||!native||!!state.busy||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本机 Ollama"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
+        <select class="provider" :value="selected" :disabled="busy||!native||!!state.busy||!!pending" @change="switchProvider(($event.target as HTMLSelectElement).value)" aria-label="切换服务商"><option value="codex">Codex</option><option value="deepseek">DeepSeek</option><optgroup label="本地 AI"><option v-for="c in localChoices" :key="c[0]" :value="c[0]">{{c[1]}}</option></optgroup></select>
         <small>{{llm.provider==='ollama'?'本地推理 · 问答沿用同步设置':'云端推理 · 历史和获准的工具结果会发给服务商'}}</small>
       </div>
       <div class="header-actions">
@@ -108,7 +118,9 @@ function send(queue=false){
       </template>
       <article v-if="activeJob" class="user"><p>{{job.input}}</p></article>
       <article v-if="job" class="pc-result">
-        <b>{{job.model||job.provider}} · {{job.state==='done'&&job.steps.some((v:any)=>v.ok===false)?'已结束 · 有失败步骤':labels[job.state]}} · {{job.steps.length}} 步 {{job.size?' · 窗口 '+job.size:''}}</b>
+        <details :key="job.id" :open="activeJob">
+        <summary>{{activeJob?labels[job.state]:'执行过程'}} · {{job.steps.length}} 步{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
+        <b>{{job.model||job.provider}}{{job.size?' · 窗口 '+job.size:''}}</b>
         <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
         <small v-if="job.diagnosticError">诊断记录保存失败</small>
         <details :open="step.ok===false" v-for="(step,i) in job.steps" :key="i">
@@ -118,10 +130,11 @@ function send(queue=false){
         </details>
         <p v-if="job.state==='executing'">{{apps[job.operation.proposal]}} {{job.operation.command}}</p>
         <p v-if="job.note">{{job.note}}</p>
-        <small v-if="job.queue.length">待处理 {{job.queue.length}} 项 · {{job.queue[0]}}</small>
+        <button v-if="!state.busy&&!pending" @click="act('clear')">清除任务、队列及撤销记录</button>
+        </details>
+        <small v-if="job.queue.length">待处理 {{job.queue.length}} 项 · {{job.queue[0]?.input??job.queue[0]}}</small>
         <button v-if="job.state==='done'&&job.queue.length" @click="act('next')">开始下一项</button>
         <button v-if="job.state==='paused'&&!state.busy" @click="act('resume')">继续</button>
-        <button v-if="!state.busy&&!pending" @click="act('clear')">清除任务、队列及撤销记录</button>
       </article>
     </div>
     <section v-if="pending" class="approval" aria-label="操作批准">
@@ -141,14 +154,14 @@ function send(queue=false){
       <small v-if="pending.proposal==='command'">在用户目录执行，可能修改电脑或访问网络。已执行的命令无法自动回滚。</small>
       <div class="pc-actions">
         <button class="primary" @click="act('approve')">批准一次</button>
-        <button v-if="['report','notepad','calc','taskmgr','search','readWeb'].includes(pending.proposal)" @click="act('approve',{remember:true})">{{['search','readWeb'].includes(pending.proposal)?'本次聊天代批联网':'本次聊天代批同类'}}</button>
+        <button v-if="['report','notepad','calc','taskmgr','search','readWeb','browser'].includes(pending.proposal)" @click="act('approve',{remember:true})">{{['search','readWeb','browser'].includes(pending.proposal)?'本次聊天代批常规联网':'本次聊天代批同类'}}</button>
         <button @click="act('decline')">拒绝</button>
       </div>
     </section>
     <section v-else-if="permissionOpen" class="approval">
       <label>联网工具<select :value="state.web" @change="act('policy',{web:($event.target as HTMLSelectElement).value,delegate:state.delegate})"><option value="ask">逐次批准</option><option value="auto">帮我批准</option><option value="off">关闭</option></select></label>
       <label><input type="checkbox" :checked="state.delegate" @change="delegateRoutine">帮我批准常规操作</label>
-      <small>代批常用应用、复核和基础查询。本地模型还可查询硬件、读取明确指定的源码和目录。开启时一并代批公开搜索和结果链接，保留已关闭的联网设置。</small>
+      <small>代批常用应用、复核和基础查询。本地模型还可查询硬件、读取明确指定的源码和目录。联网代批涵盖公开查询、常见搜索引擎的标准浏览器搜索和读取结果链接。联网已关闭时保持关闭。</small>
       <small>隐私数据、文件修改、桌面控制和影响不明确的命令仍会询问。关闭聊天撤销代批。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
       <button @click="diagnostics?diagnostics=undefined:showDiagnostics()">{{diagnostics?'收起诊断':'查看最近任务诊断'}}</button>
       <section v-if="diagnostics" class="batch">

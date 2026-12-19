@@ -123,6 +123,7 @@ fn chat_capable(v: &Value) -> bool {
     })
 }
 pub(crate) async fn choices(root: &Path) -> Vec<String> {
+    if strata::selected(root){return vec![crate::companion_llm::load(root).local_model]}
     let Ok(cfg) = Settings::load(root) else {
         return vec![];
     };

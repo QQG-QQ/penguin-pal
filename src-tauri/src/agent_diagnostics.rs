@@ -45,7 +45,7 @@ pub(super) fn save(root: &Path, j: &Value) -> R<()> {
         events.push(row)
     }
     events.reverse();
-    records.insert(0,json!({"id":j["id"],"at":chrono::Utc::now().timestamp_millis(),"state":j["state"],"provider":j["provider"],"events":events,"decisions":j["decisions"]}));
+    records.insert(0,json!({"id":j["id"],"at":chrono::Utc::now().timestamp_millis(),"state":j["state"],"provider":j["provider"],"usage":j["usage"],"thread":j["thread"],"model":j["model"],"userId":j["userId"],"replyId":j["replyId"],"events":events,"decisions":j["decisions"]}));
     records.truncate(30);
     let sealed = dpapi::protect(&serde_json::to_vec(&records).map_err(|_| "无法编码诊断")?)
         .ok_or("无法加密诊断")?;

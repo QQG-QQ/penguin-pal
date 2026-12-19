@@ -484,6 +484,44 @@ impl Service {
         }
         Ok(())
     }
+    // Commit all fragments and outgoing operations in one local.json replacement.
+    // The durable agent turn can replay a failed archive/index write with the same IDs.
+    pub(crate) fn record_turn(&self, messages: &[Value]) -> Result<(), String> {
+        let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
+        let mut next = state.disk.clone();
+        let mut changed = false;
+        if next.server.is_none() {
+            recover_mood(&mut next.document);
+        }
+        next.preserve_confirmed_document();
+        for data in messages {
+            let item: Message = serde_json::from_value(data.clone()).map_err(|_| "对话格式无效。")?;
+            if !valid_id(&item.id) || !valid_id(&item.session)
+                || !matches!(item.role.as_str(), "user" | "assistant")
+                || item.text.chars().count() > 6000 {
+                return Err("对话分段无效。".into());
+            }
+            if let Some(old) = next.document.conversations.iter().find(|m| m.id == item.id) {
+                if old.session != item.session || old.role != item.role || old.text != item.text {
+                    return Err("对话分段与已有记录冲突。".into());
+                }
+                continue;
+            }
+            let op = Operation { id: id(), kind: "conversation".into(), data: data.clone() };
+            apply(&mut next.document, &op)?;
+            if next.server.is_some() {
+                next.pending.push(op);
+            } else {
+                next.document.revision += 1;
+            }
+            changed = true;
+        }
+        if changed {
+            self.save(&next)?;
+            state.disk = next;
+        }
+        self.history.store(messages, &[])
+    }
     pub fn record(&self, kind: &str, data: Value) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         let mut next = state.disk.clone();
@@ -1162,6 +1200,20 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_last_fragment_leaves_no_partial_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path(), json!({})).unwrap();
+        let rows = [
+            json!({"id":"first","session":"pet","role":"user","text":"one","at":1}),
+            json!({"id":"last","session":"pet","role":"assistant","text":"x".repeat(6001),"at":1}),
+        ];
+        assert!(service.record_turn(&rows).is_err());
+        assert!(service.history_sources().unwrap().is_empty());
+        drop(service);
+        let reopened = Service::new(dir.path(), json!({})).unwrap();
+        assert_eq!(reopened.status().unwrap()["document"]["conversations"], json!([]));
+    }
     use super::*;
     #[test]
     fn rust_and_server_agree_on_shared_memory_mood_and_manual_outreach() {
