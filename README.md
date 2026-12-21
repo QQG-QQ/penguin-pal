@@ -355,3 +355,7 @@ penguin-pal/
 - [Windows 烟测基线](docs/windows-smoke-baseline.md)
 - [角色形象再生成说明](docs/character-regeneration.md)
 - [Codex 开发衔接说明](CODEX_GUIDE.md)
+
+## 许可证
+
+PenguinPal 采用 [MIT 非商业许可证（MIT-NC）](LICENSE)。允许非商业使用、修改和再分发，须保留版权声明和许可条款。商用须事先取得相关版权持有人的书面授权。第三方组件和素材遵循各自的许可证。
