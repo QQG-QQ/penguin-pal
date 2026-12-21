@@ -1,14 +1,74 @@
-# PenguinPal
+# PenguinPal · 企鹅桌宠
 
-**1.7.2 · 企鹅小剧场**　右键企鹅打开「动作」，可点播 28 个新动作。双击打开投喂菜单，选择鱼饼、冰淇淋、糖葫芦或月饼。聊天里试试“跳个舞”“表演个魔术”。工作时企鹅会敲电脑、等确认和整理纸张，闲时根据作息、心情和体力挑选活动。关闭视频可使用逐帧回放。
+[下载 Windows x64 安装包](https://github.com/QQG-QQ/penguin-pal/releases/latest) · [查看更新记录](https://github.com/QQG-QQ/penguin-pal/releases) · [从源码运行](#从源码运行) · [MITNC-1.0](LICENSE)
 
-启用 Codex 工作状态与通知后，较长的任务结束时可通过本机 Codex 查询官方账号剩余额度，自动查询至少间隔 15 分钟。剩余不超过 20%、10%、5% 时，企鹅会检查钱袋。也可以在 AI 工具中手动查看额度。方糖是长任务时的陪伴动作，按工作时长触发。
+PenguinPal 是一只住在 Windows 桌面上的企鹅。它会跟着音乐打碟，提醒你 Codex 的任务进度，也能在聊天气泡里帮你查资料、读代码。只想养企鹅，装好就能玩。想让它帮忙做事，可以接入 Codex、DeepSeek，或在自己的电脑上运行模型。
 
-**1.7.1 · 双击打开文件与终端标签移回**　从系统托盘点「远程文件管理」，或打开「桌宠工具箱 → 远程文件」。默认左栏是本机，右栏是远程站点。双击或按回车进入目录、打开文件。选中行以蓝色高亮，Ctrl 多选、Shift 连选、空格切换选择，Ctrl+A 全选当前筛选结果。将选中项拖到另一栏，或点上传、下载。也可从 Windows 资源管理器拖到右栏。确认目标后，队列依次传输。
+**[1.9.5 更新](https://github.com/QQG-QQ/penguin-pal/releases/tag/companion-v1.9.5)**　现在可以在 Ollama 和 Strata 之间切换，也可以在同一段对话里换模型继续聊。长任务支持保存和恢复，上下文压缩后可以查看摘要。
+
+## 安装与第一次使用
+
+1. 打开[最新发行版](https://github.com/QQG-QQ/penguin-pal/releases/latest)，在 **Assets** 里下载以 `windows-x64-setup.exe` 结尾的安装包。旁边的 `.sha256` 是校验文件。安装包不含模型。
+2. 按向导安装，启动「PenguinPal 企鹅桌宠」。右键企鹅打开「动作」，挑一个动作点播。双击企鹅可以投喂，电脑播放音乐时还可以开启[音乐律动](docs/music-dj.md)。
+3. 想聊天，先确认在 PowerShell 运行 `node -v` 能看到版本号，建议使用 Node.js 22。打开「聊聊」，按下表选择服务。想先体验桌宠互动，可以跳过这一步。
+
+| 想用什么 | 开始前的准备 |
+| --- | --- |
+| Codex | 在本机安装并登录 Codex，在聊天气泡选择「Codex」。不需要手动新建一个可见的 Codex 会话。 |
+| DeepSeek | 在「服务商」中选择「DeepSeek API」，填写密钥和模型并保存，再到聊天气泡选择「DeepSeek」。 |
+| 本地模型 | 右键系统托盘里的企鹅，进入「AI 工具 → 本地 AI」，按下方步骤安装并启动一个模型。 |
+
+升级前请等推理、下载和文件传输完成。可以使用桌宠内的软件更新，也可以从托盘退出桌宠后运行新版安装包。
+
+## 在本机运行模型
+
+在「本地 AI」顶部选择引擎。首次下载前，先看模型大小、可用磁盘和显存，再决定安装哪个版本。
+
+### Ollama
+
+1. 在「引擎管理」检查安装位置，到「模型商店」选择模型和版本。首次部署会准备引擎、下载模型并试运行。
+2. 打开「已安装模型」，在目标模型上点「桌宠使用」。如果装了多个模型，可以到「智能调度」点「启用自动选择」，让桌宠从参与调度的模型中选择。
+3. 运行较大的模型时，可在「智能调度」查看硬件保护设置。遇到内存不足时，先尝试更小的模型或缩短上下文。
+
+### Strata
+
+1. 点「下载安装 Strata」安装控制程序。首次启动还会下载计算组件和模型权重。
+2. 搜索模型或量化版本，查看推荐显存和预计磁盘占用，选择上下文长度，点「下载并使用」。已有模型可直接点「启动并使用」。
+3. 暂时不用时点「停止并释放显存」。要换回原引擎，点「切回 Ollama」。切换时只会停止桌宠托管的旧引擎，外部服务不受影响。
+
+已有 Ollama 的用户可参考[专用引擎、已有服务与下载故障排查](docs/local-ai.md)。该指南按较早版本编写，主要介绍 Ollama。
+
+## 聊天与任务
+
+可以先试一句「跳个舞」，再试试「查看这台电脑的显卡和内存，帮我选一个本地模型」。处理不同项目时，可以分开建会话。也可以设置本地项目目录，查看 Token 用量。
+
+- **换模型续聊**　等当前回复结束，再从聊天气泡切换模型。**从本地切到云端继续聊时，当前会话的相关历史会随请求发送给所选服务。** 如果前面聊过私有代码或个人资料，建议先新建会话。
+- **查资料**　在「联网工具」里选择「逐次批准」「帮我批准」或「关闭」。使用本地模型时也能发起联网搜索。回答附有「参考来源」时，可以展开核对原文。
+- **接着做任务**　关闭聊天气泡后，任务仍可在后台运行。重新打开后，已暂停的任务可点「继续」，队列里还有任务时可点「开始下一项」。长对话自动压缩后，展开「查看摘要」可检查保留了哪些信息。
+
+## 陪伴、记忆与同步
+
+右键企鹅可以点播动作，也可以让它在桌面上散步。开启 Codex 工作状态与通知后，企鹅会用敲电脑、等待确认等动作提示当前进度。需要安静时，可以在陪伴设置中调整主动搭话和免打扰。
+
+**先检查「同步与数据」里的采集范围。** 开启「采集全部本机 Codex 会话」后，桌宠会读取本机可访问的 Codex 历史与归档，包括当前项目以外的会话。采集不包含工具输出和推理内容。
+
+近期对话和长期记忆分别保存。使用服务器同步时，近期最多 500 条记录、长期记忆及其依据会同步到配置的服务器。换电脑前建议先导出备份。
+
+[同步与备份说明](docs/companion-sync.md) · [微信与心情绘图](docs/wechat-mood-art.md) · [动画包说明（早期版本）](docs/animation-packs.md) · [桌宠动作与状态](docs/pet-reactions.md)
+
+## 远程文件与终端
+
+从系统托盘打开「远程文件管理」，或进入「桌宠工具箱 → 远程文件」。左边是本机，右边是远程站点。把文件拖到另一栏即可上传或下载。点「+ SSH」或「+ 串口」可在同一窗口打开终端。
+
+关闭文件管理主窗口会隐藏窗口，连接与队列继续运行。要断开连接，请关闭对应标签。退出桌宠后，未完成的传输不会自动恢复。
+
+<details>
+<summary>展开查看传输、续传、目录同步和终端快捷操作</summary>
+
+双击或回车打开文件和目录。按 Ctrl 多选、Shift 连选、空格切换选择，Ctrl+A 全选当前筛选结果。也可以从 Windows 资源管理器拖到右栏。
 
 - 顶栏可选本地与远程双栏、远程目录树或仅远程列表，选择会自动保留。目录树从根目录按需展开。隐藏本地栏后，上传和下载时可以选择本地文件或目录。
 - 首次连接请向服务器管理员核对 SHA-256 主机指纹。SSH 与 SFTP 共用站点，可以勾选「记住密码」保存到 Windows 凭据管理器。旧站点首次使用需要重新输入一次。密码留空时优先使用匹配站点的已存密码，否则使用 SSH Agent。新建连接并选择该站点后，可清除或更新密码。删除站点会同时清除其凭据。
-- 关闭窗口会隐藏窗口，连接和队列会继续运行。重新打开可查看进度。断开站点请关闭对应标签。退出桌宠前请等待队列完成，未完成的任务不会自动恢复。
 - SFTP 支持递归传输和单文件续传。取消或失败时，目标目录可能保留 `.penguin-*.part`。点队列中的重试，或重新连接后选择同一文件和目标目录。程序会逐段比对断点与源文件，匹配后接着写。比对失败时先核对断点内容。已有正式文件和目录不会被合并或覆盖，目录中断可用「同步」补齐缺失项。链接、目录联接和特殊文件不参与递归传输。
 - 本地和 SFTP 的 UTF-8 文本、配置和源码可双击编辑，限 2 MiB。保存会校验原内容，检测到其他修改时拒绝覆盖。远程替换需要目录写权限，保留普通权限位，所有者、扩展属性等元数据可能变化。
 - 常见文档、图片和压缩包用 Windows 默认应用打开。远程文件先下载到独立临时目录，超过 256 MiB 请手动下载。编辑 SFTP 副本后，先保存并关闭外部应用，再点「回传修改」确认覆盖。点「结束」不会回传，改过的副本将留在临时目录。其他协议仅支持文本预览和打开副本。
@@ -19,342 +79,27 @@
 - 直接在终端内键入和粘贴，回车发送 CR，方向键、Tab、退格、Ctrl+C 和 ANSI 颜色由终端处理。设备控制输入回显，顶栏调色板可切换地址和状态词的自动高亮。
 - 删除是永久操作，仅支持单个文件或空目录。远程权限使用三位八进制，实际效果取决于服务器权限。此版本支持本地盘符和 POSIX 格式的远程路径。
 
-**1.4.1 · 后台学习与显存管理**　自动整理等待 20 条记录或 30 分钟，专用引擎在整理结束后释放模型。智能调度支持单独选择学习模型、调整聊天保留时间，并显示当前任务和预计卸载时间。
+</details>
 
-**本地模型商店与智能调度**　从系统托盘打开「AI 工具 → 本地 AI」，可浏览 Ollama 和 Hugging Face 的 GGUF 模型，按本机配置选版本、对比评测、安装多个模型，让桌宠与 DeepSeek Harness 按任务自动选择。保留 Codex 和 DeepSeek。见[升级、部署与卸载说明](docs/local-ai.md)。
+## 从源码运行
 
-PenguinPal 基于 Tauri 2 + Vue 3 + Rust。默认以 **Codex 附属桌宠** 启动，提供本地互动、散步、拖放物理、音乐律动和任务状态提示。「聊聊」可在气泡中选择 Codex、DeepSeek 或本地模型对话，并联动陪伴记忆、心情、主动搭话与可选服务器同步；也可打开现有 Codex 窗口继续工作。
+桌面应用基于 Tauri 2、Vue 3、TypeScript 和 Rust。Windows 开发环境建议准备 Node.js 22、Rust stable、Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载、Windows SDK 和 WebView2。
 
-新模式的使用、联动安装、数据边界、验证命令和旧模式回退方法见 [Codex 附属桌宠指南](docs/codex-companion.md)。
-
-绘图与微信的入口、资源占用及数据边界见[微信与心情绘图](docs/wechat-mood-art.md)。
-
-下面保留独立助手模式的原有功能和开发文档；该模式需要显式开启 `legacy-assistant`，其中的私有 Codex、语音和电脑控制服务不在默认模式启动。
-
-历史更新 `0.9.21`（普通表情默认二维动漫画风；按请求读取桌宠角色参考图；开放参考重绘与画风参数，隔离旧风格缓存，并兼容升级旧内置默认绘图配置）。本地演练独立执行，手动真发优先排队、可取消且防止重复点击；自动搭话先于下一批记忆整理检查。新增本机工作免打扰开关，默认沿用原策略；共享存档格式与 0.9.6 兼容。新增本地中文召回与解释、记忆强化及版本撤销、旧档案预览导入、七维心情与时间线、心情标记及动作联动、可调随机搭话、演练与手动真发；新增设置和状态随服务器同步与备份保存。多台电脑须都升级本版，旧版不能解析新增扩展字段。修复空闲秒数恒为零导致主动陪伴无法触发的问题，并协调后台同步竞争；主动消息错误可见，不再因未回应减频或暂停。与三个 DSH 插件的已实现能力和未移植部分见[功能对照](docs/companion-sync.md#与三个-dsh-插件的关系)。保留待机无缝循环及唯一待机动画持续播放。桌宠动作、连续视频、音乐律动和抛投按桌宠自己的开关运行，Windows 界面动画设置不再暂停桌宠；桌宠内的减少动态和安全模式继续使用静态预览并停止抛投。默认后台扫描全部可读取的本机 Codex 历史与归档，持久分批整理、原话来源回查，并同步长期记忆及近期对话。新增气泡内直接聊天、自动记忆、带依据的心情变化与主动搭话，并联动本地/SSH 服务器同步、全部本机 Codex 近期对话采集和校验备份导入导出，使用和边界见 [同步说明](docs/companion-sync.md)。修复跟随模式反复重启步行动画、全屏时无条件暂停移动及退出全屏后无法互动的问题；关闭“全屏隐藏”后可继续陪伴。新增音乐打碟与双彩灯：使用豆包 DJ2 原视频，Windows 本地检测播放音频、估计节拍并平滑调速；音乐律动统一跟随播放器及浏览器的实际声音，只保留开关。拖拽投掷、点击互动和 Codex 状态优先。使用方式和识别范围见 [音乐打碟说明](docs/music-dj.md)。保留原有豆包动作、24fps 视频/PNG 回退及旧版升级迁移，安装方式见 [安装与升级指南](docs/windows-companion-install.md)。
-
-## 技术栈
-
-- 前端：Vue 3 + TypeScript + Vite
-- 客户端容器：Tauri 2
-- 后端：Rust
-- 动画：Lottie + 企鹅 PNG 资源
-- 语音识别：Web Speech / 本地 Whisper (`whisper-rs`)
-- 音频采集：cpal
-- 旧助手内部桌面工具：Windows API / UI Automation
-
-## 当前功能
-
-### 桌宠体验
-
-- 透明、置顶、无边框桌宠窗口
-- 企鹅多状态展示：待机、聆听、思考、说话、警戒
-- 可拖动，并自动记住主窗口位置
-- 靠屏幕边缘自动停靠，支持左侧、右侧和顶部停靠状态
-- 托盘图标与菜单：显示/隐藏、设置、退出
-- 独立窗口视图：设置页、气泡消息、投研简报
-
-### 聊天与模型
-
-- 聊天输入、消息历史、今日回复历史
-- 输入历史上/下切换
-- Slash command：
-
-```text
-/help
-/windows list
-/window focus <title>
-/clipboard read
-/pending list
-/confirm
-/cancel
-/type <text>
-/hotkey <keys>
-/click <x> <y> [button]
-/model
-/model list
-/model set <name>
-/history
-/clear
-/settings
-```
-
-- Provider 配置：
-  - Mock
-  - Codex CLI
-  - OpenAI
-  - Anthropic
-  - OpenAI-compatible
-- Codex CLI 私有运行时与私有登录目录
-- Codex CLI 登录状态检测、启动登录、重新登录
-- Codex 自动更新与手动更新
-
-### 语音能力
-
-- Web Speech 语音输入
-- 本地 Whisper 语音识别
-- 连续监听与按键说话模式
-- 默认按键说话快捷键：`CommandOrControl+Alt+Space`
-- 系统 TTS 语音播报回复
-- Whisper 模型下载、加载、卸载、删除
-
-支持的 Whisper 模型：
-
-| 模型 | 大小 | 说明 |
-| --- | --- | --- |
-| Tiny | 75MB | 速度最快，准确率较低 |
-| Base | 142MB | 推荐，平衡速度和准确率 |
-| Small | 466MB | 准确率更高 |
-| Medium | 1.5GB | 高准确率 |
-| Large | 2.9GB | 最高准确率 |
-
-模型文件保存在：
-
-```text
-%APPDATA%/com.penguinpal.app/whisper-models/
-```
-
-### 旧助手内部桌面工具
-
-仅在显式启用的旧助手中使用。对外 HTTP 控制服务和外部 Agent 反应租约已移除，不再监听本机控制端口。内部工具仍通过主窗口 IPC 和权限确认调用。
-
-内部工具能力：
-
-- 列出窗口、聚焦窗口
-- 打开白名单应用：记事本、计算器、资源管理器、画图、系统设置
-- 读取剪贴板文本
-- 输入单行文本
-- 发送快捷键
-- 截图当前活动窗口
-- 滚动活动窗口或指定坐标
-- 通过 Windows UI Automation 查找元素
-- 读取元素文本
-- 等待元素出现
-- 点击坐标或 UI 元素
-- 设置 UI 元素文本
-
-高风险写操作会进入待确认流，用户确认后才会执行。
-
-### Shell Agent 权限
-
-Shell Agent 权限和桌面控制权限分离。可以独立开关：
-
-- 命令执行
-- 文件修改
-- 文件删除
-- 网络访问
-- 系统级操作
-- 权限有效时长
-
-### 长期记忆
-
-- 长期记忆管理面板
-- 稳定记忆、候选记忆、冲突记忆
-- 记忆刷新与维护
-- 记忆导出和导入
-- 删除记忆
-- 提升候选记忆
-- 解决冲突记忆
-- 历史归档搜索与回忆预览
-
-### 本地投研模式
-
-- 独立投研简报窗口
-- 自选股票 / ETF / 基金统一研究
-- 每日启动弹出投研简报
-- 气泡提醒
-- AI 自动分析与分段展示
-- 自选资产涨跌图表
-- 名称输入与代码输入的 best-effort 解析
-- 研究主题、习惯笔记、决策框架配置
-- 联动长期记忆记录研究习惯
-
-### Agent 路线能力
-
-设置页中已经提供这些 Agent 能力入口：
-
-- 插件 / MCP 工具目录扫描
-- 文档导入本地知识库
-- 文档内容写入长期记忆
-- 浏览器自动化任务草案队列
-- 本地语音闭环配置：唤醒词、本地 TTS、离线 LLM fallback
-
-其中浏览器自动化目前主要是任务入口和队列能力，完整执行器仍属于后续扩展方向。
-
-### 更新与健康检查
-
-- 软件更新检查
-- 打开适合当前平台的 GitHub Release 安装包
-- 启动时自动检查软件更新开关
-- 启动时自动更新 Codex 开关
-- 健康检查：
-  - Codex CLI
-  - Whisper 模型
-  - 麦克风
-  - 插件 / MCP 工具层
-  - 文档记忆
-  - 浏览器自动化入口
-  - 本地语音闭环
-  - 长期记忆
-
-软件更新发布仓库：
-
-```text
-https://github.com/QQG-QQ/penguin-pal/releases
-```
-
-## 快速开始
-
-### 环境要求
-
-- Node.js 20+
-- Rust stable，建议 1.78+
-- Windows 10 1903+，当前目标平台
-- Visual Studio Build Tools，包含 Desktop C++ 与 Windows SDK
-- LLVM/Clang + CMake，供 `whisper-rs` 使用，首次构建时可自动安装
-
-### 安装依赖
-
-```bash
-npm install
-```
-
-### 开发运行
-
-```bash
+```powershell
+git clone https://github.com/QQG-QQ/penguin-pal.git
+cd penguin-pal
+npm ci
 npm run tauri:dev
 ```
 
-首次运行会自动准备项目私有 Codex 运行时，并自动检测/安装 LLVM 与 CMake 到 `src-tauri/` 下。MSVC 编译器和 Windows SDK 仍需通过 Visual Studio Build Tools 预先安装。
+| 命令 | 用途 |
+| --- | --- |
+| `npm run dev` | 仅启动前端开发服务器。托盘、文件访问和本地引擎等原生功能需要 Tauri。 |
+| `npm run build` | 检查 TypeScript 类型并构建前端。 |
+| `npm test` | 运行桌宠相关的 Node.js 测试。 |
+| `cargo test --manifest-path src-tauri/Cargo.toml --lib` | 运行 Rust 库测试。 |
 
-如果 PowerShell 执行策略拦截了脚本，可改用：
-
-```bash
-npx.cmd tauri dev
-```
-
-### 前端开发
-
-```bash
-npm run dev
-```
-
-该命令只启动 Vite 前端。没有 Tauri 后端时，部分能力会进入浏览器调试 fallback。
-
-### 构建前端
-
-```bash
-npm run build
-```
-
-### 仅编译后端
-
-```bash
-cd src-tauri
-
-# 首次需要安装 LLVM 和 CMake
-powershell -ExecutionPolicy Bypass -File setup-llvm.ps1
-powershell -ExecutionPolicy Bypass -File setup-cmake.ps1
-
-# 编译
-cargo build
-```
-
-### 打包构建
-
-```bash
-npm run tauri:build
-```
-
-如果 Windows `release` 打包阶段出现这类错误：
-
-- `failed to mmap rmeta metadata`
-- `found invalid metadata files`
-- `页面文件太小，无法完成操作`
-
-可先清理 release 构建产物后重试：
-
-```bash
-cd src-tauri
-cargo clean --release
-
-cd ..
-npm run tauri:build
-```
-
-当前打包脚本在 Windows 发布模式下会自动改成单并发 Cargo，以降低 `rmeta` 损坏和分页文件压力导致的编译失败概率。如果仍然报相同错误，需要增大 Windows 虚拟内存，也就是页面文件。
-
-## 目录结构
-
-```text
-penguin-pal/
-├─ src/                       # Vue 前端
-│  ├─ App.vue                 # 主界面与交互编排
-│  ├─ components/             # UI 组件
-│  ├─ lib/                    # 前端桥接、命令解析、模型目录、桌宠布局
-│  └─ types/                  # TypeScript 类型
-├─ src-tauri/                 # Rust + Tauri 后端
-│  ├─ src/
-│  │  ├─ agent/               # Agent 路由、规划、执行、测试循环
-│  │  ├─ ai/                  # Provider、guardrails、AI 记忆
-│  │  ├─ audio/               # Whisper、录音、TTS、模型管理
-│  │  ├─ codex_config/        # Codex 私有配置
-│  │  ├─ control/             # 本地控制服务与 Windows 控制适配
-│  │  ├─ memory/              # 长期记忆存储、检索、维护
-│  │  ├─ permission/          # 权限授予与检查
-│  │  ├─ rule_engine/         # 规则生成与解析
-│  │  ├─ security/            # 审计、OAuth、安全策略
-│  │  ├─ shell_agent/         # Shell Agent 权限与执行器
-│  │  ├─ lib.rs               # Tauri 命令入口与主流程
-│  │  ├─ main.rs              # 程序入口
-│  │  ├─ tray.rs              # 托盘逻辑
-│  │  └─ window.rs            # 窗口行为
-│  ├─ capabilities/           # Tauri 权限能力配置
-│  ├─ resources/              # 内置资源，例如 Codex 运行时
-│  ├─ setup-llvm.ps1          # LLVM 安装脚本
-│  ├─ setup-cmake.ps1         # CMake 安装脚本
-│  └─ tauri.conf.json         # Tauri 配置
-├─ docs/                      # 设计与接口文档
-├─ penguin/                   # 企鹅图像资源
-├─ public/animations/         # Lottie 动画
-├─ scripts/                   # 构建、运行时准备和发布脚本
-└─ package.json
-```
-
-## 安全边界
-
-- AI API 调用由 Rust 后端发起，避免前端直接暴露密钥
-- API Key 默认只保留在运行期内存中，不写入磁盘明文
-- 桌面动作必须通过白名单动作网关
-- 高风险动作必须人工确认，并写入审计日志
-- 本地控制层按权限等级区分只读、低风险写、高风险写
-- 已移除旧助手对外 HTTP 控制接口及外部 Agent 反应租约
-- 旧助手 Doctor 诊断覆盖 MCP 和应用数据目录，并提供脱敏摘要
-- Tauri WebView 启用显式 CSP，默认禁止外部脚本、框架和对象内容
-- Shell Agent 权限独立控制，默认不授予任意命令能力
-- Codex CLI 即使使用内置私有运行时，也不能绕过 PenguinPal 的动作网关
-
-## 构建依赖说明
-
-`whisper-rs` 需要 LLVM/Clang、CMake、MSVC C++ 工具链和 Windows SDK。项目已配置本地自动安装 LLVM/CMake：
-
-- `npm run tauri:dev`：自动检测并安装 LLVM、CMake，并准备开发用 Codex 私有运行时
-- `cargo build`：需先运行 `setup-llvm.ps1` 和 `setup-cmake.ps1`
-
-安装位置已加入 `.gitignore`：
-
-- LLVM：`src-tauri/.llvm/`，约 400MB
-- CMake：`src-tauri/.cmake/`，约 50MB
-- 开发私有 Codex 运行时：`src-tauri/.codex-runtime/`
-
-## 相关文档
-
-- [Windows 安装与启动](docs/windows-companion-install.md)
-- [桌宠反应协议](docs/pet-reactions.md)
-- [桌宠内置 Codex 运行时](docs/embedded-codex-runtime.md)
-- [Windows 烟测基线](docs/windows-smoke-baseline.md)
-- [角色形象再生成说明](docs/character-regeneration.md)
-- [Codex 开发衔接说明](CODEX_GUIDE.md)
+当前入口为 [桌宠界面](src/CompanionApp.vue) 和 [Rust 后端](src-tauri/src/companion_lib.rs)。正式发行使用 [Windows 发布脚本](scripts/release-companion.ps1)。旧版独立助手的语音和投研功能不属于默认桌宠。
 
 ## 许可证
 
