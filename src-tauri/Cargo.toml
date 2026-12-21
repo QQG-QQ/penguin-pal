@@ -3,6 +3,7 @@ name = "penguin-pal"
 version = "1.9.5"
 description = "AI Desktop Pet Assistant"
 authors = ["PenguinPal Team"]
+license-file = "../LICENSE"
 edition = "2021"
 
 [lib]

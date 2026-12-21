@@ -1,6 +1,7 @@
 {
   "name": "penguin-pal",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "version": "1.9.5",
   "type": "module",
   "scripts": {

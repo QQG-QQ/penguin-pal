@@ -358,4 +358,4 @@ penguin-pal/
 
 ## 许可证
 
-PenguinPal 采用 [MIT 非商业许可证（MIT-NC）](LICENSE)。允许非商业使用、修改和再分发，须保留版权声明和许可条款。商用须事先取得相关版权持有人的书面授权。第三方组件和素材遵循各自的许可证。
+PenguinPal 采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，协议来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。除 Anthropic, PBC 及协议列明的其他排除对象外，用户可按协议使用、修改、分发和销售本项目。第三方组件和素材遵循各自的许可证。
