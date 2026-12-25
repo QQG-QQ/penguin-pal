@@ -3,6 +3,23 @@ import assert from 'node:assert/strict'
 import {run,validateResult,contextFor,Rpc} from '../src-tauri/resources/companion/chat-engine.mjs'
 import {visibleMessage} from '../src-tauri/resources/companion/conversation-events.mjs'
 
+test('revised companionship only guides its scene and never becomes analysis evidence',()=>{
+  const at=Date.now()
+  const event={at,action:'play',scene:'working',gist:'玩游戏',detail:'玩游戏',cues:['游戏'],feedback:1}
+  const document={brain:{experiences:[event,{...event,feedback:-1,gist:'不玩游戏'},
+    {...event,scene:'idle'},{...event,scene:'idle',action:'none',feedback:0,gist:'共同的游戏'}]}}
+  const correction={action:'play',scene:'working',stance:'avoid',count:1,previous:'old',evidence:'new'}
+  const options={scene:'working',reflections:[correction,{...correction,scene:'idle',stance:'tentative'}]}
+  const context=contextFor(document,'游戏',at,options)
+  assert.deepEqual(context.reflections,[{action:'play',stance:'avoid',revised:true}])
+  assert.deepEqual(context.experiences.map(e=>e.gist),['不玩游戏','共同的游戏'])
+  const analysis=contextFor(document,'游戏',at,{...options,analysis:true})
+  assert.deepEqual(analysis.reflections,[])
+  assert.deepEqual(analysis.experiences,[])
+  assert.equal(contextFor(document,'游戏',at,{...options,scene:'idle'}).reflections[0].stance,'tentative')
+  assert.deepEqual(contextFor({},'游戏',at).reflections,[])
+})
+
 const source={id:'u1',role:'user',text:'我喜欢清淡的小鱼，谢谢你陪我',at:1}
 const output={reply:'清淡的小鱼，记住啦。',topic:'小鱼口味',analyses:[{sourceId:'u1',memories:[{kind:'preference',key:'饮食',text:'喜欢清淡的小鱼',quote:'我喜欢清淡的小鱼'}],delta:2,reason:'受到感谢',quote:'谢谢你陪我'}]}
 function mock(value=output,{tool=false,fail=false,early=false}={}){

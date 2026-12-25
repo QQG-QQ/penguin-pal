@@ -1,0 +1,137 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import ts from 'typescript'
+import {contextFor,metered} from '../src-tauri/resources/companion/chat-engine.mjs'
+
+function load(invoke=()=>{}){
+  const code=readFileSync(new URL('../src/lib/companionBili.ts',import.meta.url),'utf8')
+  const js=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+  const api={},store=new Map()
+  const storage={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)}
+  new Function('exports','require','localStorage',js)(api,()=>({invoke,ref:value=>({value})}),storage)
+  return {api,store}
+}
+const list=['自然','游戏'].map((category,i)=>({category,cid:i+1,id:'video'+i,title:category}))
+const doc={petId:'pet',pet:{personality:'quiet',mood:60},moodHistory:[]}
+test('B站 selection responds to personality, recent impressions, quiet hours and repeats',()=>{
+  const {api:{rankClips,paused}}=load()
+  const pick=(d,seen=[])=>rankClips(list,d,seen,()=>.5)[0]?.topic
+  assert.equal(pick(doc),'自然')
+  assert.equal(pick({...doc,pet:{personality:'playful'}}),'游戏')
+  assert.equal(pick({...doc,moodHistory:Array(3).fill({reason:'B站片段 · 游戏 · 舒缓'})}),'游戏')
+  assert.equal(pick(doc,['video0']),'游戏')
+  assert.equal(pick(doc,['video0','video1']),undefined)
+  assert.deepEqual([7,8,21,22].map(h=>paused(doc,h)),[true,false,false,true])
+  assert.ok(paused({...doc,brain:{config:{moodEnabled:false}}},12))
+})
+test('off by default, cancelling while fetching never starts a clip or records a mood',async()=>{
+  const calls=[]
+  const {api,store}=load(async (_,req)=>{
+    calls.push(req.action)
+    if(req.action==='biliList'){await api.setBrowsing(false);return list}
+    return req.payload
+  })
+  const run=()=>api.browse({document:doc},()=>true)
+  await run()
+  assert.deepEqual(calls,[])
+  await api.setBrowsing(true)
+  await run()
+  await api.setBrowsing(true)
+  await run()
+  assert.deepEqual(calls,['biliSet','biliList','biliSet','biliSet'])
+  store.set('penguin-bili-pet',JSON.stringify({day:new Date().toDateString(),count:2,rounds:1}))
+  await run()
+  assert.equal(calls.length,4)
+})
+test('only retained companion context sees topic and pace, never raw titles or instructions',()=>{
+  const d={...doc,brain:{traits:{}},moodHistory:[{reason:'B站片段 · 动物 · 轻快'},{reason:'B站片段 · 发送聊天 · 舒缓'}]}
+  assert.deepEqual(contextFor(d).viewing,[{topic:'动物',pace:'轻快'}])
+  assert.equal(contextFor({...d,brain:{config:{}}}).viewing,undefined)
+  assert.equal(contextFor(d,'',Date.now(),{analysis:true}).viewing,undefined)
+})
+
+test('browse window, quotas and frame counts follow upstream settings',()=>{
+  const {api:{settings,gapMinutes}}=load()
+  assert.deepEqual(settings(),{perDay:1,topN:4,videos:2,frames:9})
+  assert.deepEqual(settings({perDay:11,topN:21,videos:8,frames:31}),{perDay:10,topN:20,videos:6,frames:30})
+  assert.deepEqual(settings({perDay:0,topN:0,videos:0,frames:1}),{perDay:0,topN:1,videos:0,frames:4})
+  assert.equal(gapMinutes(22,8,4),210)
+  assert.equal(gapMinutes(23,20,10),30)
+  assert.equal(gapMinutes(8,22,4),150)
+})
+test('browsing is distinct from watching and leaves no personality evidence by itself',async()=>{
+  const calls=[]
+  const {api,store}=load(async (_,req)=>{
+    calls.push(req.action)
+    return req.action==='biliList'?[...list,...list]:req.payload
+  })
+  await api.setBrowsing(true)
+  api.preferences.value.videos=0
+  await api.browse({document:doc},()=>true)
+  await api.browse({document:doc},()=>true)
+  const journal=JSON.parse(store.get('penguin-bili-pet'))
+  assert.equal(journal.rounds,1)
+  assert.equal(journal.queue.length,2)
+  assert.equal(journal.count,0)
+  assert.deepEqual(calls,['biliSet','biliList'])
+})
+test('model interests change future ranking and stay separate from owner preferences',()=>{
+  const {api}=load()
+  const d={...doc,brain:{traits:{}},moodHistory:[{reason:'B站片段 · 游戏 · 轻快 · 喜欢'},
+    {reason:'B站片段 · 自然 · 舒缓 · 不感兴趣'},{reason:'B站片段 · 游戏 · 轻快 · 喜欢'}]}
+  assert.equal(api.rankClips(list,d,[],()=>.5)[0].topic,'游戏')
+  assert.equal(contextFor(d).viewing[0].feeling,'喜欢')
+  assert.deepEqual(contextFor(d).memories,[])
+})
+
+test('automatic local vision, explicit text and no cloud fallback',async t=>{
+  const models={'small:1b':{caps:['completion']},'vision:3b':{caps:['completion','vision']}}
+  const provider={kind:'ollama',baseUrl:'http://127.0.0.1:11434',model:'penguin-auto',policy:{models}}
+  const request={provider,action:'biliImpression',topic:'动物',personality:'quiet',image:'test-frame'}
+  const calls=[]
+  let feeling='喜欢',quote='河边筑巢'
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:Object.keys(models).map(name=>({name}))})
+    assert.equal(url,'http://127.0.0.1:11434/api/chat')
+    calls.push(JSON.parse(opts.body))
+    return Response.json({message:{content:JSON.stringify({feeling,quote,thought:'我想安静地观察它怎样筑巢',stance:'静心观察'})},prompt_eval_count:15,eval_count:5})
+  })
+  const totals={input:0,output:0,calls:0}
+  assert.equal((await metered(request,totals)).vision,true)
+  assert.equal(calls[0].model,'vision:3b')
+  assert.deepEqual(calls[0].messages[0].images,['test-frame'])
+  assert.equal(totals.calls,1)
+  provider.model='small:1b'
+  assert.equal((await metered(request,totals)).vision,false)
+  assert.equal(calls[1].messages[0].images,undefined)
+  assert.equal((await metered(request,totals)).stance,undefined)
+  request.subtitles='它在河边筑巢'
+  request.previous='主动探索'
+  assert.equal((await metered(request,totals)).stance,'静心观察')
+  assert.match(calls.at(-1).messages[0].content,/主动探索/)
+  quote='编造证据'
+  assert.equal((await metered(request,totals)).stance,undefined)
+  feeling='不可信输出'
+  await assert.rejects(metered(request,totals))
+  provider.kind='deepseek'
+  await assert.rejects(metered(request,totals))
+  assert.equal(calls.length,6)
+})
+
+test('opinions require new evidence, support revision and stay out of user facts',()=>{
+  const {api}=load()
+  const opinion={stance:'静心观察',feeling:'喜欢',thought:'想看看它怎么筑巢'}
+  const d={...doc,brain:{traits:{}},moodHistory:[]}
+  for(const [i,stage] of ['初步判断','再次印证','稳定倾向','修正看法'].entries()){
+    const id='BV000000000'+i
+    if(i===3)opinion.stance='主动探索'
+    const revision=api.reflect(api.judgements(d).get('动物'),opinion,id)
+    assert.equal(revision,opinion.stance+' · '+stage+' · '+id)
+    d.moodHistory.push({at:i,reason:'B站片段 · 动物 · 轻快 · 喜欢 · '+revision})
+    assert.equal(api.reflect(api.judgements(d).get('动物'),opinion,id),undefined)
+  }
+  assert.equal(contextFor(d).viewing.at(-1).stage,'修正看法')
+  assert.deepEqual(contextFor(d).memories,[])
+  assert.equal(api.reflect(undefined,{...opinion,feeling:'不感兴趣'},'BV0000000009'),undefined)
+})

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
+import {browse,paused,setBrowsing} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
@@ -50,6 +51,16 @@ async function visualTick(){
 }
 const chatGate=()=>({busy:pressed,working:busy.value&&!state.value.preferences.allowWorkChat,quiet:state.value.preferences.quiet||menu.value||safeMode.value,fullscreen:fullscreen.value,visible:visible.value&&!dockHidden.value,scene:currentScene()})
 function receiveChat(value:ChatView){receiveSync(value.status);chatSession.value=value.session;if(value.reply){const line=value.reply.length>180?value.reply.slice(0,177)+'…':value.reply;if(value.manual!==false||!proactiveKnock(line))talk(line,value.manual===true)}}
+function browseTick(){
+  const view=syncView.value
+  if(!view||previewGreeting.value)return
+  void browse(view,()=>{
+    const gate=chatGate(),latest=syncView.value
+    return !disposed&&latest?.document.petId===view.document.petId&&gate.visible&&!gate.quiet&&!gate.fullscreen&&
+      !gate.busy&&gate.scene==='idle'&&!chatOpen.value&&!musicScene.value.showing&&context.value!=='video'&&
+      (latest.mode==='local'||latest.active)&&!paused(latest.document,new Date().getHours())
+  })
+}
 async function chatTick(){if(!native||disposed||previewGreeting.value)return;try{receiveChat(await invoke<ChatView>('companion_chat',{action:'tick',payload:chatGate()}))}catch{/* Manual chat shows connection errors. */}}
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
 let syncTimer:number|undefined,syncBusy=false
@@ -578,7 +589,8 @@ onMounted(async()=>{
       const loaded=await invoke<CompanionState>('companion_load');state.value=recoverNeeds(loaded,Date.now());
       receiveSync(await invoke<SyncView>('companion_sync',{action:'status',payload:null}))
       void syncTick();syncTimer=window.setInterval(()=>{void syncTick()},15000)
-      chatTimer=window.setInterval(()=>{void chatTick()},15000)
+      void setBrowsing()
+      chatTimer=window.setInterval(()=>{void chatTick();browseTick()},15000)
       if(!previewGreeting.value){void visualTick();visualTimer=window.setInterval(()=>{void visualTick()},2500)}
       if(loaded.preferences.animationPack!==state.value.preferences.animationPack)await invoke('companion_save',{state:JSON.parse(JSON.stringify(state.value))});
       await refreshPacks();const win=getCurrentWindow()

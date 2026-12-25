@@ -239,5 +239,3 @@ export const isPetOpaqueHit = (
   clientX: number,
   clientY: number
 ) => samplePetAlphaAtPoint(descriptor, rect, mask, clientX, clientY) >= ALPHA_HIT_THRESHOLD
-
-export const petAlphaHitThreshold = ALPHA_HIT_THRESHOLD

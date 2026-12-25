@@ -25,14 +25,6 @@ const presentations: Record<PetReaction, PetReactionPresentation> = {
   notification: { mode: 'guarded', priority: 60, defaultDurationMs: 5_000 }
 }
 
-const legacyModeReactions: Record<PetMode, PetReaction> = {
-  idle: 'idle',
-  listening: 'listening',
-  thinking: 'thinking',
-  speaking: 'speaking',
-  guarded: 'notification'
-}
-
 const reactionNames = new Set<PetReaction>(Object.keys(presentations) as PetReaction[])
 const reactionSources = new Set<PetReactionSource>([
   'user',
@@ -45,7 +37,6 @@ const reactionSources = new Set<PetReactionSource>([
 ])
 
 const terminalReactions = new Set<PetReaction>(['success', 'error', 'notification'])
-const terminalTransitionSources = new Set<PetReactionSource>(['assistant', 'agent', 'control', 'system'])
 
 export const PET_REACTION_EVENT_MAX_AGE_MS = 60_000
 export const PET_REACTION_EVENT_MAX_FUTURE_SKEW_MS = 5_000
@@ -59,36 +50,12 @@ export const isPetReactionSource = (value: unknown): value is PetReactionSource 
 export const normalizePetReaction = (reaction: PetReactionInput): PetReaction =>
   reaction === 'guarded' ? 'notification' : reaction
 
-export const reactionForLegacyMode = (mode: PetMode): PetReaction => legacyModeReactions[mode]
-
 export const presentationForReaction = (
   reaction: PetReactionInput
 ): PetReactionPresentation => presentations[normalizePetReaction(reaction)]
 
 export const modeForReaction = (reaction: PetReactionInput): PetMode =>
   presentationForReaction(reaction).mode
-
-export const createPetReactionEvent = (
-  reaction: PetReactionInput,
-  source: PetReactionSource,
-  options: { message?: string; durationMs?: number | null; now?: number } = {}
-): PetReactionEvent => {
-  const normalized = normalizePetReaction(reaction)
-  const presentation = presentations[normalized]
-  const defaultDuration = normalized === 'waitingApproval'
-    ? null
-    : presentation.defaultDurationMs ?? undefined
-  const durationMs = options.durationMs === undefined
-    ? defaultDuration
-    : options.durationMs
-  return {
-    reaction: normalized,
-    source,
-    ...(options.message === undefined ? {} : { message: options.message }),
-    createdAt: options.now ?? Date.now(),
-    ...(durationMs === undefined ? {} : { durationMs })
-  }
-}
 
 export const sanitizePetReactionEvent = (
   value: unknown,
@@ -140,42 +107,23 @@ export const sanitizePetReactionEvent = (
   }
 }
 
-export const shouldReplacePetReaction = (
+export const shouldReplacePetReactionEvent = (
   current: PetReaction | null,
-  next: PetReactionInput
+  event: PetReactionEvent
 ): boolean => {
-  if (current === null) {
-    return true
-  }
-
-  const normalized = normalizePetReaction(next)
-  if (normalized === 'idle') {
+  const next = event.reaction
+  if (current === null || next === 'idle') {
     return true
   }
 
   if (
     (current === 'waitingApproval' || current === 'working' || current === 'thinking') &&
-    (normalized === 'success' || normalized === 'error' || normalized === 'notification')
+    terminalReactions.has(next)
   ) {
     return true
   }
 
-  return presentations[normalized].priority >= presentations[current].priority
-}
-
-export const shouldReplacePetReactionEvent = (
-  current: PetReaction | null,
-  event: PetReactionEvent
-): boolean => {
-  if (
-    current === 'waitingApproval' &&
-    terminalReactions.has(event.reaction) &&
-    terminalTransitionSources.has(event.source)
-  ) {
-    return true
-  }
-
-  return shouldReplacePetReaction(current, event.reaction)
+  return presentations[next].priority >= presentations[current].priority
 }
 
 export const reactionForAgentTaskStatus = (status: string | null | undefined): PetReaction => {

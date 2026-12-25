@@ -1,6 +1,6 @@
 [package]
 name = "penguin-pal"
-version = "1.9.5"
+version = "1.10.0"
 description = "AI Desktop Pet Assistant"
 authors = ["PenguinPal Team"]
 license-file = "../LICENSE"
@@ -41,6 +41,7 @@ parking_lot = { version = "0.12", optional = true }
 futures-util = "0.3"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
 rand = { version = "0.8", optional = true }
+md-5 = "0.10"
 sha2 = { version = "0.10" }
 serde_yaml = "0.9"
 zstd = { version = "0.13", default-features = false }

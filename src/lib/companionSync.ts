@@ -13,4 +13,12 @@ export interface SyncDocument {
 export interface ChatView {status:SyncView;session:string;reply:string|null;manual?:boolean;preview?:any}
 export interface ChatRuntime {active:'reply'|'manual'|'interactive'|'automatic'|'learning'|null;queuedManual:boolean;queued:number;cancelling:boolean}
 export interface HistoryStatus {archived:number;pending:number;processed:number;files:number;pendingFiles:number;pendingDirectories:number;fileErrors:number;lastScan?:string;lastLearn?:string;scanError?:string;learningError?:string;outreachError?:string;outreachStatus?:string;recallReport?:string;invalidLines?:string;oversizedLines?:string}
-export interface SyncView {mode:'local'|'server';server:SyncServer|null;capture:boolean;captureWarning?:boolean;document:SyncDocument;tendency?:{label:string;name:string;warmth:number;stress:number;proactive:number;brief:number}|null;habits?:Partial<Record<CompanionScene,HabitAction>>;pending:number;message:string;lastSync:number;active:boolean;running:boolean;history?:HistoryStatus}
+export interface Reflection {
+  scene:CompanionScene
+  action:HabitAction
+  count:number
+  stance:'avoid'|'supported'|'tentative'
+  evidence:string
+  previous:string|null
+}
+export interface SyncView {reflections?:Reflection[];mode:'local'|'server';server:SyncServer|null;capture:boolean;captureWarning?:boolean;document:SyncDocument;tendency?:{label:string;name:string;warmth:number;stress:number;proactive:number;brief:number}|null;habits?:Partial<Record<CompanionScene,HabitAction>>;pending:number;message:string;lastSync:number;active:boolean;running:boolean;history?:HistoryStatus}

@@ -55,13 +55,6 @@ export const isPetNearDockEdge = (
   return distances.some((distance) => distance <= threshold)
 }
 
-export const getDockedWindowSize = (
-  dockState: Exclude<PetDockState, 'normal'>
-): PetWindowSize => {
-  const frame = dockedFrameByState[dockState]
-  return { width: frame.width, height: frame.height }
-}
-
 export const planDockedWindowFrame = (
   dockState: Exclude<PetDockState, 'normal'>,
   workArea: WorkAreaRect,

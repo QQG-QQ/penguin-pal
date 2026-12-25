@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought} from '../lib/companionBili'
+import BiliLogin from './BiliLogin.vue'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
 import {mindConfig,emotionLabels,moodFace,type MindConfig} from '../lib/companionMind'
@@ -18,6 +20,19 @@ const sceneLabels={working:'忙碌时',idle:'空闲时',after_work:'忙完后'}
 const habitLabels={wait:'安静陪伴',greet:'靠近问候',play:'轻松互动'}
 const habits=computed(()=>Object.entries(props.view?.habits??{}).map(([scene,action])=>
   `${sceneLabels[scene as keyof typeof sceneLabels]} · ${habitLabels[action]}`))
+const reflections=computed(()=>{
+  const events=new Map(brain.value?.experiences?.map(event=>[event.id,event.gist]))
+  return (props.view?.reflections??[]).map(row=>({
+    label:sceneLabels[row.scene]+' · '+habitLabels[row.action],
+    status:row.stance==='avoid'?'暂时避免':row.stance==='tentative'?'再观察':props.view?.habits?.[row.scene]===row.action?'已养成':'也受到支持',
+    feedback:row.stance==='avoid'?'反对':'支持',
+    count:row.count,
+    latest:events.get(row.evidence),
+    previous:row.previous && events.get(row.previous)
+  }))
+})
+const viewing=computed(()=>(props.view?.document.moodHistory??[]).slice(-40)
+  .filter(row=>row.reason.startsWith('B站片段 · ')).reverse())
 const experiences=computed(()=>[...(brain.value?.experiences??[])].sort((a,b)=>b.at-a.at).slice(0,12))
 const recalledExperiences=ref<{gist:string;vague:boolean}[]>([])
 const personality=computed(()=>{const raw=(props.view?.document.pet as any)?.personality??'gentle';return ({gentle:'温和',cheerful:'开朗',happy:'开朗',tsundere:'傲娇'} as Record<string,string>)[raw]??raw})
@@ -166,6 +181,23 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
     </div>
     <div v-if="tab==='outreach'">
+      <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>空闲时自己逛 B 站</label>
+      <BiliLogin v-if="browsing&&native&&tab==='outreach'"/>
+      <small>只读浏览。按非免打扰时长均分浏览机会，间隔至少 30 分钟。离线或关闭心情时暂停。</small>
+      <details v-if="browsing">
+        <summary>浏览与成长设置</summary>
+        <label v-for="(bounds,key) in limits" :key="key">
+          {{({perDay:'每天刷几次',topN:'每次挑几条',videos:'每天最多看几条画面',frames:'每条抽几帧'})[key]}}
+          <input type="number" :min="bounds[0]" :max="bounds[1]" v-model.number="bili[key]" @change="saveSettings"/>
+        </label>
+        <small>刷到只加入候选。看过后，类别、节奏与感受会随心情记录同步。本机 Ollama 可参考字幕和分镜。看法原文只存本机，类别、倾向、修订状态及视频编号随心情记录同步。每天观看设为 0 只浏览列表。</small>
+      </details>
+      <p v-if="browseNote"><small>{{browseNote}}</small></p>
+      <details v-if="viewing.length">
+        <summary>观影成长 · 近期 {{viewing.length}} 条</summary>
+        <small>喜欢的类别更容易再选中。不感兴趣的内容不会增强性格。舒缓的画面影响踏实，轻快的画面影响开心。</small>
+        <p v-for="row in viewing" :key="row.id"><small>{{date(row.at)}} · {{row.reason}}</small>{{view?localThought(view.document,row.reason):""}}</p>
+      </details>
       <label><input type="checkbox" :checked="proactive" :disabled="busy||!native" @change="setProactive"/>空闲时主动找我聊聊</label>
       <small>冷却 {{brain?.config.cooldownMinutes??45}} 分钟，每天最多 {{brain?.config.dailyLimit??4}} 次。服务器离线时暂停自动搭话。</small>
       <p v-if="view?.history?.outreachError" class="error" role="alert">{{view.history.outreachError}}</p>
@@ -197,6 +229,14 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       </details>
       <details>
         <summary>相处经历与习惯</summary>
+        <details v-if="reflections.length">
+          <summary>我为什么这样陪你</summary>
+          <p v-for="row in reflections" :key="row.label">
+            {{row.label}} · {{row.status}}
+            <small v-if="row.previous">之前的反馈 · {{row.previous}}</small>
+            <small>连续{{row.feedback}} {{row.count}} 次 · {{row.latest}}</small>
+          </p>
+        </details>
         <p v-if="habits.length">{{habits.join('，')}}</p>
         <p v-else>重复得到明确反馈后，企鹅会逐渐形成陪伴习惯。</p>
         <p v-for="event in experiences" :key="event.id"><small>{{event.important?'深刻记忆 · ':''}}{{event.detail?date(event.at):'只记得大意'}}</small>{{event.gist}}</p>

@@ -455,8 +455,11 @@ impl Service {
         let mut visible = serde_json::to_value(&state.disk.document).map_err(|_| "陪伴状态不可用。")?;
         let mut tendency = Value::Null;
         let mut habits = BTreeMap::new();
+        let mut reflections = json!([]);
         if let Ok(brain) = crate::companion_brain::load(&visible) {
-            habits = brain.habits();
+            let rows = brain.reflections();
+            habits = crate::companion_brain::learned_habits(&rows);
+            reflections = json!(rows);
             if let Ok(value) = serde_json::to_value(&brain) {
                 visible["brain"] = value;
             }
@@ -466,7 +469,7 @@ impl Service {
         }
         Ok(
             json!({"mode":if state.disk.server.is_some() {"server"}else{"local"}, "server":state.disk.server,
-            "capture":state.disk.capture, "document":visible, "tendency":tendency, "habits":habits, "pending":state.disk.pending.len(), "history":self.history.status()?,
+            "capture":state.disk.capture, "document":visible, "tendency":tendency, "habits":habits, "reflections":reflections, "pending":state.disk.pending.len(), "history":self.history.status()?,
             "message":state.status, "lastSync":state.last_sync, "captureWarning":self.root.parent().is_some_and(|p|p.join("conversation-overflow.json").exists()), "active":state.active&&now().saturating_sub(state.last_sync)<45000, "running":self.running.load(Ordering::Relaxed)}),
         )
     }

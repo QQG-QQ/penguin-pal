@@ -61,10 +61,15 @@ export function recall(document,prompt='',at=Date.now(),{proactive=false}={}){
   return {memories:chosen,report:{at,query:prompt.slice(0,160),proactive,total:active.length,selected:chosen.length,chars,rows:rows.slice(0,80),truncated:rows.length>80}}
 }
 
-export function recallExperiences(document, prompt, at=Date.now(), scene='') {
+export function recallExperiences(document, prompt, at=Date.now(), scene='', reflections=[]) {
   const query = tokens(prompt)
   if (!query.length) return []
   return (document.brain?.experiences ?? []).flatMap(event => {
+    if (scene && event.feedback) {
+      if (event.scene !== scene) return []
+      const current = reflections.find(row => row.action === event.action)
+      if (current && (current.stance === 'avoid') !== (event.feedback < 0)) return []
+    }
     const days = Math.max(0, at - event.at) / DAY
     if (!event.important && days >= 180) return []
     const vague = days >= (event.important ? 90 : 14) || !event.detail

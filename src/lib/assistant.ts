@@ -15,7 +15,6 @@ import type {
   ChatMessage,
   ChatResponse,
   CodexCliStatus,
-  CodexUpdateStatus,
   ControlPendingRequest,
   ControlToolInvokeResponse,
   DocumentImportResult,
@@ -30,7 +29,6 @@ import type {
   ManagedMemoryKind,
   McpGatewayDiagnosis,
   MemoryManagementSnapshot,
-  ModelInfo,
   OAuthFlowResult,
   OAuthState,
   PetReactionEvent,
@@ -49,7 +47,6 @@ import type {
   WhisperPushToTalkEvent,
   WhisperStatus
 } from '../types/assistant'
-import { sanitizePetReactionEvent } from './petReactions'
 
 const providerModels: Record<ProviderKind, string> = {
   mock: 'penguin-guardian',
@@ -587,10 +584,6 @@ export const readWindowView = (): AssistantWindowView => {
   return normalizeWindowView(new URL(window.location.href).searchParams.get('view'))
 }
 
-export const isSettingsWindowView = (): boolean => {
-  return readWindowView() === 'settings'
-}
-
 export const isBubbleWindowView = (): boolean => {
   return readWindowView() === 'bubble'
 }
@@ -625,19 +618,6 @@ export const listenForAssistantSnapshot = async (
   return listen<AssistantSnapshot>(SNAPSHOT_UPDATED_EVENT, (event) => {
     handler(event.payload)
   })
-}
-
-export const publishPetReaction = async (reaction: PetReactionEvent): Promise<void> => {
-  const payload = sanitizePetReactionEvent(reaction)
-  if (!payload) {
-    throw new Error('桌宠反应事件无效或已过期。')
-  }
-
-  if (!isTauriRuntime()) {
-    return
-  }
-
-  await emit(PET_REACTION_EVENT, payload)
 }
 
 export const listenForPetReaction = async (
@@ -1242,150 +1222,6 @@ export const startOAuthSignIn = async (): Promise<OAuthFlowResult> => {
   }
 }
 
-export const startOAuthSignInAuto = async (): Promise<OAuthFlowResult> => {
-  try {
-    return await safeInvoke<OAuthFlowResult>('start_oauth_sign_in_auto')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    const started = await startOAuthSignIn()
-    if (!started.snapshot.provider.oauth.pendingAuthUrl) {
-      return started
-    }
-
-    fallbackSnapshot = {
-      ...started.snapshot,
-      provider: {
-        ...started.snapshot.provider,
-        oauth: {
-          ...started.snapshot.provider.oauth,
-          status: 'authorized',
-          pendingAuthUrl: null,
-          accessTokenLoaded: true,
-          accountHint: 'demo-oauth-user',
-          lastError: null,
-          startedAt: null,
-          expiresAt: now() + 60 * 60 * 1000
-        }
-      },
-      auditTrail: [
-        {
-          id: `audit-${now()}`,
-          action: 'oauth_login_completed',
-          outcome: 'demo',
-          detail: '浏览器演示模式已自动完成 OAuth 登录。',
-          createdAt: now(),
-          riskLevel: 1
-        },
-        ...started.snapshot.auditTrail
-      ].slice(0, 8)
-    }
-
-    return {
-      message: 'OAuth 演示自动登录成功。当前仅把访问令牌状态保留在运行内存中。',
-      authorizationUrl: started.authorizationUrl,
-      snapshot: clone(fallbackSnapshot)
-    }
-  }
-}
-
-export const completeOAuthSignIn = async (callbackUrl: string): Promise<OAuthFlowResult> => {
-  try {
-    return await safeInvoke<OAuthFlowResult>('complete_oauth_sign_in', { callbackUrl })
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    if (!callbackUrl.trim()) {
-      throw new Error('请先粘贴浏览器回调地址。')
-    }
-
-    const url = new URL(callbackUrl.trim())
-    const returnedState = url.searchParams.get('state')
-    const code = url.searchParams.get('code')
-
-    if (returnedState !== fallbackOAuthStateValue) {
-      throw new Error('OAuth 状态校验失败，请重新生成授权链接。')
-    }
-
-    if (!code) {
-      throw new Error('回调地址中没有 code，无法完成登录。')
-    }
-
-    fallbackSnapshot = {
-      ...fallbackSnapshot,
-      provider: {
-        ...fallbackSnapshot.provider,
-        oauth: {
-          ...fallbackSnapshot.provider.oauth,
-          status: 'authorized',
-          pendingAuthUrl: null,
-          accessTokenLoaded: true,
-          accountHint: 'demo-oauth-user',
-          lastError: null,
-          startedAt: null,
-          expiresAt: now() + 60 * 60 * 1000
-        }
-      },
-      auditTrail: [
-        {
-          id: `audit-${now()}`,
-          action: 'oauth_login_completed',
-          outcome: 'demo',
-          detail: '浏览器演示模式已在内存中标记 OAuth 登录成功。',
-          createdAt: now(),
-          riskLevel: 1
-        },
-        ...fallbackSnapshot.auditTrail
-      ].slice(0, 8)
-    }
-
-    return {
-      message: 'OAuth 演示登录成功。当前仅把访问令牌状态保留在运行内存中。',
-      authorizationUrl: null,
-      snapshot: clone(fallbackSnapshot)
-    }
-  }
-}
-
-export const disconnectOAuthSignIn = async (): Promise<OAuthFlowResult> => {
-  try {
-    return await safeInvoke<OAuthFlowResult>('disconnect_oauth_sign_in')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    fallbackSnapshot = {
-      ...fallbackSnapshot,
-      provider: {
-        ...fallbackSnapshot.provider,
-        oauth: {
-          ...fallbackSnapshot.provider.oauth,
-          status: 'signedOut',
-          pendingAuthUrl: null,
-          accessTokenLoaded: false,
-          accountHint: null,
-          lastError: null,
-          startedAt: null,
-          expiresAt: null
-        }
-      },
-      auditTrail: [
-        {
-          id: `audit-${now()}`,
-          action: 'oauth_logout',
-          outcome: 'demo',
-          detail: '浏览器演示模式已清空 OAuth 登录状态。',
-          createdAt: now(),
-          riskLevel: 0
-        },
-        ...fallbackSnapshot.auditTrail
-      ].slice(0, 8)
-    }
-
-    return {
-      message: '已退出 OAuth 登录，并清空内存中的令牌状态。',
-      authorizationUrl: null,
-      snapshot: clone(fallbackSnapshot)
-    }
-  }
-}
-
 export const sendChatMessage = async (content: string): Promise<ChatResponse> => {
   try {
     return await safeInvoke<ChatResponse>('send_chat_message', { content })
@@ -1702,26 +1538,6 @@ export const runMemoryMaintenance = async (): Promise<MemoryManagementSnapshot> 
   }
 }
 
-export const exportMemoryBackup = async (): Promise<string> => {
-  try {
-    return await safeInvoke<string>('export_memory_backup')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    return JSON.stringify(emptyMemoryManagementSnapshot(), null, 2)
-  }
-}
-
-export const importMemoryBackup = async (
-  backupJson: string
-): Promise<MemoryManagementSnapshot> => {
-  try {
-    return await safeInvoke<MemoryManagementSnapshot>('import_memory_backup', { backupJson })
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    throw new Error('导入记忆备份需要桌面运行时')
-  }
-}
-
 export const exportFullBackup = async (): Promise<string> => {
   try {
     return await safeInvoke<string>('export_full_backup')
@@ -1816,23 +1632,6 @@ export const setupDockerDesktop = async (): Promise<DockerSetupResult> => {
       status: 'error',
       message: 'Docker 安装需要桌面运行时。'
     }
-  }
-}
-
-export const invokeMcpTool = async (
-  serverId: string,
-  toolName: string,
-  argumentsValue: Record<string, unknown> = {}
-): Promise<ControlToolInvokeResponse> => {
-  try {
-    return await safeInvoke<ControlToolInvokeResponse>('invoke_mcp_tool', {
-      serverId,
-      toolName,
-      arguments: argumentsValue
-    })
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    throw new Error('MCP 工具调用需要桌面运行时')
   }
 }
 
@@ -2021,15 +1820,6 @@ export const getWhisperStatus = async (): Promise<WhisperStatus> => {
   }
 }
 
-export const getWhisperModels = async (): Promise<ModelInfo[]> => {
-  try {
-    return await safeInvoke<ModelInfo[]>('get_whisper_models')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    return []
-  }
-}
-
 export const downloadWhisperModel = async (
   model: WhisperModel,
   onProgress?: (progress: DownloadProgress) => void
@@ -2100,43 +1890,6 @@ export const stopWhisperRecording = async (): Promise<TranscriptionResult> => {
   } catch (error) {
     rethrowIfDesktopRuntime(error)
     throw new Error('Whisper 录音需要桌宠运行时')
-  }
-}
-
-export const getWhisperRecordingState = async (): Promise<RecordingState> => {
-  try {
-    return await safeInvoke<RecordingState>('get_whisper_recording_state')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    return 'idle'
-  }
-}
-
-// ============================================================================
-// Codex 更新 API
-// ============================================================================
-
-export const checkCodexUpdate = async (): Promise<CodexUpdateStatus> => {
-  try {
-    return await safeInvoke<CodexUpdateStatus>('check_codex_update')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    return {
-      currentVersion: null,
-      latestVersion: null,
-      updateAvailable: false,
-      installPath: null,
-      message: '浏览器调试模式无法检查 Codex 更新'
-    }
-  }
-}
-
-export const updateCodex = async (): Promise<CodexUpdateStatus> => {
-  try {
-    return await safeInvoke<CodexUpdateStatus>('update_codex')
-  } catch (error) {
-    rethrowIfDesktopRuntime(error)
-    throw new Error('Codex 更新需要桌宠运行时')
   }
 }
 

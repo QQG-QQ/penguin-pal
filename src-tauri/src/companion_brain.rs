@@ -419,22 +419,56 @@ impl Brain {
         Ok(())
     }
 
-    pub fn habits(&self) -> BTreeMap<&'static str, &'static str> {
-        let mut habits = BTreeMap::new();
+    pub fn reflections(&self) -> Vec<Reflection<'_>> {
+        let mut rows = Vec::new();
         for scene in SCENES {
-            let supported = ACTIONS.into_iter().filter_map(|action| {
-                let score: i32 = self.experiences.iter()
-                    .filter(|event| event.scene == scene && event.action == action)
-                    .map(|event| i32::from(event.feedback))
-                    .sum();
-                (score >= 2).then_some((action, score))
-            });
-            if let Some((action, _)) = supported.max_by_key(|(action, score)| (*score, *action == "wait", *action)) {
-                habits.insert(scene, action);
+            for action in ACTIONS {
+                let events = self.experiences.iter().filter(|e| {
+                    e.scene == scene && e.action == action && matches!(e.feedback, -1 | 1)
+                });
+                // Storage prioritizes important events. For simultaneous feedback, prefer caution.
+                let Some(last) = events.clone().max_by_key(|e| (e.at, -e.feedback, &e.id)) else {
+                    continue;
+                };
+                let previous = events.clone().filter(|e| e.feedback != last.feedback)
+                    .max_by_key(|e| (e.at, &e.id));
+                let count = events.filter(|e| e.feedback == last.feedback && previous.is_none_or(|old| {
+                    e.at > old.at || (last.feedback < 0 && e.at == old.at)
+                })).count();
+                rows.push(Reflection {
+                    scene, action, count,
+                    stance: if last.feedback < 0 { "avoid" } else if count >= 2 { "supported" } else { "tentative" },
+                    evidence: &last.id, previous: previous.map(|e| e.id.as_str()),
+                });
             }
         }
-        habits
+        rows
     }
+
+    pub fn habits(&self) -> BTreeMap<&'static str, &'static str> {
+        learned_habits(&self.reflections())
+    }
+}
+
+#[derive(Serialize)]
+pub struct Reflection<'a> {
+    scene: &'static str,
+    action: &'static str,
+    stance: &'static str,
+    count: usize,
+    evidence: &'a str,
+    previous: Option<&'a str>,
+}
+
+pub fn learned_habits(rows: &[Reflection<'_>]) -> BTreeMap<&'static str, &'static str> {
+    let mut habits = BTreeMap::new();
+    for scene in SCENES {
+        let supported = rows.iter().filter(|r| r.scene == scene && r.stance == "supported");
+        if let Some(best) = supported.max_by_key(|r| (r.count, r.action == "wait", r.action)) {
+            habits.insert(scene, best.action);
+        }
+    }
+    habits
 }
 
 pub(crate) fn learn_experience(doc: &mut Value, source: &Value, candidate: &Value, at: u64) -> Result<(), String> {
@@ -538,14 +572,43 @@ pub fn tendency(doc: &Value, brain: &Brain) -> Tendency {
     let habit_bias: f64 = brain.habits().values()
         .map(|action| if *action == "wait" { -0.05 } else { 0.05 })
         .sum();
+    let [calm, happy] = viewing_bias(doc, brain);
+    let interest = (happy - calm) / 100.0;
     Tendency {
         label: label.into(),
         name: name.into(),
         warmth: (warmth * 100.0).round() / 100.0,
         stress: (stress * 100.0).round() / 100.0,
-        proactive: proactive * (1.0 + habit_bias),
+        proactive: proactive * (1.0 + habit_bias + interest),
         brief: brief * (1.0 + habit_bias),
     }
+}
+
+fn viewing_bias(doc: &Value, brain: &Brain) -> [f64; 2] {
+    let mut bias = [0.0_f64; 2];
+    if !brain.config.mood_enabled { return bias; }
+    let mut judged = std::collections::BTreeSet::new();
+    for row in doc["moodHistory"].as_array().into_iter().flatten().rev().take(40) {
+        let Some(reason) = row["reason"].as_str().and_then(|s| s.strip_prefix("B站片段 · ")) else {
+            continue;
+        };
+        let mut parts = reason.split(" · ");
+        let (topic, pace, feeling) = (parts.next(), parts.next(), parts.next());
+        if feeling == Some("不感兴趣") { continue; }
+        let (stance, stage) = (parts.next(), parts.next());
+        if stance.is_some() && !judged.insert(topic) { continue; }
+        let weight = match stage {
+            Some("稳定倾向") => 0.75,
+            Some("再次印证") => 0.5,
+            _ => 0.25,
+        };
+        match (stance, pace) {
+            (Some("静心观察"), _) | (None, Some("舒缓")) => bias[0] += weight,
+            (Some("主动探索" | "分享快乐"), _) | (None, Some("轻快")) => bias[1] += weight,
+            _ => {}
+        }
+    }
+    bias.map(|v| v.min(2.0))
 }
 
 pub fn derive_traits(doc: &Value, brain: &Brain) -> BTreeMap<String, f64> {
@@ -575,16 +638,17 @@ pub fn derive_traits(doc: &Value, brain: &Brain) -> BTreeMap<String, f64> {
         }
     }
     let habits = brain.habits();
+    let viewing = viewing_bias(doc, brain);
     let quiet_habits = habits.values().filter(|action| **action == "wait").count();
     let mut traits = emotions();
     for (name, base) in template {
         let average = history.get(name).map(|(sum, count)| sum / count.max(1.0)).unwrap_or(base);
         let mut value = base * 0.7 + average * 0.3;
         if name == "calm" {
-            value += volume * 0.6 + quiet_habits as f64 * 2.0;
+            value += viewing[0] + volume * 0.6 + quiet_habits as f64 * 2.0;
         } else if name == "happy" {
             value += (habits.len() - quiet_habits) as f64 * 2.0;
-            value += volume * 0.6;
+            value += viewing[1] + volume * 0.6;
         }
         if !brain.config.romance && matches!(name, "sweet" | "jealous") {
             value = 0.0;
@@ -908,6 +972,38 @@ mod trait_tests {
     use serde_json::json;
 
     #[test]
+    fn newer_feedback_revises_only_the_matching_habit() {
+        let mut brain = Brain::default();
+        let event = |id: &str, at, feedback, scene: &str| Experience {
+            id: id.into(), at, scene: scene.into(), action: "play".into(), feedback,
+            important: at == 1, gist: "一起玩".into(), detail: String::new(), cues: vec![],
+        };
+        for scene in ["idle", "working"] {
+            for i in 1..=4 {
+                brain.merge_experience(event(&format!("{scene}-{i}"), i, 1, scene), 10).unwrap();
+            }
+        }
+        brain.merge_experience(event("no", 5, -1, "working"), 10).unwrap();
+        brain.merge_experience(event("late", 5, 1, "working"), 10).unwrap();
+        let rows = brain.reflections();
+        let changed = rows.iter().find(|r| r.scene == "working").unwrap();
+        assert_eq!(changed.stance, "avoid");
+        assert_eq!(changed.evidence, "no");
+        assert_eq!(brain.habits().get("idle"), Some(&"play"));
+        assert!(!brain.habits().contains_key("working"));
+        for _ in 0..2 {
+            brain.merge_experience(event("again", 6, 1, "working"), 10).unwrap();
+        }
+        assert!(!brain.habits().contains_key("working"));
+        brain.merge_experience(event("confirmed", 7, 1, "working"), 10).unwrap();
+        brain.advance(200 * DAY_MS);
+        brain.experiences.reverse();
+        let restored: Brain = serde_json::from_value(json!(brain)).unwrap();
+        assert_eq!(restored.habits().get("working"), Some(&"play"));
+        assert_eq!(restored.reflections()[0].previous, Some("no"));
+    }
+
+    #[test]
     fn experiences_lose_details_but_keep_distinct_learned_habits() {
         let start = 30 * DAY_MS;
         let mut quiet = Brain::default();
@@ -941,6 +1037,36 @@ mod trait_tests {
         }
         assert_eq!(playful.experiences.iter().filter(|event| event.important).count(), 24);
         assert_eq!(playful.habits().get("idle"), Some(&"play"));
+    }
+
+    #[test]
+    fn revised_view_replaces_old_bias_without_overwriting_habits() {
+        let mut doc = json!({"moodHistory":[
+            {"reason":"B站片段 · 动物 · 轻快 · 喜欢 · 静心观察 · 稳定倾向 · BV0000000001"}
+        ]});
+        let brain=Brain::default();
+        assert_eq!(super::viewing_bias(&doc,&brain),[0.75,0.0]);
+        let before=super::tendency(&doc,&brain);
+        doc["moodHistory"].as_array_mut().unwrap().push(json!({
+            "reason":"B站片段 · 动物 · 舒缓 · 喜欢 · 主动探索 · 修正看法 · BV0000000002"
+        }));
+        assert_eq!(super::viewing_bias(&doc,&brain),[0.0,0.25]);
+        assert!(super::tendency(&doc,&brain).proactive>before.proactive);
+        assert!(brain.habits().is_empty());
+    }
+
+    #[test]
+    fn viewing_only_nudges_the_matching_trait_and_respects_mood_settings() {
+        let mut brain = Brain::default();
+        let base = super::derive_traits(&json!({}), &brain);
+        let mut doc = json!({"moodHistory":vec![json!({"reason":"B站片段 · 动物 · 舒缓"}); 20]});
+        let traits = super::derive_traits(&doc, &brain);
+        assert_eq!(traits["calm"], base["calm"] + 2.0);
+        assert_eq!(traits["happy"], base["happy"]);
+        doc["moodHistory"][0]["reason"] = json!("B站片段 · 动画 · 轻快");
+        assert!(super::derive_traits(&doc, &brain)["happy"] > base["happy"]);
+        brain.config.mood_enabled = false;
+        assert_eq!(super::derive_traits(&doc, &brain), base);
     }
 
     #[test]

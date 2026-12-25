@@ -662,18 +662,6 @@ export interface DownloadProgress {
   progressPercent: number
 }
 
-// ============================================================================
-// Codex 更新类型
-// ============================================================================
-
-export interface CodexUpdateStatus {
-  currentVersion: string | null
-  latestVersion: string | null
-  updateAvailable: boolean
-  installPath: string | null
-  message: string
-}
-
 export interface AppUpdateStatus {
   currentVersion: string | null
   latestVersion: string | null

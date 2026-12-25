@@ -208,7 +208,7 @@ pub(crate) fn restrict_document(
                 brain.retain(|key, _| key == "config")
             }
         }
-        for key in ["workDigest", "tendency", "habit", "visualContext"] {
+        for key in ["workDigest", "tendency", "habit", "reflections", "visualContext"] {
             req.as_object_mut().unwrap().remove(key);
         }
     }
@@ -446,6 +446,16 @@ mod tests {
         restrict_document(root, &cfg, &mut req).unwrap();
         assert_eq!(req["document"]["conversations"], json!([{"id":"one"}]));
         assert!(req["document"]["memories"].is_null());
+        for (provider, thread, allowed) in [
+            ("deepseek", "", false), ("codex", "", false),
+            ("ollama", "one", false), ("ollama", "", true),
+        ] {
+            cfg.provider = provider.into();
+            let mut req = json!({"thread":thread,"document":{},"habit":"wait","reflections":[{"action":"wait"}]});
+            restrict_document(root, &cfg, &mut req).unwrap();
+            assert_eq!(req.get("reflections").is_some(), allowed);
+            assert_eq!(req.get("habit").is_some(), allowed);
+        }
     }
     #[test]
     fn migrate_194_once() {

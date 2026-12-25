@@ -29,7 +29,6 @@ import {
   normalizePetReaction,
   presentationForReaction,
   reactionForAgentTaskStatus,
-  reactionForLegacyMode,
   sanitizePetReactionEvent,
   shouldReplacePetReactionEvent,
   type PetReactionInput
@@ -588,7 +587,7 @@ const activeReaction = ref<PetReaction | null>(null)
 const visualMode = computed<PetMode | null>({
   get: () => activeReaction.value === null ? null : modeForReaction(activeReaction.value),
   set: (mode) => {
-    activeReaction.value = mode === null ? null : reactionForLegacyMode(mode)
+    activeReaction.value = mode === null ? null : normalizePetReaction(mode)
   }
 })
 const microphoneAvailable = ref(false)

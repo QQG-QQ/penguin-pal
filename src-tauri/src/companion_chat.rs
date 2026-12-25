@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::WebviewWindow;
+#[path = "companion_bili.rs"]
+mod bili;
 #[path = "pc_tools.rs"]
 mod pc_tools;
 #[path="agent_runtime.rs"]
@@ -39,6 +41,7 @@ struct Gate {
 }
 #[derive(Clone)]
 pub struct ChatService {
+    bili_login: Arc<bili::auth::Login>,
     agent: agent_runtime::Runtime,
     scheduler: Scheduler,
     tick_running: Arc<AtomicBool>,
@@ -52,6 +55,7 @@ impl ChatService {
     }
     pub fn new() -> Self {
         Self {
+            bili_login: Default::default(),
             agent: Default::default(),
             scheduler: Scheduler::default(),
             tick_running: Arc::new(AtomicBool::new(false)),
@@ -277,6 +281,12 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
     let _local_slot;
     if request["action"] != "recall" {
         let llm = crate::companion_llm::load(&service.chat_root()?);
+        if request["action"] == "biliImpression" {
+            bili::check(&service.chat_root()?)?;
+            if llm.provider != "ollama" || llm.local_model.starts_with("strata:") {
+                return Ok(Value::Null);
+            }
+        }
         if (request["action"]=="agentPlan"||!request["binding"].is_null()) && request["binding"]!=agent_runtime::binding(&llm){return Err("模型配置变化，已暂停".into())}
         if matches!(request["action"].as_str(),Some("reply"|"opener"|"analysis")){
             workspace::restrict_document(&service.chat_root()?,&llm,&mut request)?;
@@ -560,6 +570,15 @@ fn environment_reason(
         companion_platform::desktop(false, false).idle_seconds,
     )
 }
+fn prefers_silence(view: &Value, scene: &str) -> bool {
+    view["habits"][scene] == "wait" || view["reflections"].as_array().is_some_and(|rows| {
+        rows.iter().any(|r| {
+            r["scene"] == scene && r["action"] == "greet"
+                && (r["stance"] == "avoid" || (r["stance"] == "tentative" && r["previous"].is_string()))
+        })
+    })
+}
+
 fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value, String> {
     let mut view = service.status()?;
     let initial = crate::companion_brain::load(&view["document"])?;
@@ -616,8 +635,8 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
         } else {
             1.0
         };
-        if view["habits"][chat.scene()] == "wait" {
-            return status("这个场景已形成安静陪伴的习惯");
+        if prefers_silence(&view, chat.scene()) {
+            return status("根据这个场景的反馈，暂时安静陪伴");
         }
         let tendency = crate::companion_brain::tendency(&view["document"], &brain);
         let chance = (cfg.probability * factor * tendency.proactive
@@ -658,7 +677,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     let scene = chat.scene();
     let generated = bridge(
         service,
-        json!({"action":"opener","background":!manual,"document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene]}),
+        json!({"action":"opener","background":!manual,"document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"]}),
     );
     let output = match generated {
         Ok(v) => v,
@@ -675,7 +694,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
         || (manual && chat.scheduler.manual_cancelled())
         || environment_reason(chat, &current.config, manual).is_some()
         || (!manual && current.config.dry_run)
-        || (!manual && view["habits"][chat.scene()] == "wait")
+        || (!manual && prefers_silence(&view, chat.scene()))
         || view["document"]["social"]["reservation"] != token
         || (view["mode"] == "server" && view["active"] != true)
     {
@@ -738,7 +757,7 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
     let view=service.status()?;
     let scene=chat.scene();
     let output=bridge(service,json!({"action":"reply","windowLimit":window,"summary":summary,"thread":thread,"binding":binding,"document":view["document"],"prompt":scrub(prompt,3000),
-        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}))?;
+        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}))?;
     if thread.unwrap_or_default().is_empty(){
         learn(service,&output,std::slice::from_ref(&source),false)?;
     }
@@ -810,6 +829,20 @@ pub async fn companion_chat(
     if action == "recordPcTurn" {
         return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
             .await.map_err(|_| "任务记录保存中断。".to_string())?;
+    }
+    if action == "biliImpression" {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let Some(_slot) = chat.scheduler.try_acquire(Task::Learning) else { return Ok(Value::Null) };
+            let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
+            bridge(&service, json!({"action":"biliImpression","background":true,"image":image,
+                "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),1000),
+                "previous":scrub(data["previous"].as_str().unwrap_or(""),160),
+                "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
+                "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}))
+        }).await.map_err(|_| "观影分析中断".to_string())?;
+    }
+    if action.starts_with("bili") {
+        return bili::handle(&service.chat_root()?, &action, data, &chat.bili_login).await;
     }
     if action=="webGet"||action=="webSave"{
         return web_tools::settings(&service.chat_root()?,(action=="webSave").then_some(data));
@@ -1207,6 +1240,23 @@ mod tests {
         assert!(rows.iter().any(|m|m["text"]=="已回读"));
         server.join().unwrap();
     }
+    #[test]
+    fn negative_greeting_feedback_suppresses_only_matching_automatic_outreach() {
+        let mut view = serde_json::json!({"habits":{"idle":"wait"},"reflections":[
+            {"scene":"working","action":"greet","stance":"avoid"},
+            {"scene":"after_work","action":"play","stance":"avoid"}
+        ]});
+        assert!(super::prefers_silence(&view, "working"));
+        assert!(super::prefers_silence(&view, "idle"));
+        assert!(!super::prefers_silence(&view, "after_work"));
+        view["reflections"][0]["stance"] = serde_json::json!("tentative");
+        assert!(!super::prefers_silence(&view, "working"));
+        view["reflections"][0]["previous"] = serde_json::json!("no");
+        assert!(super::prefers_silence(&view, "working"));
+        view["reflections"][0]["stance"] = serde_json::json!("supported");
+        assert!(!super::prefers_silence(&view, "working"));
+    }
+
     #[test]
     fn explicit_manual_opener_bypasses_work_policy_but_not_hidden_or_fullscreen() {
         let config = crate::companion_brain::Config::default();
