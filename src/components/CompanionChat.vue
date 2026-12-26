@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {recall} from '../lib/companionBili'
 import InferenceResources from './InferenceResources.vue'
 import {computed,nextTick,ref,watch} from 'vue'
 import {convertFileSrc,invoke} from '@tauri-apps/api/core'
@@ -87,12 +88,18 @@ watch(()=>props.active, (active,_,cleanup)=>{
   cleanup(()=>{stopped=true;clearTimeout(timer);void revoke()})
 },{immediate:true})
 watch(selected,()=>{if(props.native)void revoke()})
+const viewingReply=ref<{input:string;answer:string}>()
+watch(()=>[props.session,props.view?.document.petId,props.active] as const,([session,id,active],old)=>{
+  if(!active||session!==old[0]||id!==old[1])viewingReply.value=undefined
+})
 function send(queue=false){
   const input=text.value.trim()
   if(!input||!props.active||!props.native||!props.session||busy.value)return
   permissionOpen.value=false
   return run(async()=>{
-    await agent(queue?'queue':activeJob.value?'append':'start',{input})
+    const answer=!queue&&props.view&&recall(props.view.document.petId,input)
+    viewingReply.value=answer?{input,answer}:undefined
+    if(!answer)await agent(queue?'queue':activeJob.value?'append':'start',{input})
     if(text.value.trim()===input)text.value=''
   })
 }
@@ -115,9 +122,13 @@ function send(queue=false){
     <InferenceResources v-if="llm.provider==='ollama'&&!llm.localModel?.startsWith('strata:')" :active="active&&native" compact/>
     <p class="mood">心情 {{Math.round(view?.document.pet.mood??70)}} · {{view?.document.pet.moodReason||'平稳陪伴'}}<small>心情随互动温和变化，之后慢慢恢复平稳。</small></p>
     <div ref="history" class="history" aria-live="polite">
-      <p v-if="!rows.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
+      <p v-if="!rows.length&&!viewingReply" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
       <template v-for="m in rows" :key="m.id">
         <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><template v-if="m.role==='assistant'"><p>{{sources(m.text).body}}</p><details v-if="sources(m.text).refs.length"><summary>参考来源 · {{sources(m.text).refs.length}}</summary><p v-for="link in sources(m.text).refs" :key="link">{{link}}</p></details></template><p v-else>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
+      </template>
+      <template v-if="viewingReply">
+        <article class="user"><p>{{viewingReply.input}}</p></article>
+        <article class="assistant"><b>{{petName}} · 本机记录，不同步</b><p>{{viewingReply.answer}}</p></article>
       </template>
       <article v-if="activeJob" class="user"><p>{{job.input}}</p></article>
       <article v-if="activeJob&&state.live?.preview" class="assistant"><b>{{petName}}</b><p>{{state.live.preview}}</p></article>

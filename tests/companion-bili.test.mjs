@@ -95,17 +95,21 @@ test('automatic local vision, explicit text and no cloud fallback',async t=>{
     if(url.endsWith('/api/tags'))return Response.json({models:Object.keys(models).map(name=>({name}))})
     assert.equal(url,'http://127.0.0.1:11434/api/chat')
     calls.push(JSON.parse(opts.body))
-    return Response.json({message:{content:JSON.stringify({feeling,quote,thought:'我想安静地观察它怎样筑巢',stance:'静心观察'})},prompt_eval_count:15,eval_count:5})
+    return Response.json({message:{content:JSON.stringify({feeling,quote,summary:'河边筑巢',learned:'了解筑巢行为',thought:request.previous?'我想安静地观察它怎样筑巢':'上次我看过它筑巢',stance:'静心观察'})},prompt_eval_count:15,eval_count:5})
   })
   const totals={input:0,output:0,calls:0}
-  assert.equal((await metered(request,totals)).vision,true)
+  const first=await metered(request,totals)
+  assert.equal(first.vision,true)
+  assert.equal(first.thought,undefined)
+  assert.equal(first.summary,'河边筑巢')
   assert.equal(calls[0].model,'vision:3b')
+  assert.equal(calls[0].think,false)
   assert.deepEqual(calls[0].messages[0].images,['test-frame'])
   assert.equal(totals.calls,1)
   provider.model='small:1b'
   assert.equal((await metered(request,totals)).vision,false)
   assert.equal(calls[1].messages[0].images,undefined)
-  assert.equal((await metered(request,totals)).stance,undefined)
+  assert.equal((await metered(request,totals)).summary,undefined)
   request.subtitles='它在河边筑巢'
   request.previous='主动探索'
   assert.equal((await metered(request,totals)).stance,'静心观察')
@@ -156,4 +160,47 @@ test('preempted analysis keeps the clip queued and does not change mood or quota
   assert.deepEqual(journal.queue,[clip])
   assert.deepEqual(journal.seen,[])
   assert.equal(journal.count,0)
+})
+
+test('independent overnight hours, explicit protection and no fabricated recall',async()=>{
+  const {api}=load(async(_,req)=>req.action==='biliBlock'?'可用内存不足':req.payload)
+  await api.setBrowsing(true)
+  api.hours.value={from:22,to:6}
+  api.saveSettings()
+  assert.deepEqual([5,6,21,22].map(h=>api.paused(doc,h)),[false,true,true,false])
+  await api.browse({document:doc},()=>true,true)
+  assert.match(api.browseNote.value,/内存不足/)
+  assert.match(api.recall('pet','你看了些什么B站视频？'),/没有可核实/)
+  assert.equal(api.recall('pet','帮我搜索B站有什么好看的'),undefined)
+})
+
+test('manual offline-sync viewing, retry, local-only recall and mood failure',async()=>{
+  let fail=true
+  const {api}=load(async(_,req)=>{
+    if(req.action==='biliList')return [{...list[0],creator:'自然频道',title:'河边的鸟',id:'BV1234567890'}]
+    if(req.action==='biliClip'){
+      if(fail)throw Error('分镜不可用')
+      return {sheets:['x'],cols:2,width:1,height:1,frames:[[0,0],[0,1]]}
+    }
+    if(req.action==='biliImpression')return {feeling:'喜欢',vision:true,summary:'河边筑巢',learned:'了解筑巢行为'}
+    if(req.action==='mood')throw Error('sync failed')
+    return req.payload
+  },{
+    document:{createElement:()=>({getContext:()=>({drawImage(){},getImageData:()=>({data:[0,1,2,3]})}),toDataURL:()=>'data:,pic'})},
+    Image:class {naturalWidth=2;naturalHeight=1;async decode(){}}
+  })
+  await api.setBrowsing(true)
+  const manual=()=>api.browse({document:doc,mode:'server',active:false},()=>true,true)
+  await manual()
+  assert.equal(api.journal('pet').queue.length,1)
+  assert.equal(api.journal('pet').entries[0].status,'中断')
+  assert.doesNotMatch(api.recall('pet','最近看了哪些B站视频'),/河边/)
+  fail=false
+  await manual()
+  const state=api.journal('pet')
+  assert.equal(state.count,0)
+  assert.equal(state.queue.length,0)
+  assert.equal(state.entries[0].status,'已分析')
+  assert.match(api.recall('pet','你看了些什么B站视频？'),/河边的鸟.*自然频道.*BV1234567890.*河边筑巢.*了解筑巢行为/)
+  assert.doesNotMatch(api.recall('other','你看了些什么B站视频？'),/河边/)
 })

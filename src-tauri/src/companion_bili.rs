@@ -147,6 +147,10 @@ pub async fn handle(
 ) -> Result<Value, String> {
     let marker = root.join("bili-enabled");
     match action {
+        "biliBlock" => {
+            check(root)?;
+            return Ok(json!(if crate::local_ai::memory_pressure() { "可用内存不足，暂停观影" } else { "" }));
+        }
         "biliReady" => return check(root).map(|_| json!(true)),
         "biliStatus" => return Ok(json!(marker.is_file())),
         "biliSet" => {
@@ -178,7 +182,7 @@ pub async fn handle(
                 .take(40)
                 .map(|v| {
                     json!({
-                        "id":v["bvid"],"cid":v["cid"],"title":v["title"],"category":v["tname"]
+                        "id":v["bvid"],"cid":v["cid"],"title":v["title"],"category":v["tname"],"creator":v["owner"]["name"]
                     })
                 })
                 .collect(),

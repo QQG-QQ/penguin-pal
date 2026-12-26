@@ -299,6 +299,7 @@ impl Drop for Running {
 #[derive(Clone)]
 pub struct Service {
     root: PathBuf,
+    inbox: Arc<Mutex<()>>,
     inner: Arc<Mutex<Runtime>>,
     running: Arc<AtomicBool>,
     history: crate::companion_history::History,
@@ -420,6 +421,7 @@ impl Service {
         let service = Self {
             history: crate::companion_history::History::open(&folder.join("history.sqlite3"))?,
             root: folder,
+            inbox: Arc::new(Mutex::new(())),
             inner: Arc::new(Mutex::new(Runtime {
                 disk,
                 status: String::new(),
@@ -602,13 +604,15 @@ impl Service {
         Ok(())
     }
     fn ingest(&self) -> Result<(), String> {
+        let _guard = self.inbox.lock().map_err(|_| "收件队列忙。")?;
+        let mut warning = String::new();
         let queue = self
             .root
             .parent()
             .ok_or("同步目录无效。")?
             .join("conversations");
-        if !queue.exists() {
-            return Ok(());
+        if !queue.try_exists().map_err(|_| "无法检查对话队列。")? {
+            return self.history.inbox_status("");
         }
         if fs::symlink_metadata(&queue)
             .map_err(|_| "无法读取对话队列。")?
@@ -624,10 +628,11 @@ impl Service {
             .collect();
         files.sort_by_key(|f| f.file_name());
         for file in files.into_iter().take(250) {
-            let message: Message = serde_json::from_slice(&read(
-                &file.path(),
-                Some(MAX_AUXILIARY_FILE_BYTES),
-            )?)
+            let bytes = match read(&file.path(), Some(MAX_AUXILIARY_FILE_BYTES)) {
+                Err(_) if matches!(file.path().try_exists(), Ok(false)) => continue,
+                result => result?,
+            };
+            let message: Message = serde_json::from_slice(&bytes)
             .map_err(|_| "对话队列格式无效。")?;
             let seen = {
                 let s = self.inner.lock().map_err(|_| "同步状态忙。")?;
@@ -640,9 +645,22 @@ impl Service {
             if !seen {
                 self.record("conversation", serde_json::to_value(message).unwrap())?;
             }
-            fs::remove_file(file.path()).map_err(|_| "对话已保存，但无法清理收件文件。")?;
+            // Only clean up after the durable write. A locked file must not block later turns.
+            for attempt in 0..3 {
+                match fs::remove_file(file.path()) {
+                    Ok(()) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) if attempt < 2 && matches!(e.raw_os_error(), Some(32 | 33)) => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(e) => {
+                        warning = format!("对话已保存，收件文件稍后重试清理（{}）", e);
+                        break;
+                    }
+                }
+            }
         }
-        Ok(())
+        self.history.inbox_status(&warning)
     }
     fn synchronize(&self, manual: bool) -> Result<(), String> {
         if crate::local_ai::offline(&self.chat_root()?){return Ok(())}
@@ -1203,6 +1221,29 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_inbox_reads_save_once_and_clear_only_stale_cleanup_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path(), json!({})).unwrap();
+        let queue = service.root.parent().unwrap().join("conversations");
+        fs::create_dir_all(&queue).unwrap();
+        let file = queue.join("one.json");
+        let row = json!({"id":"first","session":"pet","role":"user","text":"one","at":1});
+        fs::write(&file, row.to_string()).unwrap();
+        service.history_note("outreachError","对话已保存，但无法清理收件文件。").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 { scope.spawn(|| service.ingest().unwrap()); }
+        });
+        assert!(!file.exists());
+        assert_eq!(service.status().unwrap()["document"]["conversations"], json!([row]));
+        assert!(service.history.status().unwrap()["outreachError"].as_str().unwrap_or("").is_empty());
+        service.history_note("outreachError","other").unwrap();
+        fs::write(&file, row.to_string()).unwrap();
+        assert_eq!(service.status().unwrap()["document"]["conversations"], json!([row]));
+        assert_eq!(service.history.status().unwrap()["outreachError"],"other");
+        fs::write(&file, "invalid").unwrap();
+        assert!(service.ingest().is_err() && file.exists());
+    }
     #[test]
     fn invalid_last_fragment_leaves_no_partial_turn() {
         let dir = tempfile::tempdir().unwrap();

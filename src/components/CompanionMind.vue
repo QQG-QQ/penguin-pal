@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
-import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought} from '../lib/companionBili'
+import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,hours,browse,diaryFor,schedule} from '../lib/companionBili'
 import BiliLogin from './BiliLogin.vue'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
@@ -9,6 +9,11 @@ import type {ChatRuntime,ChatView,SyncView} from '../lib/companionSync'
 const props=defineProps<{section:'model'|'memory'|'mood'|'outreach'|null;view:SyncView|null;native:boolean;allowWorkChat:boolean}>()
 const emit=defineEmits<{received:[ChatView];workChat:[boolean];sync:[SyncView]}>()
 const busy=ref(false),error=ref(''),info=ref(''),dirty=ref(false)
+const diary=computed(()=>props.view?diaryFor(props.view.document.petId):null)
+function watchNow(){
+  const view=props.view
+  if(view)void browse(view,()=>props.view?.document.petId===view.document.petId&&props.view?.document.brain?.config?.moodEnabled!==false,true)
+}
 const tab=computed(()=>props.section)
 const draft=ref(mindConfig());let original=mindConfig()
 watch(()=>props.view?.document.brain?.config,c=>{if(!dirty.value){original={...mindConfig(),...c};draft.value={...original}}},{immediate:true})
@@ -183,9 +188,28 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
     <div v-if="tab==='outreach'">
       <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>空闲时自己逛 B 站</label>
       <BiliLogin v-if="browsing&&native&&tab==='outreach'"/>
-      <small>只读浏览。按非免打扰时长均分浏览机会，间隔至少 30 分钟。离线或关闭心情时暂停。</small>
+      <template v-if="view&&browsing">
+        <p><small>{{schedule(view.document)}}</small></p>
+        <button :disabled="watching||!native||savingBrowse||!bili.videos" @click="watchNow">{{watching?'观影处理中…':'立即观看一次'}}</button>
+        <small>手动观看不计入自动额度，可在时段外使用。只读抽样分镜与可用字幕，离线、内存不足或关闭心情时暂停。</small>
+      </template>
+      <details v-if="diary">
+        <summary>本机观影记录 · {{diary.queue.length}} 条候选 · {{diary.entries.length}} 条动态</summary>
+        <small>保留最近 200 条动态。候选保留 7 天。</small>
+        <p v-for="v in diary.queue" :key="v.id">候选 · {{v.title}}<small>{{date(v.at)}} · {{v.creator}} · {{v.id}}</small></p>
+        <p v-for="(e,i) in diary.entries" :key="i">
+          <strong>{{e.status}} {{e.clip?.title}}</strong>
+          <small>{{date(e.at)}} {{e.clip?.creator}} {{e.clip?.id}} · {{e.note}}</small>
+          <small v-if="e.summary">内容 · {{e.summary}}</small>
+          <small v-if="e.thought">感想 · {{e.thought}}</small>
+          <small v-if="e.learned">收获 · {{e.learned}}</small>
+        </p>
+      </details>
       <details v-if="browsing">
         <summary>浏览与成长设置</summary>
+        <label>自动开始（小时）<input type="number" min="0" max="23" v-model.number="hours.from" @change="saveSettings"/></label>
+        <label>自动结束（小时）<input type="number" min="0" max="23" v-model.number="hours.to" @change="saveSettings"/></label>
+        <small>独立于聊天免打扰，可跨午夜，起止相同为全天。自动刷列表至少间隔 30 分钟。</small>
         <label v-for="(bounds,key) in limits" :key="key">
           {{({perDay:'每天刷几次',topN:'每次挑几条',videos:'每天最多看几条画面',frames:'每条抽几帧'})[key]}}
           <input type="number" :min="bounds[0]" :max="bounds[1]" v-model.number="bili[key]" @change="saveSettings"/>
@@ -200,6 +224,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       </details>
       <label><input type="checkbox" :checked="proactive" :disabled="busy||!native" @change="setProactive"/>空闲时主动找我聊聊</label>
       <small>冷却 {{brain?.config.cooldownMinutes??45}} 分钟，每天最多 {{brain?.config.dailyLimit??4}} 次。服务器离线时暂停自动搭话。</small>
+      <p v-if="view?.history?.inboxWarning">{{view.history.inboxWarning}}</p>
       <p v-if="view?.history?.outreachError" class="error" role="alert">{{view.history.outreachError}}</p>
       <p role="status">{{view?.history?.outreachStatus||'等待下一轮检查'}}<br/><small>下一次随机机会：{{date(brain?.nextCheckAt??0)}} · 连续随机未命中 {{brain?.misses??0}} 次</small></p>
       <div class="buttons"><button :disabled="rehearsing||!native" @click="rehearse">{{rehearsing?'正在演练…':'演练一次（不发话）'}}</button><button :disabled="busy||!native" @click="outreach">{{manualPending?'已提交真发':'真发一次（跳过等待）'}}</button><button v-if="manualPending" @click="cancelOutreach">取消本轮真发</button></div>

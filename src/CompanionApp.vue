@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
-import {browse,paused,setBrowsing} from './lib/companionBili'
+import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
@@ -51,15 +51,22 @@ async function visualTick(){
 }
 const chatGate=()=>({busy:pressed,working:busy.value&&!state.value.preferences.allowWorkChat,quiet:state.value.preferences.quiet||menu.value||safeMode.value,fullscreen:fullscreen.value,visible:visible.value&&!dockHidden.value,scene:currentScene()})
 function receiveChat(value:ChatView){receiveSync(value.status);chatSession.value=value.session;if(value.reply){const line=value.reply.length>180?value.reply.slice(0,177)+'…':value.reply;if(value.manual!==false||!proactiveKnock(line))talk(line,value.manual===true)}}
-function browseTick(){
+async function browseTick(){
   const view=syncView.value
-  if(!view||previewGreeting.value)return
-  void browse(view,()=>{
+  browseClock.value=Date.now()
+  if(!view||previewGreeting.value||!browsing.value)return
+  function reason(){
     const gate=chatGate(),latest=syncView.value
-    return !disposed&&latest?.document.petId===view.document.petId&&gate.visible&&!gate.quiet&&!gate.fullscreen&&
-      !gate.busy&&gate.scene==='idle'&&!chatOpen.value&&!musicScene.value.showing&&context.value!=='video'&&
-      (latest.mode==='local'||latest.active)&&!paused(latest.document,new Date().getHours())
-  })
+    if(disposed||!latest||latest.document.petId!==view?.document.petId)return '桌宠状态已变化'
+    if(paused(latest.document,new Date().getHours()))return '当前不在观影时段或心情已关闭'
+    if(!gate.visible||gate.fullscreen)return '桌宠隐藏或全屏中'
+    if(safeMode.value||state.value.preferences.quiet)return '安全模式或安静陪伴中'
+    if(menu.value||chatOpen.value)return '关闭面板后可自动观看'
+    if(gate.busy||gate.working||gate.scene!=='idle'||musicScene.value.showing||context.value==='video')return '等待桌面空闲'
+    return ''
+  }
+  blockReason.value=await checkBlock()||reason()
+  if(!blockReason.value)await browse(view,()=>!reason())
 }
 async function chatTick(){if(!native||disposed||previewGreeting.value)return;try{receiveChat(await invoke<ChatView>('companion_chat',{action:'tick',payload:chatGate()}))}catch{/* Manual chat shows connection errors. */}}
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
@@ -589,7 +596,7 @@ onMounted(async()=>{
       const loaded=await invoke<CompanionState>('companion_load');state.value=recoverNeeds(loaded,Date.now());
       receiveSync(await invoke<SyncView>('companion_sync',{action:'status',payload:null}))
       void syncTick();syncTimer=window.setInterval(()=>{void syncTick()},15000)
-      void setBrowsing()
+      void setBrowsing().then(browseTick)
       chatTimer=window.setInterval(()=>{void chatTick();browseTick()},15000)
       if(!previewGreeting.value){void visualTick();visualTimer=window.setInterval(()=>{void visualTick()},2500)}
       if(loaded.preferences.animationPack!==state.value.preferences.animationPack)await invoke('companion_save',{state:JSON.parse(JSON.stringify(state.value))});

@@ -2,10 +2,11 @@ import {ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import type {SyncView} from './companionSync'
 
-type Clip={id:string;cid:number;title:string;category:string}
+type Clip={id:string;cid:number;creator?:string;title:string;category:string}
 const topics=['动物','自然','美食','旅行','手工','科普','科技','数码','运动','游戏','动画','舞蹈','搞笑','绘画']
 export const browsing=ref(false),browseNote=ref(''),savingBrowse=ref(false)
-let session=0, running=false
+let session=0
+export const watching=ref(false),blockReason=ref(""),clock=ref(Date.now())
 const call=<T>(action:string,payload:unknown=null)=>invoke<T>('companion_chat',{action,payload})
 
 export async function setBrowsing(value?:boolean){
@@ -14,7 +15,10 @@ export async function setBrowsing(value?:boolean){
   const token=++session
   browsing.value=false
   try{
-    if(value===undefined)preferences.value=settings(JSON.parse(localStorage.getItem(settingsKey)??"{}"))
+    if(value===undefined){
+      preferences.value=settings(JSON.parse(localStorage.getItem(settingsKey)??"{}"))
+      hours.value=readHours(JSON.parse(localStorage.getItem(hoursKey)??"{}"))
+    }
     const enabled=await call<boolean>(value===undefined?'biliStatus':'biliSet',value)
     if(token!==session)return
     browsing.value=enabled
@@ -60,6 +64,8 @@ export const preferences=ref(settings())
 export function saveSettings(){
   preferences.value=settings(preferences.value)
   localStorage.setItem(settingsKey,JSON.stringify(preferences.value))
+  hours.value=readHours(hours.value)
+  localStorage.setItem(hoursKey,JSON.stringify(hours.value))
   session++
 }
 export function gapMinutes(start:number,end:number,perDay:number){
@@ -101,12 +107,19 @@ export async function sampleClip(shot:Sheet,active:()=>boolean){
 export function paused(doc:SyncView['document'],hour:number){
   const cfg=doc.brain?.config
   if(cfg?.moodEnabled===false)return true
-  const start=cfg?.quietStart??22,end=cfg?.quietEnd??8
+  const {to:start,from:end}=hours.value
   return start>end?hour>=start||hour<end:hour>=start&&hour<end
 }
 
+const hoursKey='penguin-bili-hours'
+function readHours(raw?:{from?:number;to?:number}){
+  const hour=(v:unknown,d:number)=>typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=23?v:d
+  return {from:hour(raw?.from,8),to:hour(raw?.to,22)}
+}
+export const hours=ref(readHours())
+type Entry={at:number;status:'已分析'|'已看分镜'|'中断'|'浏览';note:string;clip?:Picked;frames?:number;summary?:string;thought?:string;learned?:string}
 type Picked=Clip&{topic:string;at:number}
-type Journal={day:string;count:number;rounds:number;last:number;seen:string[];queue:Picked[]}
+type Journal={entries:Entry[];retry?:number;day:string;count:number;rounds:number;last:number;seen:string[];queue:Picked[]}
 let lastRequest=0
 async function paced<T>(action:string,payload:unknown,active:()=>boolean){
   const delay=lastRequest+800+Math.random()*500-Date.now()
@@ -116,7 +129,7 @@ async function paced<T>(action:string,payload:unknown,active:()=>boolean){
   return call<T>(action,payload)
 }
 
-type Impression={feeling:string;vision:boolean;stance?:string;thought?:string}
+type Impression={summary?:string;learned?:string;feeling:string;vision:boolean;stance?:string;thought?:string}
 type Judgement={topic:string;stance:string;stage:string;source:string;reason:string;at:number}
 export function judgements(doc:SyncView['document']){
   const latest=new Map<string,Judgement>()
@@ -148,67 +161,152 @@ function rememberThought(doc:SyncView['document'],reason:string,thought:string){
   localStorage.setItem(key,JSON.stringify({...Object.fromEntries(keep),[reason]:thought}))
 }
 
-async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean){
-  const shot=await paced<Sheet>('biliClip',{id:clip.id,cid:clip.cid,frames:preferences.value.frames},active)
-  if(!active())return
-  const {pace,image}=await sampleClip(shot,active)
-  if(!active())return
-  const previous=judgements(doc).get(clip.topic)
-  const opinion=await call<Impression|{deferred:true}|null>('biliImpression',{
-    subtitles:shot.subtitles?.join('\n')??'',
-    previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
-    image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
-  }).catch(()=>null)
-  if(!active()||(opinion&&'deferred' in opinion))return
-  await call('biliReady')
-  if(!active())return
-  const feeling=opinion?.feeling
-  const revision=reflect(previous,opinion,clip.id)
-  const reason=['B站片段',clip.topic,pace,feeling,revision].filter(Boolean).join(' · ')
-  await invoke('companion_sync',{action:'mood',payload:{delta:feeling&&feeling!=='喜欢'?0:0.5,reason}})
-  if(revision&&opinion?.thought)rememberThought(doc,reason,opinion.thought)
-  return reason+' · '+(shot.subtitleStatus??'无字幕')+' · '+shot.frames.length+' 帧 · '+(opinion?.vision?'视觉模型':opinion?'文本模型':'画面节奏')+' · '+clip.title
+
+const revision=ref(0)
+export function journal(id:string,now=Date.now()):Journal{
+  void revision.value
+  let state:Journal
+  try{state=JSON.parse(localStorage.getItem('penguin-bili-'+id)??'{}')}catch{throw Error('本机浏览记录无效')}
+  if(!state||typeof state!=='object'||Array.isArray(state)||[state.queue,state.entries,state.seen].some(v=>v!=null&&!Array.isArray(v)))throw Error('本机浏览记录无效')
+  const day=new Date(now).toDateString()
+  if(state.day!==day)Object.assign(state,{day,count:0,rounds:0})
+  state.rounds??=0
+  state.seen??=[]
+  state.entries??=[]
+  state.queue=(state.queue??[]).filter((v:Picked)=>now-v.at<7*86400000)
+  return state
 }
 
-export async function browse(view:SyncView,available:()=>boolean){
-  if(!browsing.value||running||!available())return
+function nextList(state:Journal){
+  const {to,from}=hours.value
+  return (state.last||0)+gapMinutes(to,from,preferences.value.perDay)*60000
+}
+
+export function diaryFor(id:string){
+  try{return journal(id)}catch{return null}
+}
+
+export function schedule(doc:SyncView['document'],now=clock.value){
+  if(!browsing.value)return '浏览已关闭'
+  if(doc.brain?.config?.moodEnabled===false)return '心情已关闭'
+  const {perDay,videos}=preferences.value
+  if(!perDay)return '每日浏览次数为 0，自动浏览已暂停'
+  const state=diaryFor(doc.petId)
+  if(!state)return "本机浏览记录无效"
+  const queued=videos>0&&state.queue.length>0
+  const tomorrow=new Date(now)
+  tomorrow.setHours(24,0,0,0)
+  const limit=videos>0&&state.count>=videos||!queued&&state.rounds>=perDay
+  const next=new Date(Math.max(now,state.retry||0,limit?tomorrow.getTime():0,queued?0:nextList(state)))
+  if(paused(doc,next.getHours())){
+    if(next.getHours()>=hours.value.from)next.setDate(next.getDate()+1)
+    next.setHours(hours.value.from,0,0,0)
+  }
+  const when=next.getTime()===now?'空闲即可开始':next.toLocaleString()
+  return [blockReason.value,limit?'今日额度已用完':'',videos?'自动观影':'仅浏览列表','下次机会 · '+when].filter(Boolean).join(' · ')
+}
+
+export async function checkBlock(){
+  try{return await call<string>('biliBlock')||''}catch(e){return String(e)}
+}
+
+// Keep titles and model prose out of synced conversation history, tool plans and cloud requests.
+export function recall(id:string,input:string){
+  const q=input.replace(/\s/g,'')
+  if(!/b站|哔哩哔哩|bilibili/i.test(q)||!/(看|刷|逛|观影|观看记录)/.test(q)||
+    !/(什么|哪些|啥|过吗|了吗|视频吗|看了没|看过没|看没看|看过的|看了的|有没有|记录|历史|没看|学到|感受|看法)/.test(q)||
+    /帮我|搜索|打开|推荐|代码|插件|我的|怎么|为什么|下载|去看一下/.test(q))return
+  const state=journal(id)
+  const day=new Date()
+  if(q.includes('昨天'))day.setDate(day.getDate()-1)
+  const rows=state.entries.filter(e=>e.clip&&['已分析','已看分镜'].includes(e.status)&&
+    (!/今天|昨天/.test(q)||new Date(e.at).toDateString()===day.toDateString()))
+  if(!rows.length)return '这段时间没有可核实的 B 站观影记录。'+(state.queue.length?'目前有 '+state.queue.length+' 条候选，还没看完。':'')
+  return '我看的是抽样分镜和可用字幕。最近的记录有\n'+rows.slice(0,5).map(e=>
+    [new Date(e.at).toLocaleString()+' 《'+e.clip!.title+'》',e.clip!.creator,e.clip!.id,e.note,e.summary,e.thought,e.learned].filter(Boolean).join(' · ')).join('\n')
+}
+
+async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,manual:boolean){
+  browseNote.value='正在读取分镜 · '+clip.title
+  const shot=await paced<Sheet>('biliClip',{id:clip.id,cid:clip.cid,frames:preferences.value.frames},active)
+  if(!active())throw Error('暂停观看')
+  const {pace,image}=await sampleClip(shot,active)
+  if(!active())throw Error('暂停观看')
+  browseNote.value='正在本机分析 · '+clip.title
+  const previous=judgements(doc).get(clip.topic)
+  const opinion=await call<Impression|{deferred:true;reason?:string}|null>('biliImpression',{
+    subtitles:shot.subtitles?.join('\n')??'',manual,
+    previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
+    image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
+  })
+  if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'前台任务优先，稍后重试')
+  await call('biliReady')
+  if(!active())throw Error('暂停观看')
+  const feeling=opinion?.feeling
+  const change=reflect(previous,opinion,clip.id)
+  const reason=['B站片段',clip.topic,pace,feeling,change].filter(Boolean).join(' · ')
+  const analyzed=!!(opinion?.summary||opinion?.thought||opinion?.learned)
+  const note=[pace,shot.subtitleStatus??'无字幕',shot.frames.length+' 帧',analyzed?(opinion?.vision?'视觉模型':'文本模型'):'仅提取节奏，未获得有效内容分析',feeling].filter(Boolean).join(' · ')
+  const entry:Entry={at:Date.now(),clip,status:analyzed?'已分析':'已看分镜',frames:shot.frames.length,note,
+    summary:opinion?.summary,thought:opinion?.thought,learned:opinion?.learned}
+  return {entry,reason,change,feeling}
+}
+
+export async function browse(view:SyncView,available:()=>boolean,manual=false){
+  if(!browsing.value||watching.value||!available())return
   const doc=view.document,token=session,key='penguin-bili-'+doc.petId
   const active=()=>token===session&&browsing.value&&available()
   const pref=settings(preferences.value)
-  running=true
+  watching.value=true
   try{
-    const now=Date.now(),day=new Date(now).toDateString()
-    const state:Journal=JSON.parse(localStorage.getItem(key)??'{}')
-    if(!state||typeof state!=='object'||Array.isArray(state))throw Error('本机浏览记录无效')
-    if(state.day!==day)Object.assign(state,{day,count:0,rounds:0})
-    state.rounds??=0
-    state.seen??=[]
-    state.queue=(state.queue??[]).filter(v=>now-v.at<7*86400000)
-    const save=()=>localStorage.setItem(key,JSON.stringify(state))
-    const cfg=doc.brain?.config
-    const gap=gapMinutes(cfg?.quietStart??22,cfg?.quietEnd??8,pref.perDay)
-    if(state.rounds<pref.perDay&&(!state.last||now-state.last>=gap*60000)){
-      state.last=now
-      save()
-      const list=await paced<Clip[]>('biliList',null,active)
-      if(!active())return
-      const picks=rankClips(list,doc,[...state.seen,...state.queue.map(v=>v.id)]).slice(0,pref.topN)
-      if(picks.length){
-        state.rounds++
-        state.queue.push(...picks.map(({id,cid,title,category,topic})=>({id,cid,title,category,topic,at:now})))
-        save()
-        browseNote.value='这次刷到 '+picks.length+' 条，尚未观看'
-      }else browseNote.value='暂时没找到感兴趣的新视频'
+    const now=Date.now(),state=journal(doc.petId,now)
+    const save=(entry?:Entry)=>{
+      if(entry)state.entries=[entry,...state.entries].slice(0,200)
+      localStorage.setItem(key,JSON.stringify(state))
+      revision.value++
     }
-    if(!pref.perDay||state.count>=pref.videos||!state.queue.length)return
-    const clip=state.queue.shift()!
-    save()
-    const note=await watchOne(clip,doc,active)
-    if(!note){state.queue.unshift(clip);save();return}
-    state.seen=[clip.id,...state.seen].slice(0,40)
-    state.count++
-    save()
-    if(active())browseNote.value=note
+    if(doc.brain?.config?.moodEnabled===false){browseNote.value='心情已关闭';return}
+    if(manual){
+      if(!pref.videos){browseNote.value='每日观看设为 0，仅浏览列表';return}
+      const block=await checkBlock()
+      if(block){browseNote.value=block;return}
+      if(!active())return
+    }else if(!pref.perDay||now<(state.retry||0)||pref.videos&&state.count>=pref.videos)return
+    let clip:Picked|undefined
+    try{
+      if(manual?!state.queue.length:state.rounds<pref.perDay&&now>=nextList(state)){
+        browseNote.value='正在浏览 B 站热门列表'
+        if(!manual)state.last=now
+        save()
+        const list=await paced<Clip[]>('biliList',null,active)
+        if(!active())throw Error('暂停选片')
+        const picks=rankClips(list,doc,[...state.seen,...state.queue.map(v=>v.id)]).slice(0,pref.topN)
+        if(!manual)state.rounds++
+        state.queue.push(...picks.map(({id,cid,title,creator,category,topic})=>({id,cid,title,creator,category,topic,at:now})))
+        browseNote.value='浏览 '+list.length+' 条，新增 '+picks.length+' 条候选'
+        save({at:now,status:'浏览',note:browseNote.value})
+      }
+      if(!pref.videos||!state.queue.length)return
+      clip=state.queue[0]
+      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual)
+      if(!active())throw Error('暂停观看')
+      state.queue.shift()
+      state.seen=[clip.id,...state.seen].slice(0,40)
+      if(!manual)state.count++
+      state.retry=0
+      save(entry)
+      browseNote.value=entry.status+' · '+clip.title+' · '+entry.note
+      try{
+        if(change&&entry.thought)rememberThought(doc,reason,entry.thought)
+        await invoke('companion_sync',{action:'mood',payload:{delta:feeling&&feeling!=='喜欢'?0:0.5,reason}})
+      }catch{browseNote.value+=' · 本机记录已保存，心情更新失败'}
+    }catch(e){
+      if(!manual&&!clip&&token===session)state.last=0
+      if(clip&&state.queue.length>1)state.queue.push(state.queue.shift()!)
+      state.retry=Date.now()+120000
+      save({at:Date.now(),status:'中断',clip,note:String(e)})
+      throw e
+    }
   }catch(e){if(token===session)browseNote.value=String(e)}
-  finally{running=false}
+  finally{watching.value=false}
 }

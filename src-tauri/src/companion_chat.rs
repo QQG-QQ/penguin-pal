@@ -931,7 +931,10 @@ pub async fn companion_chat(
     if action == "biliImpression" {
         return tauri::async_runtime::spawn_blocking(move || {
             let deferred = json!({"deferred":true});
-            if chat.started.elapsed() < STARTUP_GRACE || crate::local_ai::memory_pressure() { return Ok(deferred); }
+            if data["manual"] != true && chat.started.elapsed() < STARTUP_GRACE {
+                return Ok(json!({"deferred":true,"reason":"启动后两分钟内暂停自动分析"}));
+            }
+            if crate::local_ai::memory_pressure() { return Ok(json!({"deferred":true,"reason":"可用内存不足"})); }
             let Some(_slot) = chat.scheduler.try_learning("B 站观影分析") else { return Ok(deferred) };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
