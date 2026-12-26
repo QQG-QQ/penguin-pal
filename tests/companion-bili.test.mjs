@@ -157,7 +157,7 @@ test('preempted analysis keeps the clip queued and does not change mood or quota
   await api.setBrowsing(true)
   await api.browse({document:doc},()=>true)
   const journal=JSON.parse(store.get('penguin-bili-pet'))
-  assert.deepEqual(calls,['biliSet','biliClip','biliBlock','biliImpression'])
+  assert.deepEqual(calls,['biliSet','biliClip','biliBlock','biliImpression','biliEnd'])
   assert.deepEqual(journal.queue,[clip])
   assert.deepEqual(journal.seen,[])
   assert.equal(journal.count,0)
@@ -384,4 +384,21 @@ test('lost source after restart uses fresh candidates, never credits the unavail
   await api.browse({document:doc},()=>true)
   assert.deepEqual(tried,list.map(v=>v.id))
   assert.deepEqual(api.journal('pet').seen,[list[1].id])
+})
+
+test('show the actual blocking task and release the viewing slot after interruption',async()=>{
+  const calls=[]
+  const {api}=load(async(_,req)=>{
+    calls.push(req.action)
+    if(req.action==='biliList')return [list[0]]
+    if(req.action==='biliClip')return {video:{start:0,end:30000,total:30000},subtitles:[],subtitleStatus:'无字幕'}
+    if(req.action==='biliImpression')return {deferred:true,reason:'等待回复聊天结束，观影暂停'}
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  await api.browse({document:doc},()=>true,true)
+  assert.match(api.browseNote.value,/等待回复聊天结束.*将自动续看/)
+  assert.equal(api.continuing.value.id,list[0].id)
+  assert.equal(calls.at(-1),'biliEnd')
+  assert.equal(api.journal('pet').count,0)
 })

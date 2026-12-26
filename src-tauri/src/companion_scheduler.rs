@@ -15,6 +15,8 @@ pub enum Task {
     Reply,
     Manual,
     Interactive,
+    ManualVideo,
+    AutoVideo,
     Automatic,
     Learning,
 }
@@ -23,8 +25,10 @@ impl Task {
         match self {
             Self::Reply => 0,
             Self::Manual | Self::Interactive => 1,
-            Self::Automatic => 2,
-            Self::Learning => 3,
+            Self::ManualVideo => 2,
+            Self::AutoVideo => 3,
+            Self::Automatic => 4,
+            Self::Learning => 5,
         }
     }
 }
@@ -37,6 +41,7 @@ struct Entry {
 }
 #[derive(Default)]
 struct State {
+    video_until: Option<Instant>,
     sequence: u64,
     active: Option<Entry>,
     waiting: VecDeque<Entry>,
@@ -52,6 +57,8 @@ pub struct Scheduler(Arc<Shared>);
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     active: Option<Task>,
+    active_label: Option<&'static str>,
+    video_waiting: bool,
     queued_manual: bool,
     queued: usize,
     cancelling: bool,
@@ -71,14 +78,40 @@ impl Drop for Running {
         }
     }
 }
+impl State {
+    fn viewing(&self) -> bool {
+        self.video_until.is_some_and(|until| Instant::now() < until)
+    }
+}
+
 impl Scheduler {
+    // Keep background jobs out of gaps during download, decoding and speech recognition.
+    // A lost WebView cannot leave the scheduler blocked indefinitely.
+    pub fn video_session(&self, active: bool) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.video_until = active.then(|| Instant::now() + Duration::from_secs(240));
+            self.0.changed.notify_all();
+        }
+    }
+    pub fn viewing(&self) -> bool {
+        self.0.state.lock().is_ok_and(|s| s.viewing())
+    }
+    pub fn blocker(&self) -> Option<&'static str> {
+        let s = self.0.state.lock().ok()?;
+        let active = s.active.as_ref().filter(|e| !matches!(e.task, Task::ManualVideo | Task::AutoVideo));
+        active.or_else(|| s.waiting.iter().filter(|e| !e.cancelled.load(Ordering::Acquire))
+            .min_by_key(|e| e.task.priority())).map(|e| e.label)
+    }
+
     fn entry(state: &mut State, task: Task) -> Entry {
         state.sequence += 1;
         Entry {
             id: state.sequence,
             task,
             label: match task {
-                Task::Reply => "另一条聊天",
+                Task::Reply => "回复聊天",
+                Task::ManualVideo => "手动观影分析",
+                Task::AutoVideo => "自动观影分析",
                 Task::Manual => "手动搭话",
                 Task::Interactive => "手动请求",
                 Task::Automatic => "自动搭话",
@@ -133,7 +166,7 @@ impl Scheduler {
     }
     fn try_named(&self, task: Task, label: Option<&'static str>) -> Option<Running> {
         let mut state = self.0.state.lock().ok()?;
-        if state.active.is_some() || !state.waiting.is_empty() {
+        if state.active.is_some() || !state.waiting.is_empty() || (state.viewing() && matches!(task, Task::Automatic | Task::Learning)) {
             return None;
         }
         let mut entry = Self::entry(&mut state, task);
@@ -160,8 +193,15 @@ impl Scheduler {
         }
     }
     pub fn interactive_waiting(&self) -> bool {
-        self.0.state.lock().is_ok_and(|state|state.waiting.iter().any(|entry|
-            entry.task.priority() < Task::Automatic.priority() && !entry.cancelled.load(Ordering::Acquire)))
+        self.0.state.lock().is_ok_and(|state| {
+            let active = state.active.as_ref().map(|e| e.task);
+            let background = matches!(active, Some(Task::Learning | Task::Automatic));
+            (background && state.viewing()) || state.waiting.iter().any(|entry| {
+                !entry.cancelled.load(Ordering::Acquire)
+                    && (entry.task.priority() < Task::ManualVideo.priority()
+                        || (background && matches!(entry.task, Task::ManualVideo | Task::AutoVideo)))
+            })
+        })
     }
     pub fn manual_cancelled(&self) -> bool {
         self.0
@@ -178,6 +218,8 @@ impl Scheduler {
         let state = self.0.state.lock().map_err(|_| "陪伴调度暂不可用。")?;
         Ok(Status {
             active: state.active.as_ref().map(|e| e.task),
+            active_label: state.active.as_ref().map(|e| e.label),
+            video_waiting: state.waiting.iter().any(|e| matches!(e.task, Task::ManualVideo | Task::AutoVideo)),
             queued_manual: state
                 .waiting
                 .iter()
@@ -253,6 +295,36 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(3));
             std::thread::yield_now();
         }
+    }
+    #[test]
+    fn viewing_preempts_history_across_segments_but_chat_still_wins() {
+        let scheduler = Scheduler::default();
+        let learning = scheduler.try_learning("历史聊天整理").unwrap();
+        scheduler.video_session(true);
+        assert!(scheduler.interactive_waiting());
+        assert_eq!(scheduler.blocker(), Some("历史聊天整理"));
+        let auto = scheduler.reserve(Task::AutoVideo).unwrap();
+        let manual = scheduler.reserve(Task::ManualVideo).unwrap();
+        assert!(scheduler.status().unwrap().video_waiting);
+        drop(learning);
+        let video = manual.wait(Duration::from_secs(1)).unwrap();
+        assert!(!scheduler.interactive_waiting());
+        let reply = scheduler.reserve(Task::Reply).unwrap();
+        assert!(scheduler.interactive_waiting());
+        assert_eq!(scheduler.blocker(), Some("回复聊天"));
+        drop(video);
+        drop(reply.wait(Duration::from_secs(1)).unwrap());
+        drop(auto.wait(Duration::from_secs(1)).unwrap());
+        assert!(scheduler.try_learning("历史聊天整理").is_none());
+        assert!(scheduler.try_acquire(Task::Automatic).is_none());
+        scheduler.video_session(false);
+        assert!(scheduler.try_learning("历史聊天整理").is_some());
+    }
+    #[test]
+    fn expired_video_session_releases_background_tasks() {
+        let scheduler = Scheduler::default();
+        scheduler.0.state.lock().unwrap().video_until = Some(Instant::now());
+        assert!(scheduler.try_acquire(Task::Learning).is_some());
     }
     #[test]
     fn manual_waits_for_current_learning_and_prevents_next_batch() {

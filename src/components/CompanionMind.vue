@@ -45,8 +45,9 @@ const recalledExperiences=ref<{gist:string;vague:boolean}[]>([])
 const personality=computed(()=>{const raw=(props.view?.document.pet as any)?.personality??'gentle';return ({gentle:'温和',cheerful:'开朗',happy:'开朗',tsundere:'傲娇'} as Record<string,string>)[raw]??raw})
 const query=ref(''),filter=ref('all'),order=ref('new'),recall=ref<any>(),preview=ref<any>()
 const rehearsing=ref(false),manualPending=ref(false),runtime=ref<ChatRuntime>()
-const taskNames={reply:'回复聊天',manual:'准备手动气泡',interactive:'处理手动请求',automatic:'准备主动气泡',learning:'后台整理记忆'}
-const progress=computed(()=>runtime.value?.cancelling?'已取消，等待当前生成收尾':runtime.value?.queuedManual?`${runtime.value.active?taskNames[runtime.value.active]:'等待调度'}中，手动搭话已排队`:runtime.value?.active?`正在${taskNames[runtime.value.active]}…`:manualPending.value?'手动搭话已提交，等待调度':'')
+const taskNames={manualVideo:'手动观影分析',autoVideo:'自动观影分析',reply:'回复聊天',manual:'准备手动气泡',interactive:'处理手动请求',automatic:'准备主动气泡',learning:'后台整理记忆'}
+const activeTask=computed(()=>runtime.value?.activeLabel||(runtime.value?.active?taskNames[runtime.value.active]:''))
+const progress=computed(()=>runtime.value?.cancelling?'已取消，等待当前生成收尾':runtime.value?.queuedManual?`${activeTask.value||'等待调度'}中，手动搭话已排队`:runtime.value?.active?`正在${activeTask.value}…`:manualPending.value?'手动搭话已提交，等待调度':'')
 let runtimeTimer:ReturnType<typeof setInterval>|undefined,runtimeBusy=false,mounted=false
 async function refreshRuntime(){if(!props.native||runtimeBusy)return;runtimeBusy=true;try{const value=await call('runtime');if(mounted)runtime.value=value}catch{/* The action itself reports errors. */}finally{runtimeBusy=false}}
 onMounted(()=>{mounted=true;if(props.native)void loadLlm();runtimeTimer=setInterval(()=>{if(tab.value==='outreach')void refreshRuntime()},500)})
@@ -196,6 +197,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <button @click="pauseWatch">{{watchPaused?'恢复观影':'暂停观影'}}</button>
         <small>每次点击重新刷新 B 站热门列表，按兴趣和发布时间挑选新片。手动观看不计入自动额度，可在时段外使用。逐段解码当前分 P，按画面变化提取关键帧。无字幕时尝试 Windows 本地中文听写，离线、内存不足或关闭心情时暂停。</small>
       </template>
+      <p v-if="browsing&&runtime"><small>模型任务 · {{activeTask||'空闲'}}{{runtime.videoWaiting?' · 观影等待模型':''}}{{runtime.queued?' · 排队 '+runtime.queued+' 项':''}}</small></p>
       <p v-if="watching&&watchProgress"><strong>《{{currentTitle}}》 · {{watchProgress}}</strong></p>
       <p v-else-if="!watching&&pendingVideo"><strong>{{watchPaused?'手动暂停':pendingVideo.manual?'等待自动续看':'等待观影时段'}} · 《{{pendingVideo.title}}》</strong><small v-if="pendingVideo.progress">{{label(pendingVideo.progress)}}</small></p>
       <p v-if="browseNote"><small>{{browseNote}}</small></p>

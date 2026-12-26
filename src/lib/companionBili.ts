@@ -281,7 +281,7 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
       previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
       image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
     })
-    if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'前台任务优先，稍后重试')
+    if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'观影暂停，等待模型空闲')
     if(!opinion?.vision)throw Error('完整观影需要本机 Ollama 视觉模型')
     if(!opinion.summary?.trim())throw Error('未取得有依据的分段摘要，稍后重试')
     await call('biliReady')
@@ -447,5 +447,10 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       throw e
     }
   }catch(e){if(token===session)browseNote.value=String(e)}
-  finally{watching.value=false;progress.value="";currentTitle.value=""}
+  finally{
+    if(currentTitle.value)await call('biliEnd').catch(()=>{})
+    watching.value=false
+    progress.value=''
+    currentTitle.value=''
+  }
 }

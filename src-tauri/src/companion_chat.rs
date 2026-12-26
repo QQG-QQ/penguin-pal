@@ -848,7 +848,7 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
         let _ = std::thread::Builder::new().name("reply-memory".into()).spawn(move || {
             let result=loop {
                 std::thread::sleep(Duration::from_secs(2));
-                if crate::local_ai::memory_pressure() { continue; }
+                if crate::local_ai::memory_pressure() || chat.scheduler.viewing() { continue; }
                 let attempt=(|| -> Result<(),String> {
                     let _slot=chat.scheduler.acquire(Task::Learning,Duration::from_secs(300))?;
                     let current=service.status()?;
@@ -933,14 +933,32 @@ pub async fn companion_chat(
         return tauri::async_runtime::spawn_blocking(move || bili::stream::speech(&root,data))
             .await.map_err(|_|"本地语音识别中断".to_string())?;
     }
+    if action == "biliEnd" {
+        chat.scheduler.video_session(false);
+        return Ok(Value::Null);
+    }
+    if action == "biliClip" {
+        bili::check(&service.chat_root()?)?;
+        chat.scheduler.video_session(true);
+    }
     if action == "biliImpression" {
         return tauri::async_runtime::spawn_blocking(move || {
-            let deferred = json!({"deferred":true});
+            let deferred = || {
+                let reason = if crate::local_ai::memory_pressure() {
+                    "可用内存不足，暂停观影".to_string()
+                } else {
+                    chat.scheduler.blocker().map(|label|format!("等待{label}结束，观影暂停"))
+                        .unwrap_or_else(||"模型调度切换，观影暂停".to_string())
+                };
+                json!({"deferred":true,"reason":reason})
+            };
             if data["manual"] != true && chat.started.elapsed() < STARTUP_GRACE {
                 return Ok(json!({"deferred":true,"reason":"启动后两分钟内暂停自动分析"}));
             }
             if crate::local_ai::memory_pressure() { return Ok(json!({"deferred":true,"reason":"可用内存不足"})); }
-            let Some(_slot) = chat.scheduler.try_learning("B 站观影分析") else { return Ok(deferred) };
+            chat.scheduler.video_session(true);
+            let task = if data["manual"] == true { Task::ManualVideo } else { Task::AutoVideo };
+            let Ok(_slot) = chat.scheduler.acquire(task, Duration::from_secs(8)) else { return Ok(deferred()) };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
                 "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),4000),
@@ -950,7 +968,7 @@ pub async fn companion_chat(
                 "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
                 "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}),
                 |_| Ok(()), Some(&chat.scheduler)) {
-                Err(e) if e == YIELDED => Ok(deferred),
+                Err(e) if e == YIELDED => Ok(deferred()),
                 result => result,
             }
         }).await.map_err(|_| "观影分析中断".to_string())?;

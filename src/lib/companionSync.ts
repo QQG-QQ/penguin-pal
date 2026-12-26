@@ -11,7 +11,7 @@ export interface SyncDocument {
   social?:{enabled:boolean;proactive:boolean;analyzed:string[];lastOutreachAt:number;lastResponseAt:number;unanswered:number;lastTopic:string;reservation:string;reservedUntil:number;day:number;sentToday:number}
 }
 export interface ChatView {status:SyncView;session:string;reply:string|null;manual?:boolean;preview?:any}
-export interface ChatRuntime {active:'reply'|'manual'|'interactive'|'automatic'|'learning'|null;queuedManual:boolean;queued:number;cancelling:boolean}
+export interface ChatRuntime {active:'reply'|'manual'|'interactive'|'automatic'|'learning'|'manualVideo'|'autoVideo'|null;activeLabel?:string;videoWaiting?:boolean;queuedManual:boolean;queued:number;cancelling:boolean}
 export interface HistoryStatus {archived:number;pending:number;processed:number;files:number;pendingFiles:number;pendingDirectories:number;fileErrors:number;lastScan?:string;lastLearn?:string;scanError?:string;learningError?:string;inboxWarning?:string;outreachError?:string;outreachStatus?:string;recallReport?:string;invalidLines?:string;oversizedLines?:string}
 export interface Reflection {
   scene:CompanionScene
