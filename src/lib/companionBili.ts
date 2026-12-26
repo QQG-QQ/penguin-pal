@@ -154,12 +154,12 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean)
   const {pace,image}=await sampleClip(shot,active)
   if(!active())return
   const previous=judgements(doc).get(clip.topic)
-  const opinion=await call<Impression|null>('biliImpression',{
+  const opinion=await call<Impression|{deferred:true}|null>('biliImpression',{
     subtitles:shot.subtitles?.join('\n')??'',
     previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
     image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
   }).catch(()=>null)
-  if(!active())return
+  if(!active()||(opinion&&'deferred' in opinion))return
   await call('biliReady')
   if(!active())return
   const feeling=opinion?.feeling

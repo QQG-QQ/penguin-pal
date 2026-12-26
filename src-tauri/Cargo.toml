@@ -1,6 +1,6 @@
 [package]
 name = "penguin-pal"
-version = "1.10.1"
+version = "1.10.2"
 description = "AI Desktop Pet Assistant"
 authors = ["PenguinPal Team"]
 license-file = "../LICENSE"

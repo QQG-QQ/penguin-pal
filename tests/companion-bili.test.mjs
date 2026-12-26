@@ -4,12 +4,12 @@ import {readFileSync} from 'node:fs'
 import ts from 'typescript'
 import {contextFor,metered} from '../src-tauri/resources/companion/chat-engine.mjs'
 
-function load(invoke=()=>{}){
+function load(invoke=()=>{},dom={}){
   const code=readFileSync(new URL('../src/lib/companionBili.ts',import.meta.url),'utf8')
   const js=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   const api={},store=new Map()
   const storage={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)}
-  new Function('exports','require','localStorage',js)(api,()=>({invoke,ref:value=>({value})}),storage)
+  new Function('exports','require','localStorage','document','Image',js)(api,()=>({invoke,ref:value=>({value})}),storage,dom.document,dom.Image)
   return {api,store}
 }
 const list=['自然','游戏'].map((category,i)=>({category,cid:i+1,id:'video'+i,title:category}))
@@ -134,4 +134,26 @@ test('opinions require new evidence, support revision and stay out of user facts
   assert.equal(contextFor(d).viewing.at(-1).stage,'修正看法')
   assert.deepEqual(contextFor(d).memories,[])
   assert.equal(api.reflect(undefined,{...opinion,feeling:'不感兴趣'},'BV0000000009'),undefined)
+})
+
+test('preempted analysis keeps the clip queued and does not change mood or quota',async()=>{
+  const calls=[]
+  const {api,store}=load(async (_,req)=>{
+    calls.push(req.action)
+    if(req.action==='biliClip')return {sheets:['x'],cols:2,width:1,height:1,frames:[[0,0],[0,1]]}
+    if(req.action==='biliImpression')return {deferred:true}
+    return req.payload
+  },{
+    document:{createElement:()=>({getContext:()=>({drawImage(){},getImageData:()=>({data:[0,1,2,3]})}),toDataURL:()=>'data:,pic'})},
+    Image:class {naturalWidth=2;naturalHeight=1;async decode(){}}
+  })
+  const clip={...list[0],topic:'自然',at:Date.now()}
+  store.set('penguin-bili-pet',JSON.stringify({day:new Date().toDateString(),count:0,rounds:1,queue:[clip]}))
+  await api.setBrowsing(true)
+  await api.browse({document:doc},()=>true)
+  const journal=JSON.parse(store.get('penguin-bili-pet'))
+  assert.deepEqual(calls,['biliSet','biliClip','biliImpression'])
+  assert.deepEqual(journal.queue,[clip])
+  assert.deepEqual(journal.seen,[])
+  assert.equal(journal.count,0)
 })

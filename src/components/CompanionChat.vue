@@ -121,7 +121,7 @@ function send(queue=false){
       <article v-if="activeJob&&state.live?.preview" class="assistant"><b>{{petName}}</b><p>{{state.live.preview}}</p></article>
       <article v-if="job" class="pc-result">
         <details :key="job.id" :open="activeJob">
-        <summary>{{activeJob?(state.live?.phase||labels[job.state]):'执行过程'}}<span v-if="job.steps.length"> · {{job.steps.length}} 步</span>{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
+        <summary>{{activeJob?(state.waitingFor?'等待模型 · '+state.waitingFor+'进行中':state.live?.phase||labels[job.state]):'执行过程'}}<span v-if="job.steps.length"> · {{job.steps.length}} 步</span>{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
         <b>{{job.model||job.provider}}{{job.size?' · 窗口 '+job.size:''}}</b>
         <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
         <small v-if="job.diagnosticError">诊断记录保存失败</small>

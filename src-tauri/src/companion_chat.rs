@@ -220,10 +220,16 @@ async fn deepseek_models(llm: &crate::companion_llm::LlmConfig) -> Result<Value,
     Ok(json!({"models": models, "defaultModel": default, "source": "api"}))
 }
 
+const YIELDED: &str = "后台任务已让出模型";
+const STARTUP_GRACE: Duration = Duration::from_secs(120);
+
 fn bridge(service: &Service, request: Value) -> Result<Value, String> {
     bridge_progress(service, request, |_| {}, None)
 }
 fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnMut(Value), background: Option<&Scheduler>) -> Result<Value, String> {
+    if background.is_some_and(Scheduler::interactive_waiting) {
+        return Err(YIELDED.into());
+    }
     request["petSession"] = json!(pet_session(""));
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) { request["visualContext"] = crate::companion_visual::context(service); }
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) {
@@ -350,7 +356,7 @@ fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnM
                 let _=child.kill();
                 let _=child.wait();
                 let _=drain.join();
-                return Err("后台整理已让出模型".into());
+                return Err(YIELDED.into());
             }
             std::thread::sleep(Duration::from_millis(120));
         }
@@ -457,16 +463,18 @@ fn learning_due(history: &Value, now: i64) -> bool {
         .or_else(|| history["oldestPending"].as_i64().filter(|at| *at > 0));
     last.is_some_and(|at| now.saturating_sub(at) >= LEARNING_INTERVAL_MS)
 }
-fn learn_batch(service: &Service, view: &Value, automatic: bool, more: bool) -> Result<(), String> {
+fn learn_batch(service: &Service, view: &Value, background: Option<&Scheduler>, more: bool) -> Result<(), String> {
+    let automatic = background.is_some();
     if view["history"]["pending"] == 0 {
         return Ok(());
     }
     let work = || {
         let items = service.history_sources()?;
         if !items.is_empty() {
-            let output = bridge(
+            let output = bridge_progress(
                 service,
                 json!({"action":"analysis","background":automatic,"moreBatches":more,"document":view["document"],"sources":items}),
+                |_| {}, background,
             )?;
             if social(&service.status()?)?.enabled {
                 learn(service, &output, &items, true)?;
@@ -476,6 +484,7 @@ fn learn_batch(service: &Service, view: &Value, automatic: bool, more: bool) -> 
         Ok(())
     };
     let result: Result<(), String> = work();
+    if result.as_ref().err().map(String::as_str) == Some(YIELDED) { return result; }
     service.history_note(
         "learningError",
         result.as_ref().err().map(String::as_str).unwrap_or(""),
@@ -627,7 +636,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     if !manual && !social(&view)?.proactive {
         return status("主动搭话已关闭；仍可手动真发一次");
     }
-    if !manual && chat.started.elapsed() < Duration::from_secs(120) {
+    if !manual && chat.started.elapsed() < STARTUP_GRACE {
         return status("启动后先等待两分钟");
     }
     if let Some(reason) = environment_reason(chat, &initial.config, manual) {
@@ -712,14 +721,16 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
         return status("共享预约未取得，本轮未生成");
     }
     let scene = chat.scene();
-    let generated = bridge(
+    let generated = bridge_progress(
         service,
         json!({"action":"opener","background":!manual,"document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"]}),
+        |_| {}, (!manual).then_some(&chat.scheduler),
     );
     let output = match generated {
         Ok(v) => v,
         Err(e) => {
             service.record("social", json!({"type":"release","token":token}))?;
+            if e == YIELDED { return status("自动搭话已暂停，优先回复聊天"); }
             let _ = sync_if_server(service, &view);
             return Err(e);
         }
@@ -784,7 +795,7 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
 }
 fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,binding:Option<&Value>,thread:Option<&str>,summary:Option<&str>,window:Option<u64>,job:Option<&str>)->Result<Value,String>{
     if prompt.trim().is_empty() || prompt.chars().count() > 3000 { return Err("请输入 1 至 3000 字的聊天内容。".into()); }
-    let _slot=chat.scheduler.acquire(Task::Reply, Duration::from_secs(150))?;
+    let _slot=chat.scheduler.reply(None)?;
     workspace::migrate(&service.chat_root()?,&service.status()?["document"])?;
     service.record("social",json!({"type":"user","text":prompt}))?;
     let initial=service.status()?;
@@ -821,21 +832,25 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
         let enabled=social(&view)?.enabled;
         // Keep the original binding and source. Never forward this work to a changed provider.
         let _ = std::thread::Builder::new().name("reply-memory".into()).spawn(move || {
-            let result=(|| -> Result<(),String> {
+            let result=loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let _slot=chat.scheduler.acquire(Task::Learning,Duration::from_secs(300))?;
-                let current=service.status()?;
-                if current["document"]["petId"]!=view["document"]["petId"] || binding.is_none()
-                    || !current["document"]["conversations"].as_array().is_some_and(|rows|rows.iter().any(|m|m["id"]==source["id"])) {
-                    return Ok(());
-                }
-                let output=bridge_progress(&service,json!({"action":"analysis","background":true,"memoryOnly":true,"thread":"",
-                    "binding":binding,"document":current["document"],"sources":[source],"scene":scene,
-                    "learnExperiences":enabled && social(&current)?.enabled}), |_| {}, Some(&chat.scheduler))?;
-                if !enabled && social(&service.status()?)?.enabled {return Ok(());}
-                learn(&service,&output,&[source],false)?;
-                sync_if_server(&service,&current)
-            })();
+                let attempt=(|| -> Result<(),String> {
+                    let _slot=chat.scheduler.acquire(Task::Learning,Duration::from_secs(300))?;
+                    let current=service.status()?;
+                    if current["document"]["petId"]!=view["document"]["petId"] || binding.is_none()
+                        || !current["document"]["conversations"].as_array().is_some_and(|rows|rows.iter().any(|m|m["id"]==source["id"])) {
+                        return Ok(());
+                    }
+                    let output=bridge_progress(&service,json!({"action":"analysis","background":true,"memoryOnly":true,"thread":"",
+                        "binding":binding,"document":current["document"],"sources":[source],"scene":scene,
+                        "learnExperiences":enabled && social(&current)?.enabled}), |_| {}, Some(&chat.scheduler))?;
+                    if !enabled && social(&service.status()?)?.enabled {return Ok(());}
+                    learn(&service,&output,std::slice::from_ref(&source),false)?;
+                    sync_if_server(&service,&current)
+                })();
+                // The slot is dropped before another attempt. Re-check the source and binding.
+                if attempt.as_ref().err().map(String::as_str) != Some(YIELDED) { break attempt; }
+            };
             agent_runtime::memory_status(&chat,task.as_deref(),result);
         });
     }
@@ -896,13 +911,19 @@ pub async fn companion_chat(
     }
     if action == "biliImpression" {
         return tauri::async_runtime::spawn_blocking(move || {
-            let Some(_slot) = chat.scheduler.try_acquire(Task::Learning) else { return Ok(Value::Null) };
+            let deferred = json!({"deferred":true});
+            if chat.started.elapsed() < STARTUP_GRACE { return Ok(deferred); }
+            let Some(_slot) = chat.scheduler.try_learning("B 站观影分析") else { return Ok(deferred) };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
-            bridge(&service, json!({"action":"biliImpression","background":true,"image":image,
+            match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
                 "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),1000),
                 "previous":scrub(data["previous"].as_str().unwrap_or(""),160),
                 "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
-                "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}))
+                "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}),
+                |_| {}, Some(&chat.scheduler)) {
+                Err(e) if e == YIELDED => Ok(deferred),
+                result => result,
+            }
         }).await.map_err(|_| "观影分析中断".to_string())?;
     }
     if action.starts_with("bili") {
@@ -1042,12 +1063,15 @@ pub async fn companion_chat(
                 scan(&service)?;
                 view=service.status()?;
                 if !social(&view)?.enabled { return Err("请先开启自动学习。".into()); }
-                learn_batch(&service,&view,false,false)?;
+                learn_batch(&service,&view,None,false)?;
             }
             "tick"=>{
                 // Archive and learning are independent of the gate for visible proactive bubbles.
                 // A server outage leaves extracted memories in the existing durable sync queue.
                 let _=scan(&service);
+                if chat.started.elapsed() < STARTUP_GRACE {
+                    return result(&service,None);
+                }
                 if crate::companion_llm::load(&service.chat_root()?).provider=="ollama" &&
                     (crate::local_ai::background_blocked()||chat.gate.lock().map_err(|_|"状态忙")?.fullscreen){
                     return result(&service,None)
@@ -1072,7 +1096,7 @@ pub async fn companion_chat(
                     // The inference protocol accepts eight sources at once. A cycle
                     // can drain 20 queued items without waiting 30 min between chunks.
                     for pass in 0..3 {
-                        let Some(_slot) = chat.scheduler.try_acquire(Task::Learning) else {
+                        let Some(_slot) = chat.scheduler.try_learning("历史聊天整理") else {
                             break;
                         };
                         view = service.status()?;
@@ -1087,9 +1111,11 @@ pub async fn companion_chat(
                             break;
                         }
                         let more = pending > 8 && pass < 2;
-                        if learn_batch(&service, &view, true, more).is_err() {
+                        if let Err(error) = learn_batch(&service, &view, Some(&chat.scheduler), more) {
+                            // A preempted batch has no acknowledgements. Re-read it on the next idle tick.
+                            let delay = if error == YIELDED { 0 } else { 300 };
                             *chat.retry_learning_at.lock().map_err(|_| "陪伴状态忙。")? =
-                                Some(Instant::now() + Duration::from_secs(300));
+                                Some(Instant::now() + Duration::from_secs(delay));
                             break;
                         }
                         *chat.retry_learning_at.lock().map_err(|_| "陪伴状态忙。")? = None;
@@ -1203,8 +1229,10 @@ mod tests {
             ..Default::default()
         };
         crate::companion_llm::save(root.path(), &llm).unwrap();
+        let (started, ready) = std::sync::mpsc::channel();
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
+            let mut first_history=true;
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(20) {
                 let Ok((mut stream, _)) = listener.accept() else {
@@ -1250,8 +1278,21 @@ mod tests {
                     reader.read_exact(&mut buf).unwrap();
                     assert!(!String::from_utf8_lossy(&buf).contains("mock-cloud-only"));
                     let body: Value = serde_json::from_slice(&buf).unwrap();
+                    let history_request=body["messages"].to_string().contains("slow-history-source") && body["format"]["properties"].get("analyses").is_some();
+                    if history_request && first_history {
+                        first_history=false;
+                        started.send(()).unwrap();
+                        // A deliberately stalled Ollama request must disconnect on preemption.
+                        let mut byte=[0];
+                        let closed=reader.read(&mut byte);
+                        assert!(matches!(closed,Ok(0)) || closed.is_err_and(|e|matches!(e.kind(),
+                            std::io::ErrorKind::ConnectionReset|std::io::ErrorKind::ConnectionAborted)));
+                        continue;
+                    }
                     assert_eq!(body["model"], crate::local_ai::QWEN);
-                    let reply = if body["format"]["properties"].get("action").is_some(){
+                    let reply = if history_request {
+                        json!({"reply":"","topic":"","analyses":[{"sourceId":"slow-history-source","memories":[],"delta":0}]})
+                    }else if body["format"]["properties"].get("action").is_some(){
                         if body["messages"][1]["content"].as_str().unwrap().contains("demo-data"){
                             json!({"action":"answer","answer":"已回读"})
                         }else{json!({"action":"readFile","command":body["messages"][1]["content"].as_str().unwrap().lines().last().unwrap()})}
@@ -1266,6 +1307,24 @@ mod tests {
             }
             panic!("missing local requests")
         });
+        let scheduler=Scheduler::default();
+        let busy=scheduler.try_acquire(Task::Learning).unwrap();
+        let history=service.clone();
+        let queue=scheduler.clone();
+        let worker=std::thread::spawn(move || {
+            let _slot=busy;
+            history.record("conversation",json!({"id":"slow-history-source","session":"history","role":"user","text":"慢速学习","at":1})).unwrap();
+            learn_batch(&history,&history.status().unwrap(),Some(&queue),false)
+        });
+        ready.recv_timeout(Duration::from_secs(8)).expect("后台学习未启动");
+        let slot=scheduler.acquire(Task::Reply,Duration::from_secs(2)).expect("聊天未能抢占后台学习");
+        assert_eq!(worker.join().unwrap().unwrap_err(),"后台任务已让出模型");
+        assert_eq!(service.status().unwrap()["history"]["pending"],1);
+        drop(slot);
+        let _idle = scheduler.try_learning("历史聊天整理").unwrap();
+        learn_batch(&service,&service.status().unwrap(),Some(&scheduler),false).unwrap();
+        assert_eq!(service.status().unwrap()["history"]["pending"],0);
+        drop(_idle);
         let mut frames=Vec::new();
         let streamed=bridge_progress(&service,json!({"action":"reply","splitReply":true,
             "document":service.status().unwrap()["document"],"prompt":"分析编译报错","sources":[]}),
@@ -1299,7 +1358,7 @@ mod tests {
         assert_eq!(done["steps"][0]["text"],"demo-data");
         let dir=service.chat_root().unwrap();
         let usage=workspace::handle(&dir,&service,None,"usage").unwrap();
-        assert_eq!(usage["totals"],json!({"calls":4,"input":40,"output":16}));
+        assert_eq!(usage["totals"],json!({"calls":5,"input":50,"output":20}));
         let mut cloud=crate::companion_llm::LlmConfig::default();
         cloud.provider="deepseek".into();
         let mut req=json!({"document":service.status().unwrap()["document"]});

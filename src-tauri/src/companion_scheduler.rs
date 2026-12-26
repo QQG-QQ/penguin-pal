@@ -21,9 +21,10 @@ pub enum Task {
 impl Task {
     fn priority(self) -> u8 {
         match self {
-            Self::Reply | Self::Manual | Self::Interactive => 0,
-            Self::Automatic => 1,
-            Self::Learning => 2,
+            Self::Reply => 0,
+            Self::Manual | Self::Interactive => 1,
+            Self::Automatic => 2,
+            Self::Learning => 3,
         }
     }
 }
@@ -31,6 +32,7 @@ impl Task {
 struct Entry {
     id: u64,
     task: Task,
+    label: &'static str,
     cancelled: Arc<AtomicBool>,
 }
 #[derive(Default)]
@@ -75,6 +77,13 @@ impl Scheduler {
         Entry {
             id: state.sequence,
             task,
+            label: match task {
+                Task::Reply => "另一条聊天",
+                Task::Manual => "手动搭话",
+                Task::Interactive => "手动请求",
+                Task::Automatic => "自动搭话",
+                Task::Learning => "回复后的记忆整理",
+            },
             cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -89,7 +98,7 @@ impl Scheduler {
         {
             return Err("已有一轮手动搭话正在等待或生成，请勿重复点击。".into());
         }
-        if state.waiting.len() >= 32 {
+        if task != Task::Reply && state.waiting.len() >= 32 {
             return Err("等待的请求较多，请稍后再试；已保存的消息保留。".into());
         }
         let entry = Self::entry(&mut state, task);
@@ -103,13 +112,34 @@ impl Scheduler {
     pub fn acquire(&self, task: Task, timeout: Duration) -> Result<Running, String> {
         self.reserve(task)?.wait(timeout)
     }
+    /// A reply waits for exclusive access, not for a fixed countdown.
+    /// The inference itself still has its own deadline.
+    pub fn reply(&self, stop: Option<&AtomicBool>) -> Result<Running, String> {
+        self.reserve(Task::Reply)?.wait_inner(None, stop)
+    }
+    pub fn reply_blocker(&self) -> Option<&'static str> {
+        let state = self.0.state.lock().ok()?;
+        if state.waiting.iter().any(|e| e.task == Task::Reply) {
+            return state.active.as_ref().map(|e| e.label);
+        }
+        None
+    }
     /// Background checks do not accumulate stale requests or overtake manual work.
     pub fn try_acquire(&self, task: Task) -> Option<Running> {
+        self.try_named(task, None)
+    }
+    pub fn try_learning(&self, label: &'static str) -> Option<Running> {
+        self.try_named(Task::Learning, Some(label))
+    }
+    fn try_named(&self, task: Task, label: Option<&'static str>) -> Option<Running> {
         let mut state = self.0.state.lock().ok()?;
         if state.active.is_some() || !state.waiting.is_empty() {
             return None;
         }
-        let entry = Self::entry(&mut state, task);
+        let mut entry = Self::entry(&mut state, task);
+        if let Some(label) = label {
+            entry.label = label;
+        }
         state.active = Some(entry.clone());
         Some(Running {
             scheduler: self.clone(),
@@ -131,7 +161,7 @@ impl Scheduler {
     }
     pub fn interactive_waiting(&self) -> bool {
         self.0.state.lock().is_ok_and(|state|state.waiting.iter().any(|entry|
-            entry.task.priority()==0 && !entry.cancelled.load(Ordering::Acquire)))
+            entry.task.priority() < Task::Automatic.priority() && !entry.cancelled.load(Ordering::Acquire)))
     }
     pub fn manual_cancelled(&self) -> bool {
         self.0
@@ -162,6 +192,9 @@ impl Scheduler {
 }
 impl Running {
     pub fn wait(self, timeout: Duration) -> Result<Self, String> {
+        self.wait_inner(Some(timeout), None)
+    }
+    fn wait_inner(self, timeout: Option<Duration>, stop: Option<&AtomicBool>) -> Result<Self, String> {
         let mut state = self
             .scheduler
             .0
@@ -171,9 +204,11 @@ impl Running {
         let entry = &self.entry;
         let started = Instant::now();
         loop {
-            let failure = if entry.cancelled.load(Ordering::Acquire) {
+            let failure = if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+                Some("已停止等待模型。")
+            } else if entry.cancelled.load(Ordering::Acquire) {
                 Some("手动搭话已取消。")
-            } else if started.elapsed() >= timeout {
+            } else if timeout.is_some_and(|limit| started.elapsed() >= limit) {
                 Some("等待超时，请重试；已保存的消息保留。")
             } else {
                 None
@@ -195,7 +230,8 @@ impl Running {
                 drop(state);
                 return Ok(self);
             }
-            let remaining = timeout.saturating_sub(started.elapsed());
+            let remaining = timeout.map(|limit| limit.saturating_sub(started.elapsed()))
+                .unwrap_or(Duration::from_millis(120));
             state = self
                 .scheduler
                 .0
@@ -313,5 +349,39 @@ mod tests {
         assert_eq!(scheduler.status().unwrap().active, Some(Task::Automatic));
         drop(automatic);
         assert!(learning.wait(Duration::from_secs(1)).is_ok());
+    }
+    #[test]
+    fn reply_precedes_manual_and_background_work_and_can_stop() {
+        let scheduler = Scheduler::default();
+        let busy = scheduler.try_learning("历史学习").unwrap();
+        let manual = scheduler.reserve(Task::Manual).unwrap();
+        let reply = scheduler.reserve(Task::Reply).unwrap();
+        assert_eq!(scheduler.reply_blocker(), Some("历史学习"));
+        assert!(scheduler.interactive_waiting());
+        drop(busy);
+        let reply = reply.wait(Duration::from_secs(1)).unwrap();
+        assert!(scheduler.reply_blocker().is_none());
+        drop(reply);
+        let _manual = manual.wait(Duration::from_secs(1)).unwrap();
+        let stop = AtomicBool::new(true);
+        assert!(scheduler.reply(Some(&stop)).is_err());
+        assert_eq!(scheduler.status().unwrap().queued, 0);
+    }
+
+    #[test]
+    fn all_automatic_jobs_see_a_waiting_reply() {
+        for task in [Task::Automatic, Task::Learning] {
+            let scheduler = Scheduler::default();
+            let busy = scheduler.try_acquire(task).unwrap();
+            let queue = scheduler.clone();
+            let thread = std::thread::spawn(move || queue.reply(None).unwrap());
+            wait_for_queue(&scheduler);
+            let waiting = scheduler.interactive_waiting();
+            drop(busy);
+            let reply = thread.join().unwrap();
+            assert!(waiting);
+            assert_eq!(scheduler.status().unwrap().active, Some(Task::Reply));
+            drop(reply);
+        }
     }
 }

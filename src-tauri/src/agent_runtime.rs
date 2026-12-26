@@ -398,6 +398,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
     }
     if op == "status" {
         let mut view=a.view();
+        view["waitingFor"]=json!(chat.scheduler.reply_blocker());
         if a.job["state"]=="saving" {view["live"]=a.live.clone();}
         return Ok(view);
     }
@@ -684,9 +685,8 @@ fn restrict_repeats(j: &Value, tools: &mut Vec<&str>) {
     }
 }
 fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) -> R<Value> {
-    let _slot = chat
-        .scheduler
-        .acquire(Task::Reply, Duration::from_secs(90))?;
+    let stop = lock(chat)?.stop.clone();
+    let _slot = chat.scheduler.reply(Some(&stop))?;
     let root = service.chat_root()?;
     let online = j["offline"] != true && !crate::local_ai::offline(&root);
     let mut tools = vec![
