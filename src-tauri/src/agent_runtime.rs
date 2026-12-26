@@ -14,6 +14,7 @@ type R<T> = Result<T, String>;
 #[derive(Default)]
 struct State {
     live: Value,
+    committing: bool,
     root: PathBuf,
     job: Value,
     running: bool,
@@ -330,14 +331,31 @@ impl State {
 fn lock(chat: &ChatService) -> R<std::sync::MutexGuard<'_, State>> {
     chat.agent.0.lock().map_err(|_| "任务状态不可用".into())
 }
-pub(super) fn progress(chat:&ChatService,id:Option<&str>,frame:Value) {
-    let Some(id)=id else {return};
-    if let Ok(mut a)=lock(chat) {
-        if a.job["id"]==id && a.job["state"]=="saving" {
-            if frame["diagnostic"].is_string(){a.job["generation"]=frame["diagnostic"].clone();}
-            a.live=frame;
-        }
+pub(super) fn reply_stop(chat:&ChatService,id:Option<&str>) -> R<Option<Arc<AtomicBool>>> {
+    if id.is_none() { return Ok(None); }
+    let a=lock(chat)?;
+    a.check()?;
+    Ok(Some(a.stop.clone()))
+}
+pub(super) fn begin_save(chat:&ChatService,id:Option<&str>) -> R<()> {
+    if id.is_some() {
+        let mut a=lock(chat)?;
+        a.check()?;
+        a.committing=true;
     }
+    Ok(())
+}
+pub(super) fn progress(chat:&ChatService,id:Option<&str>,frame:Value) -> R<()> {
+    let Some(id)=id else {return Ok(())};
+    let mut a=lock(chat)?;
+    if a.job["id"]!=id || a.stop.load(Ordering::Acquire) {return Err("已停止生成，未保存未完成的答复。".into());}
+    if frame["heartbeat"]==true {
+        a.live["ms"]=frame["ms"].clone();
+    } else {
+        if frame["diagnostic"].is_string(){a.job["generation"]=frame["diagnostic"].clone();}
+        a.live=frame;
+    }
+    Ok(())
 }
 pub(super) fn memory_status(chat:&ChatService,id:Option<&str>,result:R<()>) {
     let Some(id)=id else {return};
@@ -399,7 +417,8 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
     if op == "status" {
         let mut view=a.view();
         view["waitingFor"]=json!(chat.scheduler.reply_blocker());
-        if a.job["state"]=="saving" {view["live"]=a.live.clone();}
+        if a.running {view["live"]=a.live.clone();}
+        view["canStopReply"]=json!(a.job["provider"]=="ollama" && !a.committing && !a.job["commitAt"].is_i64());
         return Ok(view);
     }
     if op == "refresh" {
@@ -431,7 +450,7 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         return Err("配置已变化，请切回原配置或清除任务。".into());
     }
     if op == "stop" {
-        if !a.running || a.job["state"] == "saving" {
+        if !a.running || a.committing || (a.job["state"] == "saving" && (a.job["provider"]!="ollama" || a.job["commitAt"].is_i64())) {
             return Err("当前没有可停止的操作".into());
         }
         a.stop.store(true, Ordering::SeqCst);
@@ -560,6 +579,9 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         a.job["avoid"] = Value::Null;
     }
     a.stop = Default::default();
+    a.live=Value::Null;
+    a.committing=false;
+    a.job["generation"]=Value::Null;
     a.check()?;
     a.job["state"] = json!("planning");
     a.job["note"] = json!("");
@@ -759,9 +781,10 @@ fn plan(service: &Service, chat: &ChatService, j: &Value, worker: Option<&str>) 
         document["brain"]["config"]["model"] =
             service.status()?["document"]["brain"]["config"]["model"].clone();
     }
-    bridge(
+    bridge_progress(
         service,
         json!({"action":"agentPlan","thread":j["thread"],"tools":tools,"catalog":catalog,"binding":j["binding"],"worker":worker.is_some(),"prompt":worker.unwrap_or(s(&j["input"])),"recovery":j["avoid"],"networkStatus":recovery,"correction":if tools.is_empty()&&worker.is_none(){json!("不要再调用工具，使用已有结果直接回答，明确列出无法核实的内容。")}else{j["correction"].clone()},"checkpoint":j["checkpoint"],"tokenScale":j["tokenScale"],"windowLimit":j["size"],"steps":j["steps"],"history":j["history"],"pinned":j["model"],"document":document}),
+        |frame| progress(chat,j["id"].as_str(),frame), None,
     )
 }
 fn finish_saved_turn(service: &Service, a: &mut State) -> R<()> {
@@ -808,6 +831,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
             drop(a);
             let mut p = plan(service, chat, &j, None)?;
             a = lock(chat)?;
+            a.live=Value::Null;
             a.check()?;
             if a.job["input"] != j["input"] || a.job["offline"] != j["offline"] {
                 continue;
@@ -862,6 +886,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 add_usage(&mut a.job, &response["usage"]);
                 a.job["userId"] = response["userId"].clone();
                 a.job["replyId"] = response["replyId"].clone();
+                a.job["parts"] = response["parts"].clone();
                 if workspace::archive(&root, Some(&a.job)).is_err() {
                     a.job["diagnosticError"] = json!(true)
                 }
@@ -1217,4 +1242,23 @@ mod tests {
         exec("undo", path.to_str().unwrap(), &output).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "abc");
     }
+    #[test]
+    fn live_progress_stops_before_commit_and_never_persists_thoughts() {
+        let chat = ChatService::new();
+        {
+            let mut a=lock(&chat).unwrap();
+            a.job=json!({"id":"job","state":"saving"});
+        }
+        progress(&chat,Some("job"),json!({"phase":"正在思考","fragments":4250})).unwrap();
+        progress(&chat,Some("job"),json!({"heartbeat":true,"ms":201000})).unwrap();
+        let a=lock(&chat).unwrap();
+        assert_eq!(a.live["fragments"],4250);
+        assert_eq!(a.live["ms"],201000);
+        assert!(a.job.get("live").is_none());
+        a.stop.store(true,Ordering::Release);
+        drop(a);
+        assert!(progress(&chat,Some("job"),json!({"heartbeat":true})).is_err());
+        assert!(begin_save(&chat,Some("job")).is_err());
+    }
+
 }

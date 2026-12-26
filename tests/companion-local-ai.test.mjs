@@ -347,7 +347,7 @@ test('live local reply survives truncated optional metadata and keeps thinking p
     const body=JSON.parse(init.body)
     assert.equal(body.stream,true)
     assert.equal(body.think,'medium')
-    assert.equal(body.options.num_predict,4096)
+    assert.equal(body.options.num_predict,-1)
     assert.deepEqual(Object.keys(body.format.properties),['reply','visual'])
     calls++
     return new Response([{message:{thinking:'private'}},{message:{content:'{"reply":"你好'}},
@@ -382,4 +382,57 @@ test('deferred validation retries only memory and reports quote failure without 
   })
   await assert.rejects(run({...req,action:'analysis',memoryOnly:true}),/记忆缺少用户原话依据/)
   assert.equal(calls,2)
+})
+
+test('GPU priority respects vision, explicit selection and actual partial loading',()=>{
+  const g=2**30
+  const policy={capacity:{sampled:true,vram:16*g,vfree:9*g,available:64*g},models:{
+    [qwen]:{size:10*g,caps:['completion','vision'],role:'chat',window:32768},
+    [gemma]:{size:6*g,caps:['completion'],window:4096}
+  }}
+  const choose=(opts={},image=false,choice=auto)=>selectModel(choice,both,'你好',image,undefined,policy,opts)
+  assert.equal(choose(),gemma)
+  assert.equal(choose({},true),qwen)
+  assert.equal(choose({},false,qwen),qwen)
+  policy.capacity.vfree=15*g
+  assert.equal(choose({partial:[qwen]}),gemma)
+  assert.equal(choose({full:[qwen],partial:[gemma]}),qwen)
+})
+test('live reply keeps all text after 4096 thinking frames and 6000 characters',async t=>{
+  const reply='小企鹅🐧'.repeat(2100)
+  const phases=[]
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    assert.equal(JSON.parse(init.body).options.num_predict,-1)
+    const thought=JSON.stringify({message:{thinking:'hidden'}})+'\n'
+    return new Response(thought.repeat(4200)+JSON.stringify({message:{content:JSON.stringify({reply})},done:true,done_reason:'stop',eval_count:8400}))
+  })
+  const output=await run({...req,splitReply:true,progress:e=>phases.push(e)})
+  assert.equal(output.reply,reply)
+  assert.match(output.diagnostic,/8400 token.*4200/)
+  assert.equal(phases.at(-1).preview,reply)
+  assert.doesNotMatch(JSON.stringify(phases),/hidden/)
+})
+test('active streams reset the idle clock; stalled streams abort',async t=>{
+  const {localRequest}=await import('../src-tauri/resources/companion/agent-plan.mjs')
+  let stall=false
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>new Response(new ReadableStream({
+    start(c){
+      signal.addEventListener('abort',()=>c.error(signal.reason),{once:true})
+      if(stall)return
+      let n=0
+      const timer=setInterval(()=>{
+        if(signal.aborted){clearInterval(timer);return}
+        const done=++n===10
+        c.enqueue(new TextEncoder().encode(JSON.stringify({done,message:{content:'好'}})+'\n'))
+        if(done){clearInterval(timer);c.close()}
+      },40)
+    }
+  })))
+  const res=await localRequest('http://127.0.0.1:11439/api/chat',{stream:true},250)
+  assert.equal((await res.json()).message.content,'好'.repeat(10))
+  stall=true
+  const keepAlive=setTimeout(()=>{},1500)
+  try{await assert.rejects(localRequest('http://127.0.0.1:11439/api/chat',{stream:true},80),/没有新输出/)}
+  finally{clearTimeout(keepAlive)}
 })

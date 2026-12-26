@@ -81,8 +81,12 @@ pub(super) fn effective(m: &Value, h: &Value) -> u64 {
     if size == 0 {
         return auto.min(n);
     }
-    let bytes = h["vfree"].as_f64().unwrap_or_default() * 0.92
-        + h["available"].as_f64().unwrap_or_default() * 0.55;
+    // Manual context is a ceiling. Do not use system RAM to enlarge the GPU budget.
+    let bytes = match h["vfree"].as_f64() {
+        Some(gpu) if gpu > 0.0 => gpu * 0.92,
+        _ if h["vram"].as_u64().unwrap_or_default() > 0 => return auto.min(n),
+        _ => h["available"].as_f64().unwrap_or_default() * 0.55,
+    };
     let safe = ((bytes - size as f64 * 1.10 - 0.65 * 1073741824.0) / kv as f64) as u64;
     n.min(cap).min(auto.max(safe / 1024 * 1024))
 }
@@ -97,6 +101,8 @@ mod tests {
         assert!(guard(&json!({}), &json!({"available":123})).is_err());
         let mut m = json!({"size":3u64<<30,"context":262144,"limit":131072,"kvBytes":32768});
         assert_eq!(effective(&m, &h), 131072);
+        let limited = json!({"vfree":5u64<<30,"available":64u64<<30});
+        assert!(effective(&m,&limited)<131072);
         m["limit"] = json!(8192);
         assert_eq!(effective(&m, &h), 8192);
         m["limit"] = json!(262144);

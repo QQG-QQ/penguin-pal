@@ -10,6 +10,8 @@ pub(crate) use runtime::bind_lifetime;
 mod store;
 mod strata;
 mod vram;
+mod resources;
+pub(crate) use resources::{memory_pressure, sample as resource_sample};
 pub fn shutdown() {
     strata::close();
     stop_gateway();
@@ -206,7 +208,7 @@ impl Drop for Inference {
     }
 }
 pub fn background_blocked() -> bool {
-    PAUSED.load(Ordering::Acquire)
+    memory_pressure() || PAUSED.load(Ordering::Acquire)
         || CHAT_UNTIL
             .lock()
             .is_ok_and(|v| v.is_some_and(|until| until > Instant::now()))
@@ -539,6 +541,7 @@ pub async fn companion_local_ai(
         "store" | "versions" | "refreshStore" | "license" => {
             return store::market(&root, &action, model.as_deref().unwrap_or("")).await.map(store::compatible)
         }
+        "resources" => return resource_sample(&root).await,
         "status" => return status(&root, &cfg).await,
         "hardware" => {
             return tauri::async_runtime::spawn_blocking(move || hardware(&dir))

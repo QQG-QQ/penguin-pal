@@ -351,6 +351,20 @@ fn gpu_memory(csv: &str) -> Option<(&str, u64, u64)> {
         })
         .max_by_key(|entry| entry.1)
 }
+// This cheap path is also used while Node is running. No process launch or disk I/O.
+pub(super) fn available_ram() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let mut memory = [0u64; 8];
+        memory[0] = 64;
+        // SAFETY: MEMORYSTATUSEX is 64 bytes with the first DWORD set to its size.
+        if unsafe { GlobalMemoryStatusEx(memory.as_mut_ptr()) } != 0 {
+            return Some(memory[2]);
+        }
+    }
+    None
+}
+
 pub(super) fn hardware(dir: &Path) -> Value {
     let mut info = json!({"free":free_space(dir)});
     #[cfg(windows)]

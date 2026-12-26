@@ -224,9 +224,10 @@ const YIELDED: &str = "后台任务已让出模型";
 const STARTUP_GRACE: Duration = Duration::from_secs(120);
 
 fn bridge(service: &Service, request: Value) -> Result<Value, String> {
-    bridge_progress(service, request, |_| {}, None)
+    bridge_progress(service, request, |_| Ok(()), None)
 }
-fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnMut(Value), background: Option<&Scheduler>) -> Result<Value, String> {
+fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnMut(Value) -> Result<(), String>, background: Option<&Scheduler>) -> Result<Value, String> {
+    if background.is_some() && crate::local_ai::memory_pressure() { return Err(YIELDED.into()); }
     if background.is_some_and(Scheduler::interactive_waiting) {
         return Err(YIELDED.into());
     }
@@ -352,7 +353,7 @@ fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnM
             pipe.take(1024*1024+1).read_to_end(&mut data).map(|_|data)
         });
         while matches!(child.try_wait(),Ok(None)) {
-            if scheduler.interactive_waiting() {
+            if scheduler.interactive_waiting() || crate::local_ai::memory_pressure() {
                 let _=child.kill();
                 let _=child.wait();
                 let _=drain.join();
@@ -372,7 +373,7 @@ fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnM
             if frame.len() > 1024*1024 { return Err("聊天返回超过容量上限。".into()); }
             let mut value: Value = serde_json::from_slice(&frame).map_err(|_| "聊天后台没有返回有效数据。")?;
             if value["progress"].is_object() {
-                progress(value["progress"].take());
+                progress(value["progress"].take())?;
             } else {
                 return Ok(value);
             }
@@ -474,7 +475,7 @@ fn learn_batch(service: &Service, view: &Value, background: Option<&Scheduler>, 
             let output = bridge_progress(
                 service,
                 json!({"action":"analysis","background":automatic,"moreBatches":more,"document":view["document"],"sources":items}),
-                |_| {}, background,
+                |_| Ok(()), background,
             )?;
             if social(&service.status()?)?.enabled {
                 learn(service, &output, &items, true)?;
@@ -724,7 +725,7 @@ fn outreach(service: &Service, chat: &ChatService, manual: bool) -> Result<Value
     let generated = bridge_progress(
         service,
         json!({"action":"opener","background":!manual,"document":view["document"],"sources":[],"prompt":cfg.motive,"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"]}),
-        |_| {}, (!manual).then_some(&chat.scheduler),
+        |_| Ok(()), (!manual).then_some(&chat.scheduler),
     );
     let output = match generated {
         Ok(v) => v,
@@ -789,13 +790,14 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     let response = bound_reply(service,chat,prompt,queue_visual,Some(&agent_runtime::binding(&cfg)),Some(&group),None,None,None)?;
     if workspace::archive(&root,Some(&json!({
         "id":response["userId"],"provider":cfg.provider,"model":response["localModel"].as_str().unwrap_or(&cfg.provider),
-        "thread":group,"userId":response["userId"],"replyId":response["replyId"]
+        "thread":group,"parts":response["parts"],"userId":response["userId"],"replyId":response["replyId"]
     }))).is_err(){eprintln!("普通回复未能更新会话索引")}
     Ok(response)
 }
 fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,binding:Option<&Value>,thread:Option<&str>,summary:Option<&str>,window:Option<u64>,job:Option<&str>)->Result<Value,String>{
     if prompt.trim().is_empty() || prompt.chars().count() > 3000 { return Err("请输入 1 至 3000 字的聊天内容。".into()); }
-    let _slot=chat.scheduler.reply(None)?;
+    let stop=agent_runtime::reply_stop(chat, job)?;
+    let _slot=chat.scheduler.reply(stop.as_deref())?;
     workspace::migrate(&service.chat_root()?,&service.status()?["document"])?;
     service.record("social",json!({"type":"user","text":prompt}))?;
     let initial=service.status()?;
@@ -807,11 +809,22 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
     let output=bridge_progress(service,json!({"action":"reply","splitReply":job.is_some(),"windowLimit":window,"summary":summary,"thread":thread,"binding":binding,"document":view["document"],"prompt":scrub(prompt,3000),
         "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}),
         |frame| agent_runtime::progress(chat,job,frame), None)?;
+    agent_runtime::begin_save(chat,job)?;
     if output["deferred"]!=true && thread.unwrap_or_default().is_empty(){
         learn(service,&output,std::slice::from_ref(&source),false)?;
     }
     let reply=output["reply"].as_str().filter(|s|!s.trim().is_empty()).ok_or("回复为空。")?;
-    service.record("social",json!({"type":"reply","text":reply}))?;
+    let mut parts=Vec::new();
+    let mut anchor=None;
+    if reply.chars().count()>1200 {
+        let id=uuid::Uuid::new_v4().to_string();
+        let mut messages=Vec::new();
+        append_parts(&mut messages,&mut parts,&session,&id,chrono::Utc::now().timestamp_millis(),1,"assistant",reply);
+        anchor=Some(messages[0]["id"].clone());
+        service.record_turn(&messages)?;
+    } else {
+        service.record("social",json!({"type":"reply","text":reply}))?;
+    }
     remember_output(service,&output,true)?;
     let _=sync_if_server(service,&view);
     let mut response=result(service,Some(reply))?;
@@ -820,7 +833,8 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
     let message_id=document["conversations"].as_array().and_then(|items|items.iter().rev().find(|m|m["role"]=="assistant"&&m["session"]==session)).map(|m|m["id"].clone()).unwrap_or(Value::Null);
     response["usage"]=output["usage"].clone();
     response["userId"]=source["id"].clone();
-    response["replyId"]=message_id.clone();
+    response["replyId"]=anchor.unwrap_or_else(||message_id.clone());
+    response["parts"]=json!(parts);
     let intent=json!({"visual":output["visual"],"messageId":message_id,"visualDocument":document});
     if queue_visual { crate::companion_visual::schedule(service,prompt,&intent,None); }
     else { response["visualIntent"]=intent; }
@@ -834,6 +848,7 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
         let _ = std::thread::Builder::new().name("reply-memory".into()).spawn(move || {
             let result=loop {
                 std::thread::sleep(Duration::from_secs(2));
+                if crate::local_ai::memory_pressure() { continue; }
                 let attempt=(|| -> Result<(),String> {
                     let _slot=chat.scheduler.acquire(Task::Learning,Duration::from_secs(300))?;
                     let current=service.status()?;
@@ -843,7 +858,7 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
                     }
                     let output=bridge_progress(&service,json!({"action":"analysis","background":true,"memoryOnly":true,"thread":"",
                         "binding":binding,"document":current["document"],"sources":[source],"scene":scene,
-                        "learnExperiences":enabled && social(&current)?.enabled}), |_| {}, Some(&chat.scheduler))?;
+                        "learnExperiences":enabled && social(&current)?.enabled}), |_| Ok(()), Some(&chat.scheduler))?;
                     if !enabled && social(&service.status()?)?.enabled {return Ok(());}
                     learn(&service,&output,std::slice::from_ref(&source),false)?;
                     sync_if_server(&service,&current)
@@ -860,6 +875,18 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
 fn record_pc_turn(service: &Service, data: Value) -> Result<Value, String> {
     save_pc_turn(service, &data, &uuid::Uuid::new_v4().to_string(), chrono::Utc::now().timestamp_millis())
 }
+fn append_parts(messages:&mut Vec<Value>,parts:&mut Vec<Value>,session:&str,id:&str,at:i64,index:usize,role:&str,text:&str) {
+        let clean = scrub(text, usize::MAX);
+        let chars:Vec<_> = clean.chars().collect();
+        for (n,chunk) in chars.chunks(6000).enumerate() {
+            let mid = if n==0 {format!("{id}-{index}")} else {format!("{id}-{index}-{n:06}")};
+            messages.push(json!({
+                "session":session, "id":mid, "at":at,
+                "role":role, "text":chunk.iter().collect::<String>()
+            }));
+            if n>0 {parts.push(json!({"role":role,"id":mid}));}
+        }
+}
 fn save_pc_turn(service: &Service, data: &Value, id: &str, at: i64) -> Result<Value, String> {
     let session = pet_session("");
     if data["session"] != session {
@@ -872,16 +899,7 @@ fn save_pc_turn(service: &Service, data: &Value, id: &str, at: i64) -> Result<Va
     // Redact the complete text before splitting at the sync protocol's limit.
     let mut parts = Vec::new();
     for (index, role, text) in [(0, "user", input), (1, "assistant", reply)] {
-        let clean = scrub(text, usize::MAX);
-        let chars:Vec<_> = clean.chars().collect();
-        for (n,chunk) in chars.chunks(6000).enumerate() {
-            let mid = if n==0 {format!("{id}-{index}")} else {format!("{id}-{index}-{n:06}")};
-            messages.push(json!({
-                "session":session, "id":mid, "at":at,
-                "role":role, "text":chunk.iter().collect::<String>()
-            }));
-            if n>0 {parts.push(json!({"role":role,"id":mid}));}
-        }
+        append_parts(&mut messages,&mut parts,&session,id,at,index,role,text);
     }
     service.record_turn(&messages)?;
     let mut response = result(service, None)?;
@@ -904,6 +922,7 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
+    if action=="resources" { return crate::local_ai::resource_sample(&service.chat_root()?).await; }
     if action=="agent" {return tauri::async_runtime::spawn_blocking(move||agent_runtime::handle(service,chat,data)).await.map_err(|_|"任务后台中断")?;}
     if action == "recordPcTurn" {
         return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
@@ -912,7 +931,7 @@ pub async fn companion_chat(
     if action == "biliImpression" {
         return tauri::async_runtime::spawn_blocking(move || {
             let deferred = json!({"deferred":true});
-            if chat.started.elapsed() < STARTUP_GRACE { return Ok(deferred); }
+            if chat.started.elapsed() < STARTUP_GRACE || crate::local_ai::memory_pressure() { return Ok(deferred); }
             let Some(_slot) = chat.scheduler.try_learning("B 站观影分析") else { return Ok(deferred) };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
@@ -920,7 +939,7 @@ pub async fn companion_chat(
                 "previous":scrub(data["previous"].as_str().unwrap_or(""),160),
                 "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
                 "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}),
-                |_| {}, Some(&chat.scheduler)) {
+                |_| Ok(()), Some(&chat.scheduler)) {
                 Err(e) if e == YIELDED => Ok(deferred),
                 result => result,
             }
@@ -1069,7 +1088,7 @@ pub async fn companion_chat(
                 // Archive and learning are independent of the gate for visible proactive bubbles.
                 // A server outage leaves extracted memories in the existing durable sync queue.
                 let _=scan(&service);
-                if chat.started.elapsed() < STARTUP_GRACE {
+                if chat.started.elapsed() < STARTUP_GRACE || crate::local_ai::memory_pressure() {
                     return result(&service,None);
                 }
                 if crate::companion_llm::load(&service.chat_root()?).provider=="ollama" &&
@@ -1328,7 +1347,7 @@ mod tests {
         let mut frames=Vec::new();
         let streamed=bridge_progress(&service,json!({"action":"reply","splitReply":true,
             "document":service.status().unwrap()["document"],"prompt":"分析编译报错","sources":[]}),
-            |frame| frames.push(frame),None).unwrap();
+            |frame| {frames.push(frame); Ok(())},None).unwrap();
         assert_eq!(streamed["reply"],"本地测试成功");
         assert_eq!(frames.last().unwrap()["preview"],"本地测试成功");
         let response = reply_text(&service, &ChatService::new(), "分析编译报错", false).unwrap();

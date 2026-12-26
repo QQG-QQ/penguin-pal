@@ -190,7 +190,7 @@ test('local effort falls back to boolean and preserves a large context',async t=
    if(url.endsWith('tags'))return Response.json({models:[{name:model}]})
    const body=JSON.parse(opts.body)
    assert.equal(body.options.num_ctx,131072)
-   assert.equal(body.options.num_predict,8192)
+   assert.equal(body.options.num_predict,-1)
    seen.push(body.think)
    if(typeof body.think==='string')return new Response('think requires boolean',{status:400})
    return Response.json({message:{content:'invalid'}})

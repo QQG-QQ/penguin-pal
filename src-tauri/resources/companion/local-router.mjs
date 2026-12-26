@@ -34,6 +34,16 @@ export function selectModel(choice,installed,text='',image=false,_legacy=undefin
  const capacity=policy.capacity||{}
  const gpu=capacity.vram||0
  const free=capacity.vfree==null?gpu:Math.min(gpu,capacity.vfree+(opts.reclaim||0))
+ // A measured full placement wins over estimates. Never double-count reclaimed
+ // memory from the managed service's already adjusted capacity snapshot.
+ const fits=id=>{
+   if(opts.full?.includes(id))return true
+   if(opts.partial?.includes(id))return false
+   const m=table[id]
+   if(!m?.size)return false
+   const kv=(m.kvBytes||98304)*(m.window||4096)
+   return Math.max(m.size*1.1+0.65*1073741824+kv,m.bench?.peak||0)<=free*.92
+ }
  const usable=free+(capacity.available||0)*0.65
  const strategy=policy.strategy||'balanced'
  const measured=task==='code'?(/单片机|寄存器|嵌入式|stm32/i.test(text)?'embedded':/c\+\+|cpp/i.test(text)?'cpp':'python'):task==='background'?'json':task==='chat'?'writing':task
@@ -59,7 +69,8 @@ export function selectModel(choice,installed,text='',image=false,_legacy=undefin
    if(size&&usable>0&&need>usable)n-=160
    return n
  }
- return pool.sort((a,b)=>score(b)-score(a))[0]
+ const resident=gpu&&policy.capacity?.sampled?pool.filter(fits):[]
+ return (resident.length?resident:pool).sort((a,b)=>score(b)-score(a))[0]
 }
 export async function localModels(base) {
  const r=await fetch(base+'/api/tags',{redirect:'error',signal:AbortSignal.timeout(5000)})
@@ -70,7 +81,8 @@ export async function running(base){
  try{
   const r=await fetch(base+'/api/ps',{redirect:'error',signal:AbortSignal.timeout(1800)})
   const active=(await r.json()).models||[]
-  return {loaded:active.map(x=>x.name),reclaim:active.reduce((sum,m)=>sum+(m.size_vram||0),0)}
+  return {loaded:active.map(x=>x.name),full:active.filter(x=>x.size>0&&x.size===x.size_vram).map(x=>x.name),
+    partial:active.filter(x=>x.size>0&&x.size_vram>=0&&x.size_vram<x.size).map(x=>x.name),reclaim:active.reduce((sum,m)=>sum+(m.size_vram||0),0)}
  }catch{return {}}
 }
 async function readPolicy(root){

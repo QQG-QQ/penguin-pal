@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InferenceResources from './InferenceResources.vue'
 import {computed,nextTick,ref,watch} from 'vue'
 import {convertFileSrc,invoke} from '@tauri-apps/api/core'
 import type {ChatView,SyncView} from '../lib/companionSync'
@@ -111,6 +112,7 @@ function send(queue=false){
         <button aria-label="关闭聊天" @click="emit('close')">×</button>
       </div>
     </header>
+    <InferenceResources v-if="llm.provider==='ollama'&&!llm.localModel?.startsWith('strata:')" :active="active&&native" compact/>
     <p class="mood">心情 {{Math.round(view?.document.pet.mood??70)}} · {{view?.document.pet.moodReason||'平稳陪伴'}}<small>心情随互动温和变化，之后慢慢恢复平稳。</small></p>
     <div ref="history" class="history" aria-live="polite">
       <p v-if="!rows.length" class="empty">想聊什么都可以。也可以告诉我你的喜好，或我们的小约定。</p>
@@ -122,6 +124,7 @@ function send(queue=false){
       <article v-if="job" class="pc-result">
         <details :key="job.id" :open="activeJob">
         <summary>{{activeJob?(state.waitingFor?'等待模型 · '+state.waitingFor+'进行中':state.live?.phase||labels[job.state]):'执行过程'}}<span v-if="job.steps.length"> · {{job.steps.length}} 步</span>{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
+        <small v-if="state.busy&&state.live">{{Math.floor((state.live.ms||0)/1000)}} 秒<span v-if="state.live.fragments"> · 已接收 {{state.live.fragments}} 个输出片段，其中思考 {{state.live.thoughts}} 个</span></small>
         <b>{{job.model||job.provider}}{{job.size?' · 窗口 '+job.size:''}}</b>
         <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
         <small v-if="job.diagnosticError">诊断记录保存失败</small>
@@ -185,7 +188,7 @@ function send(queue=false){
       <textarea v-model="text" aria-label="聊天内容" :placeholder="activeJob?'补充要求，或加入队列…':'直接说出你的需求…'" rows="2" maxlength="3000" :disabled="busy||!native" @keydown.ctrl.enter.prevent="send()"/>
       <div class="send">
         <button type="button" :disabled="!!pending" @click="permissionOpen=!permissionOpen">{{state.delegate?(state.web==='auto'?'帮我批准':state.web==='off'?'常规代批 · 联网已关':'常规代批'):state.grants.length?'部分代批':state.web==='auto'?'联网代批':state.web==='off'?'联网已关':'请求批准'}}</button>
-        <button type="button" v-if="state.busy&&job?.state!=='saving'" @click="act('stop')">停止</button>
+        <button type="button" v-if="state.busy&&(job?.state!=='saving'||state.canStopReply)" @click="act('stop')">停止</button>
         <button type="button" v-if="activeJob" :disabled="!text.trim()" @click="send(true)">排队</button>
         <button class="primary" :disabled="busy||!native||!session||!text.trim()||job?.state==='saving'">{{activeJob?'追加要求':'发送'}}</button>
       </div>

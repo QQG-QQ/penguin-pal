@@ -86,19 +86,49 @@ export function normalize(obj,choices,model){
  if(!id||id==='answer'&&!obj.answer?.trim())throw Error('无效工具或答复')
  return {proposal:id,command:typeof obj.command==='string'?obj.command:'',answer:id==='answer'?obj.answer.trim():'',model}
 }
-export function reasoning(rule,ctx,normal,background=false){
+export function reasoning(rule,background=false){
  const effort=rule.effort||'off'
- const level={low:2048,medium:4096,high:8192}[effort]
- const supported=rule.caps?.includes('thinking')
- const think=!supported?undefined:background||effort==='off'?false:level?effort:undefined
- return {think,predict:typeof think==='string'?Math.min(level,Math.floor(ctx*.24)):normal}
+ if(!rule.caps?.includes('thinking'))return undefined
+ return background||effort==='off'?false:['low','medium','high'].includes(effort)?effort:undefined
+}
+
+// Ollama reports exact token counts only in the last frame. Never retain reasoning text.
+async function collectStream(res,activity,progress){
+ const {Readable}=await import('node:stream')
+ const {createInterface}=await import('node:readline')
+ let content='',fragments=0,thoughts=0,last=0,phase=''
+ const calls=[]
+ for await(const line of createInterface({input:Readable.fromWeb(res.body),crlfDelay:Infinity})){
+   if(!line.trim())continue
+   let frame
+   try{frame=JSON.parse(line)}catch{throw Error('本地回复流格式错误。')}
+   if(frame.error)throw Error('本地推理服务在生成期间报错。')
+   const msg=frame.message||{}
+   if(msg.thinking||msg.content||msg.tool_calls?.length){
+     activity()
+     fragments++
+     if(msg.thinking)thoughts++
+     content+=msg.content||''
+     if(msg.tool_calls)calls.push(...msg.tool_calls)
+     const next=content||calls.length?'生成':'思考'
+     if(next!==phase||Date.now()-last>=250){
+       last=Date.now()
+       phase=next
+       progress?.({phase,fragments,thoughts},content)
+     }
+   }
+   if(frame.done){
+     return Response.json({...frame,message:{content,...(calls.length?{tool_calls:calls}:{})},fragments,thoughts})
+   }
+ }
+ throw Error('本地回复流中断，未收到结束标记。')
 }
 export function isStrata(p){
  if(p.engine!=='strata')return false
  if(p.baseUrl!=='http://127.0.0.1:11441'||!p.remoteModel||!p.localKey||!p.model?.startsWith('strata:'))throw Error('Strata 本机连接无效')
  return true
 }
-export async function localRequest(url,body,timeout=180000,p={}){
+export async function localRequest(url,body,timeout=180000,p={},progress){
  if(isStrata(p)){
    const data={model:p.remoteModel,messages:body.messages,stream:false,max_tokens:body.options.num_predict,temperature:body.options.temperature}
    if(body.format)data.response_format={type:'json_schema',json_schema:{name:'penguin',schema:body.format}}
@@ -107,13 +137,34 @@ export async function localRequest(url,body,timeout=180000,p={}){
    const result=await res.json()
    return Response.json({message:result.choices?.[0]?.message,prompt_eval_count:result.usage?.prompt_tokens,eval_count:result.usage?.completion_tokens})
  }
- const send=()=>fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{'content-type':'application/json'},body:JSON.stringify(body)})
- let res=await send()
- if(res.status===400&&typeof body.think==='string'&&/think/i.test(await res.clone().text())){
-   body.think=true
-   res=await send()
+ const controller=new AbortController()
+ let timer
+ const activity=()=>{
+   clearTimeout(timer)
+   timer=setTimeout(()=>controller.abort(),timeout)
+   timer.unref?.()
  }
- return res
+ const send=()=>{
+   activity()
+   return fetch(url,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+ }
+ try{
+   let res=await send()
+   if(res.status===400&&typeof body.think==='string'&&/think/i.test(await res.clone().text())){
+     body.think=true
+     res=await send()
+   }
+   if(!res.ok||!body.stream){
+     const data=await res.arrayBuffer()
+     return new Response(data,{status:res.status,headers:res.headers})
+   }
+   // Some local compatibility servers return a single JSON object.
+   if(res.headers.get('content-type')?.includes('application/json')&&body.stream&&!progress)return Response.json(await res.json())
+   return await collectStream(res,activity,progress)
+ }catch(error){
+   if(controller.signal.aborted)throw Error('本地模型连续 '+timeout/1000+' 秒没有新输出，已停止等待。')
+   throw error
+ }finally{clearTimeout(timer)}
 }
 export function usage(data){
  const input=data.prompt_eval_count??data.usage?.prompt_tokens,output=data.eval_count??data.usage?.completion_tokens
@@ -126,7 +177,7 @@ export async function plan(req){
  if(local){
    if(!isStrata(p)&&!/^http:\/\/127\.0\.0\.1:(11434|11439)$/.test(p.baseUrl))throw Error('本地地址无效')
    const list=isStrata(p)?[p.model]:await localModels(p.baseUrl)
-   model=selectModel(req.pinned||model,list,req.prompt,false,undefined,policy,model===auto&&list.length>1&&policy.capacity?.sampled?{loaded:(await running(p.baseUrl)).loaded}:{})
+   model=selectModel(req.pinned||model,list,req.prompt,false,undefined,policy,model===auto&&list.length>1&&policy.capacity?.sampled?{...await running(p.baseUrl),reclaim:0}:{})
    if(req.pinned&&model!==req.pinned)throw Error('任务模型不可用')
  }else if(!p.apiKey)throw Error('请配置 API Key')
  const rule=policy.models?.[model]||{}
@@ -148,7 +199,9 @@ export async function plan(req){
    }
    const body={model,stream:false,messages:[{role:'system',content:system},{role:'user',content:input}]}
    if(local){
-     const {think,predict}=reasoning(rule,size,Math.min(4096,Math.floor(size*.22)),req.summaryOnly)
+     const think=reasoning(rule,req.summaryOnly)
+     body.stream=!isStrata(p)
+     const predict=body.stream?-1:Math.min(4096,Math.floor(size*.22))
      Object.assign(body,{think,keep_alive:Number.isInteger(p.keepSeconds)?(p.keepSeconds===0?0:p.keepSeconds+'s'):'5m',options:{num_ctx:size,num_predict:predict,temperature:0}})
    }
    if(mode==='schema')Object.assign(body,local?{format:schema}:{response_format:{type:'json_object'}})
@@ -158,7 +211,7 @@ export async function plan(req){
      if(mode!=='text')continue
      throw Error('上下文仍超限，已停止重复发送。请缩短当前请求或增大上下文。')
    }
-   const res=local?await localRequest(url,body,180000,p):await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),headers:{'content-type':'application/json',...(!local?{authorization:'Bearer '+p.apiKey}:{})},body:JSON.stringify(body)})
+   const res=local?await localRequest(url,body,180000,p,req.progress&&((event)=>req.progress({...event,phase:event.phase==='思考'?'规划中 · 正在思考':'正在生成计划'}))):await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(180000),headers:{'content-type':'application/json',...(!local?{authorization:'Bearer '+p.apiKey}:{})},body:JSON.stringify(body)})
    if(!res.ok){
      const reason=await res.text()
      const overflow=/context length|context.window|too many tokens|prompt too long/i.test(reason)

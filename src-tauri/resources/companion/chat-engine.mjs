@@ -244,7 +244,18 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1]
   for await(const chunk of process.stdin)text+=chunk
   const totals={input:0,output:0,calls:0}
   let output
-  try{output=await metered({...JSON.parse(text),progress:event=>process.stdout.write(JSON.stringify({progress:event})+'\n')},totals)}catch(error){output={error:redact(error.message,200)};process.exitCode=1}
+  const started=Date.now()
+  const progress=event=>process.stdout.write(JSON.stringify({progress:{...event,ms:Date.now()-started}})+'\n')
+  let pulse
+  try{
+    const request=JSON.parse(text)
+    if(request.provider?.kind==='ollama'&&(request.action==='agentPlan'||request.splitReply)){
+      progress({phase:request.action==='agentPlan'?'正在规划':'正在准备答复'})
+      pulse=setInterval(()=>progress({heartbeat:true}),500)
+    }
+    output=await metered({...request,progress},totals)
+  }catch(error){output={error:redact(error.message,200)};process.exitCode=1}
+  clearInterval(pulse)
   if(totals.calls)output.usage=totals
   process.stdout.write(JSON.stringify(output))
 }
@@ -310,26 +321,6 @@ function replyPrefix(text){
   try{return {text:JSON.parse('"'+rest.slice(0,end)+'"'),complete:rest[end]==='"'}}catch{}
 }
 
-async function readReply(res,progress){
-  let content='',last=0,phase=''
-  const {Readable}=await import('node:stream')
-  for await(const line of createInterface({input:Readable.fromWeb(res.body),crlfDelay:Infinity})){
-    if(!line.trim())continue
-    let frame
-    try{frame=JSON.parse(line)}catch{throw Error('本地回复流格式错误。')}
-    if(frame.error)throw Error('本地推理服务在生成期间报错。')
-    content+=frame.message?.content||''
-    const next=content?'正在生成答复':frame.message?.thinking?'正在思考':'正在读取上下文'
-    if(next!==phase||Date.now()-last>180){
-      phase=next
-      last=Date.now()
-      progress?.({phase,preview:redact(replyPrefix(content)?.text||'',1200)})
-    }
-    if(frame.done)return {...frame,message:{content}}
-  }
-  throw Error('本地回复流中断，未收到结束标记。')
-}
-
 async function ollama(request,instruction,extra){
   const {selectModel,localModels,running,auto}=await import('./local-router.mjs')
   const {baseUrl,model:choice}=request.provider
@@ -374,7 +365,7 @@ async function ollama(request,instruction,extra){
       thought.trim().length>=4&&thought.length<=60&&!/[\r\n]|https?:|SESSDATA|bili_jct/i.test(thought)
     return {feeling,vision,...(valid?{stance,thought:redact(thought,60)}:{}),usage:usage(result)}
   }
-  const model=selectModel(useLearning?preferred:choice,available,request.prompt||'',false,undefined,policy,{background:request.action==='analysis',...(choice===auto&&available.length>1&&policy.capacity?.sampled?{loaded:(await running(baseUrl)).loaded}:{})})
+  const model=selectModel(useLearning?preferred:choice,available,request.prompt||'',false,undefined,policy,{background:request.action==='analysis',...(choice===auto&&available.length>1&&policy.capacity?.sampled?{...await running(baseUrl),reclaim:0}:{})})
   const planning=request.action==='pcPlan'
   const pc=planning||!!request.pcReport||request.action==='pcAnalysis'
   const web=planning&&request.web===true
@@ -433,12 +424,16 @@ async function ollama(request,instruction,extra){
       }
     }
     const {reasoning,localRequest,usage}=await import('./agent-plan.mjs')
-    const {think,predict}=reasoning(rule,ctx,Math.min(planning?1800:4096,Math.floor(ctx/2)),request.action==='analysis'||request.action==='opener')
+    const background=request.action==='analysis'||request.action==='opener'
+    const think=reasoning(rule,background)
+    const stream=!strata&&!background
+    const predict=stream?-1:Math.min(planning?1800:4096,Math.floor(ctx/2))
     const length=JSON.stringify(messages).length
     if(length>=failedLength)throw Error('本地消息仍然过长，已停止重复发送。')
     if(split)request.progress?.({phase:attempt?'正在重试答复':'正在读取上下文'})
-    const res=await localRequest(baseUrl+'/api/chat',{model,stream:split,think,...(formatEnabled?{format}:{}),messages,keep_alive:keepAlive,
-        options:{num_ctx:ctx,num_predict:predict,temperature:pc||attempt?0:0.35}},180000,request.provider)
+    const res=await localRequest(baseUrl+'/api/chat',{model,stream,think,...(formatEnabled?{format}:{}),messages,keep_alive:keepAlive,
+        options:{num_ctx:ctx,num_predict:predict,temperature:pc||attempt?0:0.35}},180000,request.provider,
+        split?((event,content)=>request.progress?.({...event,phase:event.phase==='思考'?'正在思考':'正在生成答复',preview:redact(replyPrefix(content)?.text||'',Infinity)})):undefined)
     if(!res.ok&&/context length|context.window|prompt too long|too many tokens/i.test(await res.clone().text())){
       if(reduced||ctx<=2048)throw Error('本地上下文不足，请缩短当前消息或提高窗口。')
       failedLength=length
@@ -455,7 +450,7 @@ async function ollama(request,instruction,extra){
       continue
     }
     if(!res.ok)throw Error('本地模型请求失败（'+res.status+'），请检查引擎版本与可用显存。')
-    const data=split?await readReply(res,request.progress):await res.json()
+    const data=await res.json()
     request.meter?.(data)
     if(split){
       const raw=data.message.content.trim().replace(/^\x60{3}(?:json)?\s*/i,'').replace(/\s*\x60{3}$/,'')
@@ -464,7 +459,7 @@ async function ollama(request,instruction,extra){
       const prefix=replyPrefix(raw)
       const reply=typeof value?.reply==='string'?value.reply:prefix?.complete?prefix.text:!formatEnabled&&!raw.startsWith('{')&&data.done_reason!=='length'?raw:''
       const reason=data.done_reason==='length'?'达到生成额度':data.done_reason==='stop'?'正常结束':'其他结束原因'
-      const detail=reason+'，输出 '+(Number(data.eval_count)||0)+' token'
+      const detail=reason+'，输出 '+(Number(data.eval_count)||0)+' token，思考 '+(data.thoughts||0)+' 个片段'
       const issue=!raw?'正文为空':!value?'JSON 不完整或无效':'reply 为空或类型错误'
       if(!reply.trim()){
         const diagnostic=issue+'（'+detail+'）'
@@ -474,8 +469,8 @@ async function ollama(request,instruction,extra){
       let visual,warning=value?'':'附加数据无效，已保留正文'
       try{visual=validateVisual(value?.visual)}catch{warning='图片参数无效，已保留正文'}
       const diagnostic=[detail,warning].filter(Boolean).join(' · ')
-      request.progress?.({phase:'正在保存答复',preview:redact(reply,1200),diagnostic})
-      return {reply:redact(reply,1200),visual,analyses:[],deferred:true,diagnostic,usage:usage(data),localModel:model,recallReport:recalled.report,usedMoodEventId:mood.eventId,moodText:mood.text}
+      request.progress?.({phase:'正在保存答复',preview:redact(reply,Infinity),diagnostic})
+      return {reply:redact(reply,Infinity),visual,analyses:[],deferred:true,diagnostic,usage:usage(data),localModel:model,recallReport:recalled.report,usedMoodEventId:mood.eventId,moodText:mood.text}
     }
     if(pc){
       const raw=typeof data.message?.content==='string'?data.message.content.trim():''

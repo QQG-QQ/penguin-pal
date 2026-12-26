@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import {type Family,type Hardware,type Entry,type Policy,type Rule,type Catalog,roles,tests,strategies,gb,family,expiryText,dateText,capabilities,spec,versionLabel,displayName,groupRepos,autoWindow,estimate,useCase} from '../lib/localModels'
 const props=defineProps<{initialTab?:number}>()
+import InferenceResources from './InferenceResources.vue'
 import StrataEngine from './StrataEngine.vue'
 const browseStrata=ref<boolean>()
 interface Snapshot {
@@ -312,6 +313,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
           <small>{{m.sub}}</small>
         </div>
       </div>
+      <InferenceResources v-if="!browseStrata" active/>
       <section aria-label="后台任务" class="row">
         <div><strong>后台任务 · {{state.busy?state.progress?.stage:state.task|| (state.agent?'DSH 推理':state.paused?'已暂停':'空闲')}}</strong>
         <small>GPU {{hardware.temperature??'—'}} °C · {{hardware.watts?.toFixed(1)??'—'}} W · 可用内存 {{gb(hardware.available)}} · 可用显存 {{gb(hardware.vfree)}}</small></div>
@@ -452,7 +454,7 @@ onUnmounted(()=>{disposed=true;window.clearInterval(ticker);window.clearInterval
             <small>本地聊天在推理前检查温度和可用内存。达到阈值或内存不足 1 GiB 时暂停新请求。无温度读数时只检查内存。</small></div>
             <label>暂停温度 <select aria-label="暂停温度" :disabled="saving||busy" :value="state.policy.maxTemp??82" @change="save({maxTemp:Number(($event.target as HTMLSelectElement).value)})"><option v-for="n in 24" :key="n" :value="64+n">{{64+n}}°C</option></select></label>
           </div>
-          <p>下列设置用于桌宠本地对话，模型商店的上下文预览不修改这里。手动上限受模型、显存和内存限制。思考档位由模型支持情况决定，仅支持开关时按生成预算区分。</p>
+          <p>下列设置用于桌宠本地对话，模型商店的上下文预览不修改这里。手动上限受模型、显存和内存限制。自动选择优先使用能完全装入显存的模型。Ollama 聊天不按思考档位限制输出长度，仅支持开关的模型会启用思考。</p>
           <div class="row" v-for="m in state.models" :key="m.name">
             <div><strong>{{m.name}}</strong><small>{{caps(m)}} · {{grade(m)}} {{running(m.name)?' · 已加载':''}}</small></div>
             <label>上下文上限
