@@ -209,25 +209,14 @@ fn subtitle_url(s: &str) -> Option<Url> {
     Some(u)
 }
 
-fn near_frames(body: &[Value], times: &[f64]) -> Vec<String> {
-    let mut out = Vec::new();
-    for &time in times {
-        let Some(row) = body.iter().rev().find(|v| {
-            v["from"]
-                .as_f64()
-                .is_some_and(|t| t <= time && time - t <= 6.0)
-        }) else {
-            continue;
-        };
-        let text = crate::companion_sync::scrub(row["content"].as_str().unwrap_or("").trim(), 120);
-        if !text.is_empty() && !out.contains(&text) {
-            out.push(text)
-        }
-        if out.len() == 8 {
-            break;
-        }
-    }
-    out
+fn timed_lines(body: &[Value], start: u64, end: u64) -> Vec<String> {
+    body.iter()
+        .filter_map(|row| {
+            let at = (row["from"].as_f64()? * 1000.0).round() as u64;
+            let text = row["content"].as_str()?.trim();
+            (at >= start && at < end && !text.is_empty()).then(|| text.to_owned())
+        })
+        .collect()
 }
 
 pub(super) async fn subtitles(
@@ -235,7 +224,8 @@ pub(super) async fn subtitles(
     client: &Client,
     id: &str,
     cid: u64,
-    times: &[f64],
+    start: u64,
+    end: u64,
 ) -> Result<Vec<String>, String> {
     let token = session(root).ok_or("未登录")?;
     check(root)?;
@@ -265,9 +255,9 @@ pub(super) async fn subtitles(
         .1;
     let bytes = get(root, client, url, 4 * 1024 * 1024).await?;
     let data: Value = serde_json::from_slice(&bytes).map_err(|_| "字幕格式无效")?;
-    let lines = near_frames(data["body"].as_array().ok_or("没有可用字幕")?, times);
+    let lines = timed_lines(data["body"].as_array().ok_or("没有可用字幕")?, start, end);
     if lines.is_empty() {
-        return Err("分镜附近无字幕".into());
+        return Err("本段无字幕".into());
     }
     Ok(lines)
 }
@@ -279,10 +269,10 @@ mod tests {
     fn timed_subtitles_and_session_boundaries() {
         let body = json!([{"from":1,"content":"片段一"},{"from":30,"content":"片段二"}]);
         assert_eq!(
-            near_frames(body.as_array().unwrap(), &[0., 1., 2., 23., 31.]),
+            timed_lines(body.as_array().unwrap(), 0, 31000),
             vec!["片段一", "片段二"]
         );
-        assert!(near_frames(body.as_array().unwrap(), &[8.]).is_empty());
+        assert!(timed_lines(body.as_array().unwrap(), 8000, 9000).is_empty());
         assert!(subtitle_url("//aisubtitle.hdslb.com/a").is_some());
         assert!(subtitle_url("https://aisubtitle.hdslb.com.invalid/a").is_none());
         assert!(subtitle_url("https://localhost/a").is_none());

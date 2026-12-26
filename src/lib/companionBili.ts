@@ -1,3 +1,4 @@
+import {keyframes,speechInput,type Segment} from './companionStream'
 import {ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import type {SyncView} from './companionSync'
@@ -73,37 +74,6 @@ export function gapMinutes(start:number,end:number,perDay:number){
   return Math.max(30,Math.floor(awake*60/Math.max(1,perDay)))
 }
 
-type Sheet={subtitles?:string[];subtitleStatus?:string;sheets:string[];cols:number;width:number;height:number;frames:[number,number][]}
-export async function sampleClip(shot:Sheet,active:()=>boolean){
-  const count=shot.frames.length,cols=Math.ceil(Math.sqrt(count))
-  if(!count||count>30)throw Error('没有有效分镜')
-  const canvas=document.createElement('canvas'),mini=document.createElement('canvas')
-  const w=360,h=Math.min(640,Math.round(w*shot.height/shot.width))
-  canvas.width=cols*w;canvas.height=Math.ceil(count/cols)*h
-  mini.width=16;mini.height=9
-  const ctx=canvas.getContext('2d'),small=mini.getContext('2d',{willReadFrequently:true})
-  if(!ctx||!small)throw Error('无法读取视频画面')
-  let previous:Uint8ClampedArray|undefined,changes=0,last=-1
-  const image=new Image()
-  for(const [i,[sheet,cell]] of shot.frames.entries()){
-    if(last!==sheet){
-      image.src='data:image/jpeg;base64,'+shot.sheets[sheet]
-      await image.decode()
-      last=sheet
-    }
-    if(!active())throw Error('暂停观看')
-    const x=cell%shot.cols*shot.width,y=Math.floor(cell/shot.cols)*shot.height
-    if(x+shot.width>image.naturalWidth||y+shot.height>image.naturalHeight)throw Error('分镜不完整')
-    ctx.drawImage(image,x,y,shot.width,shot.height,i%cols*w,Math.floor(i/cols)*h,w,h)
-    small.drawImage(image,x,y,shot.width,shot.height,0,0,16,9)
-    const pixels=small.getImageData(0,0,16,9).data
-    if(previous)for(let j=1;j<pixels.length;j+=4)changes+=Math.abs(previous[j]-pixels[j])
-    previous=pixels
-  }
-  if(count<2)throw Error('分镜不足，无法判断节奏')
-  return {pace:changes/((count-1)*144)>32?'轻快':'舒缓',image:canvas.toDataURL('image/jpeg').split(',')[1]}
-}
-
 export function paused(doc:SyncView['document'],hour:number){
   const cfg=doc.brain?.config
   if(cfg?.moodEnabled===false)return true
@@ -118,7 +88,20 @@ function readHours(raw?:{from?:number;to?:number}){
 }
 export const hours=ref(readHours())
 type Entry={at:number;status:'已分析'|'已看分镜'|'中断'|'浏览';note:string;clip?:Picked;frames?:number;summary?:string;thought?:string;learned?:string}
-type Picked=Clip&{topic:string;at:number}
+type Progress={end:number;total:number;decoded:number;frames:number;parts:number;captions:number;speech:number;story:string;notes:string[]}
+type Picked=Clip&{topic:string;at:number;progress?:Progress}
+export const progress=ref(''),foregroundChat=ref(false),watchPaused=ref(false)
+export function pauseWatch(){
+  watchPaused.value=!watchPaused.value
+  if(watchPaused.value){session++;browseNote.value='已请求暂停，保留最近完成的分段'}
+}
+export function duration(ms:number){
+  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')
+}
+export function label(p:Progress){
+  return duration(p.end)+' / '+duration(p.total)+' · '+Math.floor(100*p.end/p.total)+'% · '+p.parts+' 段 · 字幕 '+p.captions+' 段 · 听写 '+p.speech+' 段 · 仅画面 '+(p.parts-p.captions-p.speech)+' 段'
+}
+
 type Journal={entries:Entry[];retry?:number;day:string;count:number;rounds:number;last:number;seen:string[];queue:Picked[]}
 let lastRequest=0
 async function paced<T>(action:string,payload:unknown,active:()=>boolean){
@@ -129,7 +112,7 @@ async function paced<T>(action:string,payload:unknown,active:()=>boolean){
   return call<T>(action,payload)
 }
 
-type Impression={summary?:string;learned?:string;feeling:string;vision:boolean;stance?:string;thought?:string}
+type Impression={story?:string;summary?:string;learned?:string;feeling:string;vision:boolean;stance?:string;thought?:string}
 type Judgement={topic:string;stance:string;stage:string;source:string;reason:string;at:number}
 export function judgements(doc:SyncView['document']){
   const latest=new Map<string,Judgement>()
@@ -173,7 +156,7 @@ export function journal(id:string,now=Date.now()):Journal{
   state.rounds??=0
   state.seen??=[]
   state.entries??=[]
-  state.queue=(state.queue??[]).filter((v:Picked)=>now-v.at<7*86400000)
+  state.queue=(state.queue??[]).filter((v:Picked)=>!!v.progress||now-v.at<7*86400000)
   return state
 }
 
@@ -188,6 +171,7 @@ export function diaryFor(id:string){
 
 export function schedule(doc:SyncView['document'],now=clock.value){
   if(!browsing.value)return '浏览已关闭'
+  if(watchPaused.value)return '本次运行已暂停观影'
   if(doc.brain?.config?.moodEnabled===false)return '心情已关闭'
   const {perDay,videos}=preferences.value
   if(!perDay)return '每日浏览次数为 0，自动浏览已暂停'
@@ -214,54 +198,97 @@ export async function checkBlock(){
 export function recall(id:string,input:string){
   const q=input.replace(/\s/g,'')
   if(!/b站|哔哩哔哩|bilibili/i.test(q)||!/(看|刷|逛|观影|观看记录)/.test(q)||
-    !/(什么|哪些|啥|过吗|了吗|视频吗|看了没|看过没|看没看|看过的|看了的|有没有|记录|历史|没看|学到|感受|看法)/.test(q)||
+    !/(看完|什么|哪些|啥|过吗|了吗|视频吗|看了没|看过没|看没看|看过的|看了的|有没有|记录|历史|没看|学到|感受|看法)/.test(q)||
     /帮我|搜索|打开|推荐|代码|插件|我的|怎么|为什么|下载|去看一下/.test(q))return
   const state=journal(id)
   const day=new Date()
   if(q.includes('昨天'))day.setDate(day.getDate()-1)
   const rows=state.entries.filter(e=>e.clip&&['已分析','已看分镜'].includes(e.status)&&
     (!/今天|昨天/.test(q)||new Date(e.at).toDateString()===day.toDateString()))
-  if(!rows.length)return '这段时间没有可核实的 B 站观影记录。'+(state.queue.length?'目前有 '+state.queue.length+' 条候选，还没看完。':'')
-  return '我看的是抽样分镜和可用字幕。最近的记录有\n'+rows.slice(0,5).map(e=>
+  const pending=state.queue.find(v=>v.progress)
+  const prefix=pending?.progress&&!/昨天|今天/.test(q)?'《'+pending.title+'》还没看完，'+label(pending.progress)+'。\n':''
+  if(!rows.length)return prefix|| '这段时间没有可核实的 B 站观影记录。'+(state.queue.length?'目前有 '+state.queue.length+' 条候选，还没看完。':'')
+  return prefix+'我根据关键帧和可用的文字分析。旧版抽样记录不代表看完。最近的记录有\n'+rows.slice(0,5).map(e=>
     [new Date(e.at).toLocaleString()+' 《'+e.clip!.title+'》',e.clip!.creator,e.clip!.id,e.note,e.summary,e.thought,e.learned].filter(Boolean).join(' · ')).join('\n')
 }
 
-async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,manual:boolean){
-  browseNote.value='正在读取分镜 · '+clip.title
-  const shot=await paced<Sheet>('biliClip',{id:clip.id,cid:clip.cid,frames:preferences.value.frames},active)
-  if(!active())throw Error('暂停观看')
-  const {pace,image}=await sampleClip(shot,active)
-  if(!active())throw Error('暂停观看')
-  browseNote.value='正在本机分析 · '+clip.title
+async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,manual:boolean,save:()=>void){
   const previous=judgements(doc).get(clip.topic)
-  const opinion=await call<Impression|{deferred:true;reason?:string}|null>('biliImpression',{
-    subtitles:shot.subtitles?.join('\n')??'',manual,
-    previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
-    image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
-  })
-  if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'前台任务优先，稍后重试')
-  await call('biliReady')
-  if(!active())throw Error('暂停观看')
-  const feeling=opinion?.feeling
-  const change=reflect(previous,opinion,clip.id)
-  const reason=['B站片段',clip.topic,pace,feeling,change].filter(Boolean).join(' · ')
-  const analyzed=!!(opinion?.summary||opinion?.thought||opinion?.learned)
-  const note=[pace,shot.subtitleStatus??'无字幕',shot.frames.length+' 帧',analyzed?(opinion?.vision?'视觉模型':'文本模型'):'仅提取节奏，未获得有效内容分析',feeling].filter(Boolean).join(' · ')
-  const entry:Entry={at:Date.now(),clip,status:analyzed?'已分析':'已看分镜',frames:shot.frames.length,note,
-    summary:opinion?.summary,thought:opinion?.thought,learned:opinion?.learned}
-  return {entry,reason,change,feeling}
+  const guard=()=>{if(!active())throw Error('已暂停，下次从最近完成的分段续看')}
+  for(;;){
+    guard()
+    const old=clip.progress,from=old?.end??0
+    progress.value=old?label(old):'正在读取时长'
+    browseNote.value='读取视频 · '+clip.title
+    const shot=await paced<Segment>('biliClip',{id:clip.id,cid:clip.cid,from,speech:true},active)
+    guard()
+    const {video,audio}=shot
+    if(video.start!==from||video.end<=from||video.end>video.total||old&&old.total!==video.total)throw Error('时间轴不连续，保留上次进度')
+    const p:Progress=old??{end:0,total:video.total,decoded:0,frames:0,parts:0,captions:0,speech:0,story:'',notes:[]}
+    progress.value=label(p)
+    const span=duration(from)+'–'+duration(video.end)
+    browseNote.value='逐帧解码 · '+span+' · '+clip.title
+    const {pace,image,decoded,frames}=await keyframes(video,preferences.value.frames,active)
+    guard()
+    let subtitles=shot.subtitles.join('\n'),source=shot.subtitleStatus
+    if(!subtitles&&audio){
+      browseNote.value='本机中文听写 · '+span
+      try{
+        const pcm=await speechInput(audio,from,video.end)
+        guard()
+        subtitles=await call<string>('biliSpeech',pcm)
+        source=subtitles?'本机听写':'未识别到清晰语音'
+      }catch(e){source='听写不可用 · '+String(e)}
+    }
+    guard()
+    if([...subtitles].length>4000)throw Error('本段字幕过长，未计入进度')
+    const block=await checkBlock()
+    if(block)throw Error(block)
+    guard()
+    browseNote.value='本机视觉分析 · '+span+' · '+source
+    const last=video.end===video.total
+    const opinion=await call<Impression|{deferred:true;reason?:string}|null>('biliImpression',{
+      subtitles,manual,story:p.story,last,
+      previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
+      image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
+    })
+    if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'前台任务优先，稍后重试')
+    if(!opinion?.vision)throw Error('完整观影需要本机 Ollama 视觉模型')
+    if(!opinion.summary?.trim())throw Error('未取得有依据的分段摘要，稍后重试')
+    await call('biliReady')
+    guard()
+    const next:Progress={end:video.end,total:video.total,decoded:p.decoded+decoded,frames:p.frames+frames,
+      parts:p.parts+1,captions:p.captions+Number(!!shot.subtitles.length),speech:p.speech+Number(!shot.subtitles.length&&!!subtitles),
+      story:opinion.story||[p.story,opinion.summary].join(' ').trim().slice(-1100),
+      notes:[...p.notes,span+' · '+source+' · '+opinion.summary].slice(-60)}
+    clip.progress=next
+    progress.value=label(next)
+    if(!last){save();continue}
+    const feeling=opinion.feeling
+    const change=reflect(previous,opinion,clip.id)
+    const reason=['B站片段',clip.topic,pace,feeling,change].filter(Boolean).join(' · ')
+    const note='当前分 P 全程分析 · '+label(next)+' · 解码 '+next.decoded+' 帧 · 提取 '+next.frames+' 个关键帧 · '+feeling
+    const entry:Entry={at:Date.now(),clip,status:'已分析',frames:next.frames,note,
+      summary:opinion.story||next.story,thought:opinion.thought,learned:opinion.learned}
+    return {entry,reason,change,feeling}
+  }
 }
 
 export async function browse(view:SyncView,available:()=>boolean,manual=false){
-  if(!browsing.value||watching.value||!available())return
+  if(!browsing.value||watchPaused.value||watching.value||!available())return
   const doc=view.document,token=session,key='penguin-bili-'+doc.petId
-  const active=()=>token===session&&browsing.value&&available()
+  const active=()=>token===session&&browsing.value&&!foregroundChat.value&&available()
   const pref=settings(preferences.value)
   watching.value=true
   try{
     const now=Date.now(),state=journal(doc.petId,now)
     const save=(entry?:Entry)=>{
-      if(entry)state.entries=[entry,...state.entries].slice(0,200)
+      if(entry){
+        state.entries=[entry,...state.entries].slice(0,200)
+        for(const row of state.entries.slice(20)){
+          if(row.clip?.progress)row.clip.progress.notes=[]
+        }
+      }
       localStorage.setItem(key,JSON.stringify(state))
       revision.value++
     }
@@ -288,7 +315,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       }
       if(!pref.videos||!state.queue.length)return
       clip=state.queue[0]
-      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual)
+      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual,save)
       if(!active())throw Error('暂停观看')
       state.queue.shift()
       state.seen=[clip.id,...state.seen].slice(0,40)
@@ -302,11 +329,12 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       }catch{browseNote.value+=' · 本机记录已保存，心情更新失败'}
     }catch(e){
       if(!manual&&!clip&&token===session)state.last=0
-      if(clip&&state.queue.length>1)state.queue.push(state.queue.shift()!)
+      if(clip&&String(e).includes('暂无公开播放源')&&!clip.progress)state.queue.shift()
+      else if(clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
       state.retry=Date.now()+120000
-      save({at:Date.now(),status:'中断',clip,note:String(e)})
+      save({at:Date.now(),status:'中断',clip:clip?{...clip,progress:undefined}:undefined,note:String(e)})
       throw e
     }
   }catch(e){if(token===session)browseNote.value=String(e)}
-  finally{watching.value=false}
+  finally{watching.value=false;progress.value=""}
 }

@@ -928,6 +928,11 @@ pub async fn companion_chat(
         return tauri::async_runtime::spawn_blocking(move || record_pc_turn(&service, data))
             .await.map_err(|_| "任务记录保存中断。".to_string())?;
     }
+    if action == "biliSpeech" {
+        let root=service.chat_root()?;
+        return tauri::async_runtime::spawn_blocking(move || bili::stream::speech(&root,data))
+            .await.map_err(|_|"本地语音识别中断".to_string())?;
+    }
     if action == "biliImpression" {
         return tauri::async_runtime::spawn_blocking(move || {
             let deferred = json!({"deferred":true});
@@ -938,7 +943,8 @@ pub async fn companion_chat(
             let Some(_slot) = chat.scheduler.try_learning("B 站观影分析") else { return Ok(deferred) };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
-                "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),1000),
+                "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),4000),
+                "story":scrub(data["story"].as_str().unwrap_or(""),1200),"last":data["last"]==true,
                 "previous":scrub(data["previous"].as_str().unwrap_or(""),160),
                 "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
                 "personality":scrub(data["personality"].as_str().unwrap_or(""),20)}),

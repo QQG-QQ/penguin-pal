@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
-import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,hours,browse,diaryFor,schedule} from '../lib/companionBili'
+import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,pauseWatch,watchPaused,progress as watchProgress,label,hours,browse,diaryFor,schedule} from '../lib/companionBili'
 import BiliLogin from './BiliLogin.vue'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
@@ -190,19 +190,23 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <BiliLogin v-if="browsing&&native&&tab==='outreach'"/>
       <template v-if="view&&browsing">
         <p><small>{{schedule(view.document)}}</small></p>
-        <button :disabled="watching||!native||savingBrowse||!bili.videos" @click="watchNow">{{watching?'观影处理中…':'立即观看一次'}}</button>
-        <small>手动观看不计入自动额度，可在时段外使用。只读抽样分镜与可用字幕，离线、内存不足或关闭心情时暂停。</small>
+        <button :disabled="watchPaused||watching||!native||savingBrowse||!bili.videos" @click="watchNow">{{watching?'观影处理中…':'立即观看一次'}}</button>
+        <button @click="pauseWatch">{{watchPaused?'恢复观影':'暂停观影'}}</button>
+        <small>手动观看不计入自动额度，可在时段外使用。逐段解码当前分 P，按画面变化提取关键帧。无字幕时尝试 Windows 本地中文听写，离线、内存不足或关闭心情时暂停。</small>
       </template>
+      <p v-if="watching&&watchProgress"><strong>{{watchProgress}}</strong></p>
       <details v-if="diary">
         <summary>本机观影记录 · {{diary.queue.length}} 条候选 · {{diary.entries.length}} 条动态</summary>
-        <small>保留最近 200 条动态。候选保留 7 天。</small>
-        <p v-for="v in diary.queue" :key="v.id">候选 · {{v.title}}<small>{{date(v.at)}} · {{v.creator}} · {{v.id}}</small></p>
+        <small>保留最近 200 条动态。未开始的候选保留 7 天。最近 20 条动态各保留最多 60 段明细。</small>
+        <p v-for="v in diary.queue" :key="v.id">候选 · {{v.title}}<small>{{date(v.at)}} · {{v.creator}} · {{v.id}}</small><small v-if="v.progress">待续看 · {{label(v.progress)}}</small></p>
         <p v-for="(e,i) in diary.entries" :key="i">
           <strong>{{e.status}} {{e.clip?.title}}</strong>
           <small>{{date(e.at)}} {{e.clip?.creator}} {{e.clip?.id}} · {{e.note}}</small>
+          <small v-if="e.status==='已分析'&&!e.clip?.progress">旧版抽样，未核实全程</small>
           <small v-if="e.summary">内容 · {{e.summary}}</small>
           <small v-if="e.thought">感想 · {{e.thought}}</small>
           <small v-if="e.learned">收获 · {{e.learned}}</small>
+          <small v-for="line in e.clip?.progress?.notes" :key="line">{{line}}</small>
         </p>
       </details>
       <details v-if="browsing">
@@ -211,10 +215,10 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <label>自动结束（小时）<input type="number" min="0" max="23" v-model.number="hours.to" @change="saveSettings"/></label>
         <small>独立于聊天免打扰，可跨午夜，起止相同为全天。自动刷列表至少间隔 30 分钟。</small>
         <label v-for="(bounds,key) in limits" :key="key">
-          {{({perDay:'每天刷几次',topN:'每次挑几条',videos:'每天最多看几条画面',frames:'每条抽几帧'})[key]}}
+          {{({perDay:'每天刷几次',topN:'每次挑几条',videos:'每天最多看几条画面',frames:'每段关键帧上限'})[key]}}
           <input type="number" :min="bounds[0]" :max="bounds[1]" v-model.number="bili[key]" @change="saveSettings"/>
         </label>
-        <small>刷到只加入候选。看过后，类别、节奏与感受会随心情记录同步。本机 Ollama 可参考字幕和分镜。看法原文只存本机，类别、倾向、修订状态及视频编号随心情记录同步。每天观看设为 0 只浏览列表。</small>
+        <small>刷到只加入候选。看过后，类别、节奏与感受会随心情记录同步。需要本机 Ollama 视觉模型。看法原文只存本机，类别、倾向、修订状态及视频编号随心情记录同步。每天观看设为 0 只浏览列表。</small>
       </details>
       <p v-if="browseNote"><small>{{browseNote}}</small></p>
       <details v-if="viewing.length">

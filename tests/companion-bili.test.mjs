@@ -9,7 +9,7 @@ function load(invoke=()=>{},dom={}){
   const js=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
   const api={},store=new Map()
   const storage={getItem:key=>store.get(key),setItem:(key,value)=>store.set(key,value)}
-  new Function('exports','require','localStorage','document','Image',js)(api,()=>({invoke,ref:value=>({value})}),storage,dom.document,dom.Image)
+  new Function('exports','require','localStorage','document','Image',js)(api,()=>({invoke,ref:value=>({value}),keyframes:async()=>({decoded:720,frames:9,image:'pic',pace:'舒缓'})}),storage,dom.document,dom.Image)
   return {api,store}
 }
 const list=['自然','游戏'].map((category,i)=>({category,cid:i+1,id:'video'+i,title:category}))
@@ -104,6 +104,7 @@ test('automatic local vision, explicit text and no cloud fallback',async t=>{
   assert.equal(first.summary,'河边筑巢')
   assert.equal(calls[0].model,'vision:3b')
   assert.equal(calls[0].think,false)
+  assert.ok(calls[0].format.required.includes('story'))
   assert.deepEqual(calls[0].messages[0].images,['test-frame'])
   assert.equal(totals.calls,1)
   provider.model='small:1b'
@@ -144,7 +145,7 @@ test('preempted analysis keeps the clip queued and does not change mood or quota
   const calls=[]
   const {api,store}=load(async (_,req)=>{
     calls.push(req.action)
-    if(req.action==='biliClip')return {sheets:['x'],cols:2,width:1,height:1,frames:[[0,0],[0,1]]}
+    if(req.action==='biliClip')return {video:{start:0,end:30000,total:30000},subtitles:[],subtitleStatus:'无字幕'}
     if(req.action==='biliImpression')return {deferred:true}
     return req.payload
   },{
@@ -156,7 +157,7 @@ test('preempted analysis keeps the clip queued and does not change mood or quota
   await api.setBrowsing(true)
   await api.browse({document:doc},()=>true)
   const journal=JSON.parse(store.get('penguin-bili-pet'))
-  assert.deepEqual(calls,['biliSet','biliClip','biliImpression'])
+  assert.deepEqual(calls,['biliSet','biliClip','biliBlock','biliImpression'])
   assert.deepEqual(journal.queue,[clip])
   assert.deepEqual(journal.seen,[])
   assert.equal(journal.count,0)
@@ -180,7 +181,7 @@ test('manual offline-sync viewing, retry, local-only recall and mood failure',as
     if(req.action==='biliList')return [{...list[0],creator:'自然频道',title:'河边的鸟',id:'BV1234567890'}]
     if(req.action==='biliClip'){
       if(fail)throw Error('分镜不可用')
-      return {sheets:['x'],cols:2,width:1,height:1,frames:[[0,0],[0,1]]}
+      return {video:{start:0,end:30000,total:30000},subtitles:[],subtitleStatus:'无字幕'}
     }
     if(req.action==='biliImpression')return {feeling:'喜欢',vision:true,summary:'河边筑巢',learned:'了解筑巢行为'}
     if(req.action==='mood')throw Error('sync failed')
@@ -203,4 +204,39 @@ test('manual offline-sync viewing, retry, local-only recall and mood failure',as
   assert.equal(state.entries[0].status,'已分析')
   assert.match(api.recall('pet','你看了些什么B站视频？'),/河边的鸟.*自然频道.*BV1234567890.*河边筑巢.*了解筑巢行为/)
   assert.doesNotMatch(api.recall('other','你看了些什么B站视频？'),/河边/)
+})
+
+test('resume only at committed boundaries, skip neither interrupted nor missing segments',async()=>{
+  const offsets=[]
+  let ok=false,moods=0
+  const {api,store}=load(async(_,req)=>{
+    if(req.action==='biliClip'){
+      const start=req.payload.from
+      offsets.push(start)
+      return {video:{start,end:start+30000,total:60000},subtitles:['河边筑巢'],subtitleStatus:'已读取该段字幕'}
+    }
+    if(req.action==='biliImpression'){
+      if(req.payload.last){
+        assert.equal(req.payload.story,'河边筑巢')
+        if(!ok)return {deferred:true}
+      }
+      return {vision:true,summary:'河边筑巢',feeling:'喜欢'}
+    }
+    if(req.action==='mood')moods++
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  store.set('penguin-bili-pet',JSON.stringify({queue:[{...list[0],topic:'自然',at:Date.now()}]}))
+  const play=()=>api.browse({document:doc},()=>true,true)
+  await play()
+  assert.equal(api.journal('pet').queue[0].progress.end,30000)
+  assert.match(api.recall('pet','B站视频看完了吗'),/还没看完.*50%/)
+  assert.equal(moods,0)
+  ok=true
+  await play()
+  assert.deepEqual(offsets,[0,30000,30000])
+  const finished=api.journal('pet').entries[0]
+  assert.match(finished.note,/100%.*2 段.*1440 帧/)
+  assert.equal(finished.clip.progress.notes.length,2)
+  assert.equal(moods,1)
 })
