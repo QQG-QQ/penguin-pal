@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
-import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,foregroundChat} from './lib/companionBili'
+import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,foregroundChat,continuing} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
@@ -58,6 +58,12 @@ async function browseTick(){
   function reason(){
     const gate=chatGate(),latest=syncView.value
     if(disposed||!latest||latest.document.petId!==view?.document.petId)return '桌宠状态已变化'
+    if(continuing.value?.pet===latest.document.petId){
+      if(latest.document.brain?.config?.moodEnabled===false)return '心情已关闭'
+      if(chatOpen.value||gate.busy||gate.working)return '等待前台任务结束后续看'
+      if(safeMode.value||gate.fullscreen)return '安全模式或全屏结束后续看'
+      return ''
+    }
     if(paused(latest.document,new Date().getHours()))return '当前不在观影时段或心情已关闭'
     if(!gate.visible||gate.fullscreen)return '桌宠隐藏或全屏中'
     if(safeMode.value||state.value.preferences.quiet)return '安全模式或安静陪伴中'

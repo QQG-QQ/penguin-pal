@@ -89,6 +89,19 @@ fn index(b: &[u8], offset: u64) -> Option<Vec<(u64, u64)>> {
     Some(spans)
 }
 
+fn segment_end(spans: &[(u64, u64)], from: u64, until: Option<u64>) -> usize {
+    let end = spans.len() - 1;
+    let stop = until.unwrap_or(from + 30000);
+    let last = spans.partition_point(|s| s.0 < stop).min(end);
+    // Include the real final frames instead of making a separate sub-second model call.
+    if until.is_none() && spans[end].0 - spans[last].0 <= 1000
+        && spans[end].0 - from <= 60000 {
+        end
+    } else {
+        last
+    }
+}
+
 async fn track(
     root: &Path,
     c: &Client,
@@ -129,8 +142,7 @@ async fn track(
         if first + 1 >= spans.len() || until.is_none() && spans[first].0 != from {
             return Err("播放时间轴已变化，请重新选片".into());
         }
-        let stop = until.unwrap_or(from + 30000);
-        let last = spans.partition_point(|s| s.0 < stop).min(spans.len() - 1);
+        let last = segment_end(&spans, from, until);
         if last <= first || spans[last].0 - from > 60000 {
             return Err("分段时间异常".into());
         }
@@ -229,6 +241,14 @@ pub(super) async fn segment(root: &Path, c: &Client, data: Value) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_tail_is_covered_once_without_extending_audio_boundaries() {
+        let spans = [(0,0),(30000,1),(60000,2),(90000,3),(90533,4)];
+        assert_eq!(segment_end(&spans, 30000, None), 2);
+        assert_eq!(segment_end(&spans, 60000, None), 4);
+        assert_eq!(segment_end(&spans, 60000, Some(90000)), 3);
+        assert_eq!(segment_end(&spans, 90000, None), 4);
+    }
     #[test]
     fn contiguous_index_and_bounds() {
         let mut b = vec![0u8; 56];

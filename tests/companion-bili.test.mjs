@@ -177,7 +177,7 @@ test('independent overnight hours, explicit protection and no fabricated recall'
 
 test('manual offline-sync viewing, retry, local-only recall and mood failure',async()=>{
   let fail=true
-  const {api}=load(async(_,req)=>{
+  const {api,store}=load(async(_,req)=>{
     if(req.action==='biliList')return [{...list[0],creator:'自然频道',title:'河边的鸟',id:'BV1234567890'}]
     if(req.action==='biliClip'){
       if(fail)throw Error('分镜不可用')
@@ -197,9 +197,12 @@ test('manual offline-sync viewing, retry, local-only recall and mood failure',as
   assert.equal(api.journal('pet').entries[0].status,'中断')
   assert.doesNotMatch(api.recall('pet','最近看了哪些B站视频'),/河边/)
   fail=false
-  await manual()
+  const retry=api.journal('pet')
+  retry.rounds=1
+  store.set('penguin-bili-pet',JSON.stringify(retry))
+  await api.browse({document:doc},()=>true)
   const state=api.journal('pet')
-  assert.equal(state.count,0)
+  assert.equal(state.count,1)
   assert.equal(state.queue.length,0)
   assert.equal(state.entries[0].status,'已分析')
   assert.match(api.recall('pet','你看了些什么B站视频？'),/河边的鸟.*自然频道.*BV1234567890.*河边筑巢.*了解筑巢行为/)
@@ -208,9 +211,11 @@ test('manual offline-sync viewing, retry, local-only recall and mood failure',as
 
 test('resume only at committed boundaries, skip neither interrupted nor missing segments',async()=>{
   const offsets=[]
-  let ok=false,moods=0
+  let ok=false,moods=0,refreshes=0
   const {api,store}=load(async(_,req)=>{
+    if(req.action==='biliList'){refreshes++;return list}
     if(req.action==='biliClip'){
+      assert.equal(req.payload.id,list[1].id)
       const start=req.payload.from
       offsets.push(start)
       return {video:{start,end:start+30000,total:60000},subtitles:['河边筑巢'],subtitleStatus:'已读取该段字幕'}
@@ -232,11 +237,66 @@ test('resume only at committed boundaries, skip neither interrupted nor missing 
   assert.equal(api.journal('pet').queue[0].progress.end,30000)
   assert.match(api.recall('pet','B站视频看完了吗'),/还没看完.*50%/)
   assert.equal(moods,0)
+  assert.equal(api.continuing.value.id,list[1].id)
   ok=true
-  await play()
+  api.preferences.value.perDay=0
+  api.pauseWatch()
+  await api.browse({document:doc},()=>true)
+  assert.equal(offsets.length,2)
+  api.pauseWatch()
+  await api.browse({document:doc},()=>true)
+  assert.equal(refreshes,1)
+  assert.equal(api.journal('pet').queue[0].id,list[0].id)
+  assert.equal(api.journal('pet').count,0)
+  assert.equal(api.continuing.value,undefined)
   assert.deepEqual(offsets,[0,30000,30000])
   const finished=api.journal('pet').entries[0]
   assert.match(finished.note,/100%.*2 段.*1440 帧/)
   assert.equal(finished.clip.progress.notes.length,2)
   assert.equal(moods,1)
+})
+
+test('every manual click refreshes the list and never consumes stale or interrupted candidates',async()=>{
+  const requests=[]
+  const {api,store}=load(async(_,req)=>{
+    if(req.action==='biliList'||req.action==='biliClip')requests.push(req.action)
+    if(req.action==='biliList')return list
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  const queue=[{...list[0],topic:'自然',at:Date.now(),progress:{end:90000,total:90533}}]
+  store.set('penguin-bili-pet',JSON.stringify({queue,seen:[list[1].id]}))
+  for(let i=0;i<2;i++)await api.browse({document:doc},()=>true,true)
+  assert.deepEqual(requests,['biliList','biliList'])
+  assert.deepEqual(api.journal('pet').queue,queue)
+  assert.match(api.browseNote.value,/没有符合兴趣的新视频/)
+  assert.equal(api.duration(90533),'1:30.533')
+})
+
+test('manual preemption resumes on a timer tick without clicks or another list request',async()=>{
+  let lists=0,attempts=0
+  const {api}=load(async(_,req)=>{
+    if(req.action==='biliList'){lists++;return [list[0]]}
+    if(req.action==='biliClip')return {video:{start:0,end:30533,total:30533},subtitles:[],subtitleStatus:'无字幕'}
+    if(req.action==='biliImpression'){
+      assert.equal(req.payload.title,list[0].title)
+      assert.equal(req.payload.last,true)
+      return ++attempts===1?{deferred:true}:{vision:true,summary:'天空出现旋涡',feeling:'一般'}
+    }
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  api.preferences.value.perDay=0
+  await api.browse({document:doc},()=>true,true)
+  assert.equal(api.continuing.value.id,list[0].id)
+  api.continuing.value.after=Date.now()-1
+  api.foregroundChat.value=true
+  await api.browse({document:doc},()=>true)
+  assert.equal(attempts,1)
+  api.foregroundChat.value=false
+  await api.browse({document:doc},()=>true)
+  assert.equal(attempts,2)
+  assert.equal(lists,1)
+  assert.equal(api.journal('pet').entries[0].status,'已分析')
+  assert.equal(api.continuing.value,undefined)
 })

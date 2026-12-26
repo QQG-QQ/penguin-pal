@@ -98,7 +98,7 @@ pub async fn handle(
                 .take(40)
                 .map(|v| {
                     json!({
-                        "id":v["bvid"],"cid":v["cid"],"title":v["title"],"category":v["tname"],"creator":v["owner"]["name"]
+                        "id":v["bvid"],"cid":v["cid"],"title":v["title"],"category":v["tname"],"creator":v["owner"]["name"],"published":v["pubdate"]
                     })
                 })
                 .collect(),

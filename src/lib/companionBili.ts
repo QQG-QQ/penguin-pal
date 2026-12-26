@@ -3,15 +3,18 @@ import {ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import type {SyncView} from './companionSync'
 
-type Clip={id:string;cid:number;creator?:string;title:string;category:string}
+type Clip={id:string;cid:number;creator?:string;published?:number;title:string;category:string}
 const topics=['动物','自然','美食','旅行','手工','科普','科技','数码','运动','游戏','动画','舞蹈','搞笑','绘画']
 export const browsing=ref(false),browseNote=ref(''),savingBrowse=ref(false)
+export const continuing=ref<{pet:string;id:string;after:number}>()
+export const currentTitle=ref('')
 let session=0
 export const watching=ref(false),blockReason=ref(""),clock=ref(Date.now())
 const call=<T>(action:string,payload:unknown=null)=>invoke<T>('companion_chat',{action,payload})
 
 export async function setBrowsing(value?:boolean){
   if(savingBrowse.value)return
+  if(value===false)continuing.value=undefined
   savingBrowse.value=true
   const token=++session
   browsing.value=false
@@ -93,10 +96,11 @@ type Picked=Clip&{topic:string;at:number;progress?:Progress}
 export const progress=ref(''),foregroundChat=ref(false),watchPaused=ref(false)
 export function pauseWatch(){
   watchPaused.value=!watchPaused.value
+  if(!watchPaused.value&&continuing.value)continuing.value.after=0
   if(watchPaused.value){session++;browseNote.value='已请求暂停，保留最近完成的分段'}
 }
 export function duration(ms:number){
-  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')
+  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')+(ms%1000?'.'+String(ms%1000).padStart(3,'0'):'')
 }
 export function label(p:Progress){
   return duration(p.end)+' / '+duration(p.total)+' · '+Math.floor(100*p.end/p.total)+'% · '+p.parts+' 段 · 字幕 '+p.captions+' 段 · 听写 '+p.speech+' 段 · 仅画面 '+(p.parts-p.captions-p.speech)+' 段'
@@ -173,6 +177,7 @@ export function schedule(doc:SyncView['document'],now=clock.value){
   if(!browsing.value)return '浏览已关闭'
   if(watchPaused.value)return '本次运行已暂停观影'
   if(doc.brain?.config?.moodEnabled===false)return '心情已关闭'
+  if(continuing.value?.pet===doc.petId)return blockReason.value||'前台空闲后自动续看，约每 15 秒检查一次'
   const {perDay,videos}=preferences.value
   if(!perDay)return '每日浏览次数为 0，自动浏览已暂停'
   const state=diaryFor(doc.petId)
@@ -237,8 +242,8 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
         const pcm=await speechInput(audio,from,video.end)
         guard()
         subtitles=await call<string>('biliSpeech',pcm)
-        source=subtitles?'本机听写':'未识别到清晰语音'
-      }catch(e){source='听写不可用 · '+String(e)}
+        source+=subtitles?' · 本机听写':' · 未识别到清晰语音'
+      }catch(e){source+=' · 听写不可用 · '+String(e)}
     }
     guard()
     if([...subtitles].length>4000)throw Error('本段字幕过长，未计入进度')
@@ -248,7 +253,7 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
     browseNote.value='本机视觉分析 · '+span+' · '+source
     const last=video.end===video.total
     const opinion=await call<Impression|{deferred:true;reason?:string}|null>('biliImpression',{
-      subtitles,manual,story:p.story,last,
+      subtitles,manual,title:clip.title,story:p.story,last,
       previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
       image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
     })
@@ -293,7 +298,12 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       revision.value++
     }
     if(doc.brain?.config?.moodEnabled===false){browseNote.value='心情已关闭';return}
-    if(manual){
+    const resume=!manual&&continuing.value?.pet===doc.petId?continuing.value:undefined
+    if(resume){
+      if(resume.id!==state.queue[0]?.id||!pref.videos){continuing.value=undefined;return}
+      if(now<resume.after||foregroundChat.value)return
+    }
+    if(manual||resume){
       if(!pref.videos){browseNote.value='每日观看设为 0，仅浏览列表';return}
       const block=await checkBlock()
       if(block){browseNote.value=block;return}
@@ -301,25 +311,42 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
     }else if(!pref.perDay||now<(state.retry||0)||pref.videos&&state.count>=pref.videos)return
     let clip:Picked|undefined
     try{
-      if(manual?!state.queue.length:state.rounds<pref.perDay&&now>=nextList(state)){
+      if(manual||(!resume&&state.rounds<pref.perDay&&now>=nextList(state))){
         browseNote.value='正在浏览 B 站热门列表'
         if(!manual)state.last=now
         save()
         const list=await paced<Clip[]>('biliList',null,active)
         if(!active())throw Error('暂停选片')
-        const picks=rankClips(list,doc,[...state.seen,...state.queue.map(v=>v.id)]).slice(0,pref.topN)
-        if(!manual)state.rounds++
-        state.queue.push(...picks.map(({id,cid,title,creator,category,topic})=>({id,cid,title,creator,category,topic,at:now})))
+        const ranked=rankClips(list,doc,[...state.seen,...state.queue.map(v=>v.id)])
+        if(manual){
+          const freshness=(v:Clip)=>v.published?1+1/(1+Math.max(0,now/1000-v.published)/86400):1
+          ranked.sort((a,b)=>b.score*freshness(b)-a.score*freshness(a))
+        }
+        const picks=ranked.slice(0,manual?1:pref.topN).map(({id,cid,title,creator,category,topic})=>({id,cid,title,creator,category,topic,at:now}))
+        if(manual){
+          if(!picks.length){
+            browseNote.value='已刷新 B 站热门列表，暂时没有符合兴趣的新视频'
+            save({at:now,status:'浏览',note:browseNote.value})
+            return
+          }
+          continuing.value=undefined
+          state.queue.unshift(...picks)
+        }else{
+          state.rounds++
+          state.queue.push(...picks)
+        }
         browseNote.value='浏览 '+list.length+' 条，新增 '+picks.length+' 条候选'
         save({at:now,status:'浏览',note:browseNote.value})
       }
       if(!pref.videos||!state.queue.length)return
       clip=state.queue[0]
-      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual,save)
+      currentTitle.value=clip.title
+      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual||!!resume,save)
       if(!active())throw Error('暂停观看')
       state.queue.shift()
       state.seen=[clip.id,...state.seen].slice(0,40)
-      if(!manual)state.count++
+      if(!manual&&!resume)state.count++
+      continuing.value=undefined
       state.retry=0
       save(entry)
       browseNote.value=entry.status+' · '+clip.title+' · '+entry.note
@@ -329,12 +356,23 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       }catch{browseNote.value+=' · 本机记录已保存，心情更新失败'}
     }catch(e){
       if(!manual&&!clip&&token===session)state.last=0
-      if(clip&&String(e).includes('暂无公开播放源')&&!clip.progress)state.queue.shift()
-      else if(clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
-      state.retry=Date.now()+120000
-      save({at:Date.now(),status:'中断',clip:clip?{...clip,progress:undefined}:undefined,note:String(e)})
+      const waiting=!!clip&&(manual||!!resume)&&browsing.value&&
+        (watchPaused.value||/前台任务|内存不足|暂停|中断观影/.test(String(e)))
+      if(waiting&&clip){
+        continuing.value={pet:doc.petId,id:clip.id,after:Date.now()+10000}
+      }else if(resume)continuing.value=undefined
+      if(!waiting&&clip&&String(e).includes('暂无公开播放源')&&!clip.progress)state.queue.shift()
+      else if(!waiting&&clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
+      if(!manual&&!resume)state.retry=Date.now()+120000
+      const prior=state.entries[0]
+      const repeated=waiting&&prior?.status==='中断'&&prior.clip?.id===clip?.id&&prior.note===String(e)
+      save(repeated?undefined:{at:Date.now(),status:'中断',clip:clip?{...clip,progress:undefined}:undefined,note:String(e)})
+      if(waiting&&clip){
+        browseNote.value='《'+clip.title+'》 · '+String(e).replace(/^Error: /,'')+(watchPaused.value?'':' · 将自动续看')
+        return
+      }
       throw e
     }
   }catch(e){if(token===session)browseNote.value=String(e)}
-  finally{watching.value=false;progress.value=""}
+  finally{watching.value=false;progress.value="";currentTitle.value=""}
 }

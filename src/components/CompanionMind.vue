@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
-import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,pauseWatch,watchPaused,progress as watchProgress,label,hours,browse,diaryFor,schedule} from '../lib/companionBili'
+import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,currentTitle,pauseWatch,watchPaused,progress as watchProgress,label,hours,browse,diaryFor,schedule} from '../lib/companionBili'
 import BiliLogin from './BiliLogin.vue'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
@@ -10,6 +10,7 @@ const props=defineProps<{section:'model'|'memory'|'mood'|'outreach'|null;view:Sy
 const emit=defineEmits<{received:[ChatView];workChat:[boolean];sync:[SyncView]}>()
 const busy=ref(false),error=ref(''),info=ref(''),dirty=ref(false)
 const diary=computed(()=>props.view?diaryFor(props.view.document.petId):null)
+const pendingVideo=computed(()=>diary.value?.queue.find(v=>v.progress))
 function watchNow(){
   const view=props.view
   if(view)void browse(view,()=>props.view?.document.petId===view.document.petId&&props.view?.document.brain?.config?.moodEnabled!==false,true)
@@ -192,9 +193,10 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <p><small>{{schedule(view.document)}}</small></p>
         <button :disabled="watchPaused||watching||!native||savingBrowse||!bili.videos" @click="watchNow">{{watching?'观影处理中…':'立即观看一次'}}</button>
         <button @click="pauseWatch">{{watchPaused?'恢复观影':'暂停观影'}}</button>
-        <small>手动观看不计入自动额度，可在时段外使用。逐段解码当前分 P，按画面变化提取关键帧。无字幕时尝试 Windows 本地中文听写，离线、内存不足或关闭心情时暂停。</small>
+        <small>每次点击重新刷新 B 站热门列表，按兴趣和发布时间挑选新片。手动观看不计入自动额度，可在时段外使用。逐段解码当前分 P，按画面变化提取关键帧。无字幕时尝试 Windows 本地中文听写，离线、内存不足或关闭心情时暂停。</small>
       </template>
-      <p v-if="watching&&watchProgress"><strong>{{watchProgress}}</strong></p>
+      <p v-if="watching&&watchProgress"><strong>《{{currentTitle}}》 · {{watchProgress}}</strong></p>
+      <p v-else-if="pendingVideo?.progress"><strong>待续看 · 《{{pendingVideo.title}}》</strong><small>{{label(pendingVideo.progress)}}</small></p>
       <details v-if="diary">
         <summary>本机观影记录 · {{diary.queue.length}} 条候选 · {{diary.entries.length}} 条动态</summary>
         <small>保留最近 200 条动态。未开始的候选保留 7 天。最近 20 条动态各保留最多 60 段明细。</small>

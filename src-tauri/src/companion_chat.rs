@@ -944,6 +944,7 @@ pub async fn companion_chat(
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
                 "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),4000),
+                "title":scrub(data["title"].as_str().unwrap_or(""),160),
                 "story":scrub(data["story"].as_str().unwrap_or(""),1200),"last":data["last"]==true,
                 "previous":scrub(data["previous"].as_str().unwrap_or(""),160),
                 "topic":scrub(data["topic"].as_str().unwrap_or(""),40),
