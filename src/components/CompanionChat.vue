@@ -55,6 +55,7 @@ async function agent(op:string,extra:Record<string,unknown>={}){
   const n=++serial
   const value=await call('agent',{op,id:job.value?.id??null,nonce:pending.value?.nonce,...extra})
   if(n!==serial)return
+  const previous=state.value.live?.preview
   const before=job.value?.version
   state.value=value
   if(op==='status'&&typeof value.llmRevision==='number'&&seenRevision!==value.llmRevision)await loadLlm(value.llmRevision)
@@ -65,7 +66,7 @@ async function agent(op:string,extra:Record<string,unknown>={}){
     if(value.job.state==='done')lastDone=value.job.id
   }
   lastId=value.job?.id||''
-  if(before!==value.job?.version){await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}
+  if(before!==value.job?.version||previous!==value.live?.preview){await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}
 }
 function act(op:string,extra:Record<string,unknown>={}){return run(()=>agent(op,extra))}
 function delegateRoutine(){
@@ -117,9 +118,10 @@ function send(queue=false){
         <article v-if="m" :class="m.role"><b>{{m.role==='user'?'你':petName}}</b><template v-if="m.role==='assistant'"><p>{{sources(m.text).body}}</p><details v-if="sources(m.text).refs.length"><summary>参考来源 · {{sources(m.text).refs.length}}</summary><p v-for="link in sources(m.text).refs" :key="link">{{link}}</p></details></template><p v-else>{{m.text}}</p><figure v-for="image in attachments(m.id)" :key="image.id" class="chat-image"><img v-if="!broken.includes(image.id)" :src="convertFileSrc(image.path)" :alt="image.caption||visualLabel(image.kind)" loading="lazy" @error="broken.push(image.id)"/><small v-else>这张图片已清理，可重新让企鹅画一张。</small><figcaption>{{image.kind==='mood_card'?new Date(image.at).toLocaleDateString('zh-CN')+' · ':''}}{{image.caption||visualLabel(image.kind)}}<small>心情 {{Math.round(image.mood)}} · {{image.reused?'收藏的表情':'企鹅画的'}}<span v-if="image.useReference"> · 已使用角色参考图</span></small></figcaption></figure></article>
       </template>
       <article v-if="activeJob" class="user"><p>{{job.input}}</p></article>
+      <article v-if="activeJob&&state.live?.preview" class="assistant"><b>{{petName}}</b><p>{{state.live.preview}}</p></article>
       <article v-if="job" class="pc-result">
         <details :key="job.id" :open="activeJob">
-        <summary>{{activeJob?labels[job.state]:'执行过程'}} · {{job.steps.length}} 步{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
+        <summary>{{activeJob?(state.live?.phase||labels[job.state]):'执行过程'}}<span v-if="job.steps.length"> · {{job.steps.length}} 步</span>{{job.steps.some((v:any)=>v.ok===false)?' · 有失败步骤':''}}</summary>
         <b>{{job.model||job.provider}}{{job.size?' · 窗口 '+job.size:''}}</b>
         <details v-if="job.checkpoint"><summary>已自动压缩 {{job.checkpoint.round}} 次 · 查看摘要</summary><p>{{job.checkpoint.text}}</p></details>
         <small v-if="job.diagnosticError">诊断记录保存失败</small>
@@ -129,6 +131,8 @@ function send(queue=false){
           <p>{{step.text}}{{step.truncated?'…已截断':''}}</p>
         </details>
         <p v-if="job.state==='executing'">{{apps[job.operation.proposal]}} {{job.operation.command}}</p>
+        <small v-if="job.generation">{{job.generation}}</small>
+        <small v-if="job.memoryStatus">{{job.memoryStatus}}</small>
         <p v-if="job.note">{{job.note}}</p>
         <button v-if="!state.busy&&!pending" @click="act('clear')">清除任务、队列及撤销记录</button>
         </details>
@@ -168,6 +172,8 @@ function send(queue=false){
         <small>仅本机加密保存最近 30 个任务，不记录原始路径、提示词和工具输出。共 {{diagnostics.length}} 项</small>
         <details v-for="d in diagnostics" :key="d.id">
           <summary>{{new Date(d.at).toLocaleString()}} · {{d.provider}} · {{d.events.length}} 步</summary>
+          <small v-if="d.generation">{{d.generation}}</small>
+          <small v-if="d.memoryStatus">{{d.memoryStatus}}</small>
           <small>决策 {{d.decisions?.map((v:any)=>apps[v.tool]||v.tool).join(' → ')}}</small>
           <small v-for="(e,i) in d.events" :key="i">{{apps[e.tool]||e.tool}} · {{e.ok?'成功':'失败'}} {{e.pathKind}} {{e.reason}}</small>
         </details>

@@ -220,7 +220,10 @@ async fn deepseek_models(llm: &crate::companion_llm::LlmConfig) -> Result<Value,
     Ok(json!({"models": models, "defaultModel": default, "source": "api"}))
 }
 
-fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
+fn bridge(service: &Service, request: Value) -> Result<Value, String> {
+    bridge_progress(service, request, |_| {}, None)
+}
+fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnMut(Value), background: Option<&Scheduler>) -> Result<Value, String> {
     request["petSession"] = json!(pet_session(""));
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) { request["visualContext"] = crate::companion_visual::context(service); }
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) {
@@ -333,19 +336,53 @@ fn bridge(service: &Service, mut request: Value) -> Result<Value, String> {
         return Err("聊天发送失败。".into());
     }
     drop(input);
-    let output = child.wait_with_output().map_err(|_| "聊天后台中断。")?;
-    if output.stdout.len() > 1024 * 1024 {
-        return Err("聊天返回超过容量上限。".into());
-    }
-    let value: Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| "聊天后台没有返回有效数据。")?;
+    // Only the final result goes into history. Drain background output while polling
+    // for new interactive work so a full pipe cannot block model preemption.
+    use std::io::{BufRead, BufReader, Read};
+    let pipe=child.stdout.take().ok_or("聊天通道未就绪。")?;
+    let mut reader: Box<dyn BufRead> = if let Some(scheduler)=background {
+        let drain=std::thread::spawn(move || {
+            let mut data=Vec::new();
+            pipe.take(1024*1024+1).read_to_end(&mut data).map(|_|data)
+        });
+        while matches!(child.try_wait(),Ok(None)) {
+            if scheduler.interactive_waiting() {
+                let _=child.kill();
+                let _=child.wait();
+                let _=drain.join();
+                return Err("后台整理已让出模型".into());
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let data=drain.join().map_err(|_|"后台整理中断")?.map_err(|_|"后台整理中断")?;
+        Box::new(std::io::Cursor::new(data))
+    } else { Box::new(BufReader::new(pipe)) };
+    let result = (|| -> Result<Value, String> {
+        let mut frame = Vec::new();
+        loop {
+            frame.clear();
+            reader.by_ref().take(1024*1024+1).read_until(b'\n', &mut frame)
+                .map_err(|_| "聊天后台中断。")?;
+            if frame.len() > 1024*1024 { return Err("聊天返回超过容量上限。".into()); }
+            let mut value: Value = serde_json::from_slice(&frame).map_err(|_| "聊天后台没有返回有效数据。")?;
+            if value["progress"].is_object() {
+                progress(value["progress"].take());
+            } else {
+                return Ok(value);
+            }
+        }
+    })();
+    drop(reader);
+    if result.is_err() { let _ = child.kill(); }
+    let status = child.wait().map_err(|_| "聊天后台中断。")?;
+    let value = result?;
     if request["provider"]["kind"]=="ollama" && workspace::record_usage(&service.chat_root()?,&value["usage"]).is_err(){
         eprintln!("本地用量统计写入失败");
     }
     if let Some(error) = value["error"].as_str() {
         return Err(scrub(error, 200));
     }
-    if !output.status.success() {
+    if !status.success() {
         return Err("Codex 未完成本轮回复，请检查登录和连接。".into());
     }
     Ok(value)
@@ -738,14 +775,14 @@ pub(crate) fn reply_text(service: &Service, chat: &ChatService, prompt: &str, qu
     let root = service.chat_root()?;
     let cfg = crate::companion_llm::load(&root);
     let group = workspace::thread(&root);
-    let response = bound_reply(service,chat,prompt,queue_visual,Some(&agent_runtime::binding(&cfg)),Some(&group),None,None)?;
+    let response = bound_reply(service,chat,prompt,queue_visual,Some(&agent_runtime::binding(&cfg)),Some(&group),None,None,None)?;
     if workspace::archive(&root,Some(&json!({
         "id":response["userId"],"provider":cfg.provider,"model":response["localModel"].as_str().unwrap_or(&cfg.provider),
         "thread":group,"userId":response["userId"],"replyId":response["replyId"]
     }))).is_err(){eprintln!("普通回复未能更新会话索引")}
     Ok(response)
 }
-fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,binding:Option<&Value>,thread:Option<&str>,summary:Option<&str>,window:Option<u64>)->Result<Value,String>{
+fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,binding:Option<&Value>,thread:Option<&str>,summary:Option<&str>,window:Option<u64>,job:Option<&str>)->Result<Value,String>{
     if prompt.trim().is_empty() || prompt.chars().count() > 3000 { return Err("请输入 1 至 3000 字的聊天内容。".into()); }
     let _slot=chat.scheduler.acquire(Task::Reply, Duration::from_secs(150))?;
     workspace::migrate(&service.chat_root()?,&service.status()?["document"])?;
@@ -756,9 +793,10 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
     let _=sync_if_server(service,&initial);
     let view=service.status()?;
     let scene=chat.scene();
-    let output=bridge(service,json!({"action":"reply","windowLimit":window,"summary":summary,"thread":thread,"binding":binding,"document":view["document"],"prompt":scrub(prompt,3000),
-        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}))?;
-    if thread.unwrap_or_default().is_empty(){
+    let output=bridge_progress(service,json!({"action":"reply","splitReply":job.is_some(),"windowLimit":window,"summary":summary,"thread":thread,"binding":binding,"document":view["document"],"prompt":scrub(prompt,3000),
+        "sources":[source.clone()],"scene":scene,"habit":view["habits"][scene],"reflections":view["reflections"],"learnExperiences":thread.unwrap_or_default().is_empty()&&social(&view)?.enabled}),
+        |frame| agent_runtime::progress(chat,job,frame), None)?;
+    if output["deferred"]!=true && thread.unwrap_or_default().is_empty(){
         learn(service,&output,std::slice::from_ref(&source),false)?;
     }
     let reply=output["reply"].as_str().filter(|s|!s.trim().is_empty()).ok_or("回复为空。")?;
@@ -775,6 +813,32 @@ fn bound_reply(service:&Service,chat:&ChatService,prompt:&str,queue_visual:bool,
     let intent=json!({"visual":output["visual"],"messageId":message_id,"visualDocument":document});
     if queue_visual { crate::companion_visual::schedule(service,prompt,&intent,None); }
     else { response["visualIntent"]=intent; }
+    if output["deferred"]==true && thread.unwrap_or_default().is_empty() {
+        let service=service.clone();
+        let chat=chat.clone();
+        let binding=binding.cloned();
+        let task=job.map(str::to_owned);
+        let enabled=social(&view)?.enabled;
+        // Keep the original binding and source. Never forward this work to a changed provider.
+        let _ = std::thread::Builder::new().name("reply-memory".into()).spawn(move || {
+            let result=(|| -> Result<(),String> {
+                std::thread::sleep(Duration::from_secs(2));
+                let _slot=chat.scheduler.acquire(Task::Learning,Duration::from_secs(300))?;
+                let current=service.status()?;
+                if current["document"]["petId"]!=view["document"]["petId"] || binding.is_none()
+                    || !current["document"]["conversations"].as_array().is_some_and(|rows|rows.iter().any(|m|m["id"]==source["id"])) {
+                    return Ok(());
+                }
+                let output=bridge_progress(&service,json!({"action":"analysis","background":true,"memoryOnly":true,"thread":"",
+                    "binding":binding,"document":current["document"],"sources":[source],"scene":scene,
+                    "learnExperiences":enabled && social(&current)?.enabled}), |_| {}, Some(&chat.scheduler))?;
+                if !enabled && social(&service.status()?)?.enabled {return Ok(());}
+                learn(&service,&output,&[source],false)?;
+                sync_if_server(&service,&current)
+            })();
+            agent_runtime::memory_status(&chat,task.as_deref(),result);
+        });
+    }
     Ok(response)
 }
 // Use the existing durable conversation queue. Never enqueue the tool transcript.
@@ -1192,7 +1256,7 @@ mod tests {
                             json!({"action":"answer","answer":"已回读"})
                         }else{json!({"action":"readFile","command":body["messages"][1]["content"].as_str().unwrap().lines().last().unwrap()})}
                     }else{json!({"reply":"本地测试成功","topic":"编译","analyses":[]})};
-                    json!({"prompt_eval_count":10,"eval_count":4,"message":{"content":reply.to_string()}})
+                    json!({"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":4,"message":{"content":reply.to_string()}})
                 }
                 .to_string();
                 write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
@@ -1202,6 +1266,12 @@ mod tests {
             }
             panic!("missing local requests")
         });
+        let mut frames=Vec::new();
+        let streamed=bridge_progress(&service,json!({"action":"reply","splitReply":true,
+            "document":service.status().unwrap()["document"],"prompt":"分析编译报错","sources":[]}),
+            |frame| frames.push(frame),None).unwrap();
+        assert_eq!(streamed["reply"],"本地测试成功");
+        assert_eq!(frames.last().unwrap()["preview"],"本地测试成功");
         let response = reply_text(&service, &ChatService::new(), "分析编译报错", false).unwrap();
         assert_eq!(response["reply"], "本地测试成功");
         assert_eq!(response["localModel"], crate::local_ai::QWEN);
@@ -1229,7 +1299,7 @@ mod tests {
         assert_eq!(done["steps"][0]["text"],"demo-data");
         let dir=service.chat_root().unwrap();
         let usage=workspace::handle(&dir,&service,None,"usage").unwrap();
-        assert_eq!(usage["totals"],json!({"calls":3,"input":30,"output":12}));
+        assert_eq!(usage["totals"],json!({"calls":4,"input":40,"output":16}));
         let mut cloud=crate::companion_llm::LlmConfig::default();
         cloud.provider="deepseek".into();
         let mut req=json!({"document":service.status().unwrap()["document"]});

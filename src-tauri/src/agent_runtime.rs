@@ -13,6 +13,7 @@ pub(crate) mod workspace;
 type R<T> = Result<T, String>;
 #[derive(Default)]
 struct State {
+    live: Value,
     root: PathBuf,
     job: Value,
     running: bool,
@@ -329,6 +330,29 @@ impl State {
 fn lock(chat: &ChatService) -> R<std::sync::MutexGuard<'_, State>> {
     chat.agent.0.lock().map_err(|_| "任务状态不可用".into())
 }
+pub(super) fn progress(chat:&ChatService,id:Option<&str>,frame:Value) {
+    let Some(id)=id else {return};
+    if let Ok(mut a)=lock(chat) {
+        if a.job["id"]==id && a.job["state"]=="saving" {
+            if frame["diagnostic"].is_string(){a.job["generation"]=frame["diagnostic"].clone();}
+            a.live=frame;
+        }
+    }
+}
+pub(super) fn memory_status(chat:&ChatService,id:Option<&str>,result:R<()>) {
+    let Some(id)=id else {return};
+    if let Ok(mut a)=lock(chat) {
+        if a.job["id"]==id {
+            let note=match result {
+                Ok(())=>"后台整理完成".to_owned(),
+                Err(e) if e.starts_with("本地模型输出未通过陪伴数据校验")=>e,
+                Err(_)=>"后台整理未完成，答复已保留".to_owned()
+            };
+            a.job["memoryStatus"]=json!(note);
+            let _=a.persist();
+        }
+    }
+}
 pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> {
     let root = service.chat_root()?;
     let mut a = lock(&chat)?;
@@ -373,7 +397,9 @@ pub(super) fn handle(service: Service, chat: ChatService, d: Value) -> R<Value> 
         return Ok(json!([]));
     }
     if op == "status" {
-        return Ok(a.view());
+        let mut view=a.view();
+        if a.job["state"]=="saving" {view["live"]=a.live.clone();}
+        return Ok(view);
     }
     if op == "refresh" {
         drop(a);
@@ -768,6 +794,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
         let mut a = lock(chat)?;
         a.check()?;
         if a.job["commitAt"].is_i64() {
+            a.live=Value::Null;
             a.job["state"] = json!("saving");
             return finish_saved_turn(service, &mut a);
         }
@@ -809,6 +836,7 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                 continue;
             }
             if k == "answer" || k == "none" {
+                a.live=Value::Null;
                 a.job["state"] = json!("saving");
                 if k == "answer" {
                     a.job["reply"] = json!(diagnostics::finish(&j, s(&p["answer"])).0);
@@ -827,8 +855,10 @@ fn drive(service: &Service, chat: &ChatService, mut approved: Option<Value>) -> 
                     Some(s(&j["thread"])),
                     j["checkpoint"]["text"].as_str(),
                     p["size"].as_u64(),
+                    j["id"].as_str(),
                 )?;
                 a = lock(chat)?;
+                a.live=Value::Null;
                 add_usage(&mut a.job, &response["usage"]);
                 a.job["userId"] = response["userId"].clone();
                 a.job["replyId"] = response["replyId"].clone();

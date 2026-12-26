@@ -336,3 +336,50 @@ test('Strata uses private OpenAI endpoint for conversation and planning',async t
  await assert.rejects(run({...req,provider:{...provider,baseUrl:'https://example.org'}}),/Strata/)
  assert.equal(calls,2)
 })
+
+test('live local reply survives truncated optional metadata and keeps thinking private',async t=>{
+  const progress=[]
+  let calls=0
+  const request=structuredClone(req)
+  request.provider.policy.models[qwen].effort='medium'
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    const body=JSON.parse(init.body)
+    assert.equal(body.stream,true)
+    assert.equal(body.think,'medium')
+    assert.equal(body.options.num_predict,4096)
+    assert.deepEqual(Object.keys(body.format.properties),['reply','visual'])
+    calls++
+    return new Response([{message:{thinking:'private'}},{message:{content:'{"reply":"你好'}},
+      {message:{content:'\\n企鹅","visual":{'},done:true,eval_count:4096,done_reason:'length'}].map(x=>JSON.stringify(x)).join('\n'))
+  })
+  const result=await run({...request,splitReply:true,progress:p=>progress.push(p)})
+  assert.equal(calls,1)
+  assert.equal(result.reply,'你好\n企鹅')
+  assert.ok(result.deferred)
+  assert.match(result.diagnostic,/达到生成额度/)
+  assert.ok(progress.some(v=>v.preview==='你好'))
+  assert.doesNotMatch(JSON.stringify(progress),/private|visual/)
+})
+test('partial text is not committed and stream failures do not regenerate',async t=>{
+  let calls=0
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    return Response.json({message:{content:'{"reply":"未完'},done:++calls===1,done_reason:'length'})
+  })
+  await assert.rejects(run({...req,splitReply:true}),/JSON 不完整.*达到生成额度/)
+  await assert.rejects(run({...req,splitReply:true}),/回复流中断/)
+  assert.equal(calls,2)
+})
+test('deferred validation retries only memory and reports quote failure without raw data',async t=>{
+  let calls=0
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/tags'))return Response.json({models:[{name:qwen}]})
+    assert.deepEqual(Object.keys(JSON.parse(init.body).format.properties),['analyses'])
+    calls++
+    const memory={kind:'preference',key:'food',text:'喜欢小鱼',quote:'未经证实'}
+    return Response.json({message:{content:JSON.stringify({analyses:[{sourceId:'u1',memories:[memory],delta:0}]})}})
+  })
+  await assert.rejects(run({...req,action:'analysis',memoryOnly:true}),/记忆缺少用户原话依据/)
+  assert.equal(calls,2)
+})

@@ -129,6 +129,10 @@ impl Scheduler {
             self.0.changed.notify_all();
         }
     }
+    pub fn interactive_waiting(&self) -> bool {
+        self.0.state.lock().is_ok_and(|state|state.waiting.iter().any(|entry|
+            entry.task.priority()==0 && !entry.cancelled.load(Ordering::Acquire)))
+    }
     pub fn manual_cancelled(&self) -> bool {
         self.0
             .state
