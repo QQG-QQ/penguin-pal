@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
-import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,foregroundChat,continuing} from './lib/companionBili'
+import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,foregroundChat,continuing,restoreWatch} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
@@ -55,6 +55,7 @@ async function browseTick(){
   const view=syncView.value
   browseClock.value=Date.now()
   if(!view||previewGreeting.value||!browsing.value)return
+  restoreWatch(view.document.petId)
   function reason(){
     const gate=chatGate(),latest=syncView.value
     if(disposed||!latest||latest.document.petId!==view?.document.petId)return '桌宠状态已变化'

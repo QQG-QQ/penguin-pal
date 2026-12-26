@@ -300,3 +300,88 @@ test('manual preemption resumes on a timer tick without clicks or another list r
   assert.equal(api.journal('pet').entries[0].status,'已分析')
   assert.equal(api.continuing.value,undefined)
 })
+
+test('restart recovers a legacy 90s checkpoint behind another candidate and analyzes the real 533ms tail',async()=>{
+  const calls=[]
+  const {api,store}=load(async(_,req)=>{
+    calls.push(req.action)
+    if(req.action==='biliClip'){
+      assert.equal(req.payload.from,90000)
+      assert.equal(req.payload.id,list[0].id)
+      return {video:{start:90000,end:90533,total:90533},subtitles:[],subtitleStatus:'无字幕'}
+    }
+    if(req.action==='biliImpression'){
+      assert.equal(req.payload.last,true)
+      return {vision:true,summary:'结尾画面',feeling:'一般'}
+    }
+    return req.payload
+  })
+  const progress={end:90000,total:90533,parts:3,decoded:2700,frames:27,notes:[],captions:0,speech:0,story:'旋涡'}
+  store.set('penguin-bili-pet',JSON.stringify({queue:[{...list[1],at:Date.now()},{...list[0],topic:'自然',progress}],
+    entries:[{status:'中断',clip:list[1],note:'该视频暂无公开播放源'},{status:'中断',clip:list[0],note:'Error: 前台任务优先，稍后重试'}]}))
+  await api.setBrowsing(true)
+  api.preferences.value.perDay=0
+  api.restoreWatch('pet')
+  assert.equal(api.continuing.value.id,list[0].id)
+  await api.browse({document:doc},()=>true)
+  assert.ok(calls.includes('biliImpression'))
+  assert.ok(!calls.includes('biliList'))
+  const state=api.journal('pet')
+  assert.equal(state.entries[0].clip.progress.end,90533)
+  assert.equal(state.entries[0].status,'已分析')
+  assert.equal(state.queue[0].id,list[1].id)
+})
+
+test('manual refresh skips unavailable source, retries fresh candidate and keeps failures separate',async()=>{
+  const tried=[]
+  const {api}=load(async(_,req)=>{
+    if(req.action==='biliList')return list
+    if(req.action==='biliClip'){
+      tried.push(req.payload.id)
+      if(tried.length===1)throw Error('该视频暂无公开播放源')
+      return {video:{start:0,end:30000,total:30000},subtitles:[],subtitleStatus:'无字幕'}
+    }
+    if(req.action==='biliImpression')return {vision:true,summary:'第二条画面',feeling:'一般'}
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  await api.browse({document:doc},()=>true,true)
+  assert.equal(new Set(tried).size,2)
+  const state=api.journal('pet')
+  assert.equal(state.entries[1].status,'播放失败')
+  assert.equal(state.entries[1].clip.id,tried[0])
+  assert.equal(state.entries[0].clip.id,tried[1])
+  assert.deepEqual(state.seen,[tried[1]])
+})
+
+test('restart preserves explicit pause and does not consume paused tasks',async()=>{
+  const first=load(async(_,req)=>req.payload)
+  first.api.pauseWatch()
+  const {api,store}=load(async(_,req)=>{assert.equal(req.action,'biliStatus');return true})
+  for(const [key,v] of first.store)store.set(key,v)
+  store.set('penguin-bili-pet',JSON.stringify({queue:[{...list[0],manual:true,at:Date.now()}]}))
+  await api.setBrowsing()
+  api.restoreWatch('pet')
+  assert.equal(api.watchPaused.value,true)
+  await api.browse({document:doc},()=>true)
+  assert.equal(api.continuing.value.id,list[0].id)
+})
+
+test('lost source after restart uses fresh candidates, never credits the unavailable video',async()=>{
+  const tried=[]
+  const {api,store}=load(async(_,req)=>{
+    if(req.action==='biliList')return list
+    if(req.action==='biliClip'){
+      tried.push(req.payload.id)
+      if(req.payload.id===list[0].id)throw Error('该视频暂无公开播放源')
+      return {video:{start:0,end:6000,total:6000},subtitles:[],subtitleStatus:'无字幕'}
+    }
+    if(req.action==='biliImpression')return {vision:true,summary:'新片画面',feeling:'一般'}
+    return req.payload
+  })
+  store.set('penguin-bili-pet',JSON.stringify({queue:[{...list[0],topic:'自然',manual:true,at:Date.now()}]}))
+  await api.setBrowsing(true)
+  await api.browse({document:doc},()=>true)
+  assert.deepEqual(tried,list.map(v=>v.id))
+  assert.deepEqual(api.journal('pet').seen,[list[1].id])
+})

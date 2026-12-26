@@ -20,6 +20,7 @@ export async function setBrowsing(value?:boolean){
   browsing.value=false
   try{
     if(value===undefined){
+      watchPaused.value=localStorage.getItem('penguin-bili-paused')==='1'
       preferences.value=settings(JSON.parse(localStorage.getItem(settingsKey)??"{}"))
       hours.value=readHours(JSON.parse(localStorage.getItem(hoursKey)??"{}"))
     }
@@ -90,12 +91,13 @@ function readHours(raw?:{from?:number;to?:number}){
   return {from:hour(raw?.from,8),to:hour(raw?.to,22)}
 }
 export const hours=ref(readHours())
-type Entry={at:number;status:'已分析'|'已看分镜'|'中断'|'浏览';note:string;clip?:Picked;frames?:number;summary?:string;thought?:string;learned?:string}
+type Entry={at:number;status:'播放失败'|'已分析'|'已看分镜'|'中断'|'浏览';note:string;clip?:Picked;frames?:number;summary?:string;thought?:string;learned?:string}
 type Progress={end:number;total:number;decoded:number;frames:number;parts:number;captions:number;speech:number;story:string;notes:string[]}
-type Picked=Clip&{topic:string;at:number;progress?:Progress}
+type Picked=Clip&{topic:string;at:number;progress?:Progress;manual?:boolean;after?:number}
 export const progress=ref(''),foregroundChat=ref(false),watchPaused=ref(false)
 export function pauseWatch(){
   watchPaused.value=!watchPaused.value
+  localStorage.setItem('penguin-bili-paused',watchPaused.value?'1':'0')
   if(!watchPaused.value&&continuing.value)continuing.value.after=0
   if(watchPaused.value){session++;browseNote.value='已请求暂停，保留最近完成的分段'}
 }
@@ -149,6 +151,7 @@ function rememberThought(doc:SyncView['document'],reason:string,thought:string){
 }
 
 
+const unavailable=/暂无公开播放源|没有可用的公开视频流|播放源时长不符|分P信息不匹配/
 const revision=ref(0)
 export function journal(id:string,now=Date.now()):Journal{
   void revision.value
@@ -161,7 +164,25 @@ export function journal(id:string,now=Date.now()):Journal{
   state.seen??=[]
   state.entries??=[]
   state.queue=(state.queue??[]).filter((v:Picked)=>!!v.progress||now-v.at<7*86400000)
+  for(const row of state.entries){
+    if(row.status==='中断'&&row.clip&&unavailable.test(row.note))row.status='播放失败'
+  }
+  // Older journals saved the checkpoint but not the foreground interruption flag.
+  for(const clip of state.queue){
+    if(clip.manual!==undefined||!clip.progress)continue
+    const last=state.entries.find(e=>e.clip?.id===clip.id)
+    if(last?.status==='中断'&&/前台任务|内存不足/.test(last.note))clip.manual=true
+  }
   return state
+}
+
+export function restoreWatch(pet:string){
+  if(watching.value||!browsing.value)return
+  const pending=diaryFor(pet)?.queue.find(v=>v.manual)
+  if(!pending||!preferences.value.videos){continuing.value=undefined;return}
+  if(continuing.value?.pet!==pet||continuing.value.id!==pending.id){
+    continuing.value={pet,id:pending.id,after:pending.after||0}
+  }
 }
 
 function nextList(state:Journal){
@@ -175,9 +196,12 @@ export function diaryFor(id:string){
 
 export function schedule(doc:SyncView['document'],now=clock.value){
   if(!browsing.value)return '浏览已关闭'
-  if(watchPaused.value)return '本次运行已暂停观影'
+  if(watchPaused.value)return '已手动暂停，点击恢复观影后继续'
   if(doc.brain?.config?.moodEnabled===false)return '心情已关闭'
-  if(continuing.value?.pet===doc.petId)return blockReason.value||'前台空闲后自动续看，约每 15 秒检查一次'
+  if(continuing.value?.pet===doc.petId){
+    if(continuing.value.after>now)return '等待重试 · '+new Date(continuing.value.after).toLocaleTimeString()
+    return blockReason.value||'前台空闲后自动续看，约每 15 秒检查一次'
+  }
   const {perDay,videos}=preferences.value
   if(!perDay)return '每日浏览次数为 0，自动浏览已暂停'
   const state=diaryFor(doc.petId)
@@ -281,6 +305,7 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
 
 export async function browse(view:SyncView,available:()=>boolean,manual=false){
   if(!browsing.value||watchPaused.value||watching.value||!available())return
+  if(!manual)restoreWatch(view.document.petId)
   const doc=view.document,token=session,key='penguin-bili-'+doc.petId
   const active=()=>token===session&&browsing.value&&!foregroundChat.value&&available()
   const pref=settings(preferences.value)
@@ -300,7 +325,9 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
     if(doc.brain?.config?.moodEnabled===false){browseNote.value='心情已关闭';return}
     const resume=!manual&&continuing.value?.pet===doc.petId?continuing.value:undefined
     if(resume){
-      if(resume.id!==state.queue[0]?.id||!pref.videos){continuing.value=undefined;return}
+      const index=state.queue.findIndex(v=>v.id===resume.id)
+      if(index<0||!pref.videos){continuing.value=undefined;return}
+      if(index>0)state.queue.unshift(...state.queue.splice(index,1))
       if(now<resume.after||foregroundChat.value)return
     }
     if(manual||resume){
@@ -310,6 +337,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       if(!active())return
     }else if(!pref.perDay||now<(state.retry||0)||pref.videos&&state.count>=pref.videos)return
     let clip:Picked|undefined
+    const backups:Picked[]=[]
     try{
       if(manual||(!resume&&state.rounds<pref.perDay&&now>=nextList(state))){
         browseNote.value='正在浏览 B 站热门列表'
@@ -317,12 +345,13 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
         save()
         const list=await paced<Clip[]>('biliList',null,active)
         if(!active())throw Error('暂停选片')
-        const ranked=rankClips(list,doc,[...state.seen,...state.queue.map(v=>v.id)])
+        const failed=state.entries.filter(e=>e.status==='播放失败'&&now-e.at<3600000).map(e=>e.clip?.id||'')
+        const ranked=rankClips(list,doc,[...state.seen,...failed,...state.queue.map(v=>v.id)])
         if(manual){
           const freshness=(v:Clip)=>v.published?1+1/(1+Math.max(0,now/1000-v.published)/86400):1
           ranked.sort((a,b)=>b.score*freshness(b)-a.score*freshness(a))
         }
-        const picks=ranked.slice(0,manual?1:pref.topN).map(({id,cid,title,creator,category,topic})=>({id,cid,title,creator,category,topic,at:now}))
+        const picks=ranked.slice(0,manual?4:pref.topN).map(({id,cid,title,creator,category,topic})=>({id,cid,title,creator,category,topic,at:now}))
         if(manual){
           if(!picks.length){
             browseNote.value='已刷新 B 站热门列表，暂时没有符合兴趣的新视频'
@@ -330,7 +359,8 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
             return
           }
           continuing.value=undefined
-          state.queue.unshift(...picks)
+          backups.push(...picks.splice(1))
+          state.queue.unshift({...picks[0],manual:true})
         }else{
           state.rounds++
           state.queue.push(...picks)
@@ -339,9 +369,46 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
         save({at:now,status:'浏览',note:browseNote.value})
       }
       if(!pref.videos||!state.queue.length)return
-      clip=state.queue[0]
-      currentTitle.value=clip.title
-      const {entry,reason,change,feeling}=await watchOne(clip,doc,active,manual||!!resume,save)
+      let result:Awaited<ReturnType<typeof watchOne>>
+      let skipped=0
+      for(;;){
+        clip=state.queue[0]
+        currentTitle.value=clip.title
+        try{
+          result=await watchOne(clip,doc,active,manual||!!resume,save)
+          break
+        }catch(error){
+          if(!active()||!unavailable.test(String(error)))throw error
+          state.queue.shift()
+          skipped++
+          const note=String(error).replace(/^Error: /,'')
+          browseNote.value='《'+clip.title+'》播放失败 · '+note
+          // A restored manual task has no in-memory shortlist. Refresh once on source failure.
+          if(resume&&skipped===1){
+            continuing.value=undefined
+            save({at:Date.now(),status:'播放失败',clip,note})
+            clip=undefined
+            const fresh=await paced<Clip[]>('biliList',null,active)
+            if(!active())return
+            const excluded=state.entries.filter(e=>e.status==='播放失败'&&now-e.at<3600000).map(e=>e.clip?.id||'')
+            const picks=rankClips(fresh,doc,[...state.seen,...excluded,...state.queue.map(v=>v.id)])
+            backups.push(...picks.slice(0,3).map(v=>({...v,at:now})))
+            const first=backups.shift()
+            if(!first)return
+            state.queue.unshift({...first,manual:true})
+            save({at:Date.now(),status:'浏览',note:'续看片源失效，重新选片'})
+            continue
+          }
+          const replacement=manual||resume?backups.shift():undefined
+          if(replacement)state.queue.unshift({...replacement,manual:true})
+          if(resume)continuing.value=undefined
+          save({at:Date.now(),status:'播放失败',clip,note})
+          // Never use an older queued video as a replacement for a manual refresh.
+          if(!state.queue.length||skipped>=4||(manual||resume)&&!replacement)return
+          if(!manual&&!resume&&state.queue[0].manual)return
+        }
+      }
+      const {entry,reason,change,feeling}=result
       if(!active())throw Error('暂停观看')
       state.queue.shift()
       state.seen=[clip.id,...state.seen].slice(0,40)
@@ -349,7 +416,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       continuing.value=undefined
       state.retry=0
       save(entry)
-      browseNote.value=entry.status+' · '+clip.title+' · '+entry.note
+      browseNote.value=(skipped?'已跳过 '+skipped+' 条不可播放视频 · ':'')+entry.status+' · '+clip.title+' · '+entry.note
       try{
         if(change&&entry.thought)rememberThought(doc,reason,entry.thought)
         await invoke('companion_sync',{action:'mood',payload:{delta:feeling&&feeling!=='喜欢'?0:0.5,reason}})
@@ -359,10 +426,15 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       const waiting=!!clip&&(manual||!!resume)&&browsing.value&&
         (watchPaused.value||/前台任务|内存不足|暂停|中断观影/.test(String(e)))
       if(waiting&&clip){
-        continuing.value={pet:doc.petId,id:clip.id,after:Date.now()+10000}
+        clip.manual=true
+        clip.after=Date.now()+10000
+        continuing.value={pet:doc.petId,id:clip.id,after:clip.after}
       }else if(resume)continuing.value=undefined
-      if(!waiting&&clip&&String(e).includes('暂无公开播放源')&&!clip.progress)state.queue.shift()
-      else if(!waiting&&clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
+      if(!waiting&&clip?.manual){
+        if(clip.progress)clip.after=Date.now()+120000
+        else clip.manual=false
+      }
+      if(!waiting&&clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
       if(!manual&&!resume)state.retry=Date.now()+120000
       const prior=state.entries[0]
       const repeated=waiting&&prior?.status==='中断'&&prior.clip?.id===clip?.id&&prior.note===String(e)
@@ -371,6 +443,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
         browseNote.value='《'+clip.title+'》 · '+String(e).replace(/^Error: /,'')+(watchPaused.value?'':' · 将自动续看')
         return
       }
+      if(clip)throw '《'+clip.title+'》 · '+String(e)
       throw e
     }
   }catch(e){if(token===session)browseNote.value=String(e)}
