@@ -1313,6 +1313,7 @@ pub fn run() {
             companion_save,
             companion_poll,
             companion_music_poll,
+            holo_send::holo_send,
             companion_quota,
             companion_open_codex,
             companion_quit,
@@ -1542,3 +1543,5 @@ mod tests {
         );
     }
 }
+
+#[path="holo_send.rs"] mod holo_send;

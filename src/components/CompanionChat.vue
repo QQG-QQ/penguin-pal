@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {speak} from "../lib/holo"
 import {recall} from '../lib/companionBili'
 import InferenceResources from './InferenceResources.vue'
 import {computed,nextTick,ref,watch} from 'vue'
@@ -63,6 +64,10 @@ async function agent(op:string,extra:Record<string,unknown>={}){
   if(op==='status'&&typeof value.llmRevision==='number'&&seenRevision!==value.llmRevision)await loadLlm(value.llmRevision)
   if(value.job&&(value.job.state==='done'&&value.job.id!==lastDone||lastId&&value.job.id!==lastId)){
     const refreshed=await call('agent',{op:'refresh'})
+    if(lastId && !refreshed.reply && props.active && value.job.state==='done'){
+      const latest=refreshed.status?.document?.conversations?.slice(-1)[0]
+      if(latest?.role==='assistant' && latest.id!==messages.value.slice(-1)[0]?.id)speak(sources(latest.text).body)
+    }
     emit('received',refreshed)
     emit('reaction',value.job.input)
     if(value.job.state==='done')lastDone=value.job.id

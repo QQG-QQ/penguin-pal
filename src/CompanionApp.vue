@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {petTick,speak} from "./lib/holo"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -247,6 +248,7 @@ let motionQuery: MediaQueryList, unlisten: UnlistenFn | undefined
 let tickTimer:number|undefined,pollTimer:number|undefined,saveTimer:number|undefined,hitTimer:number|undefined,clearMessageTimer:number|undefined,codexTimer:number|undefined
 const talk = (text:string,manual=false) => {
   if ((!manual&&state.value.preferences.quiet) || hiddenForFullscreen.value) return
+  if(!state.value.preferences.quiet)speak(text)
   message.value = text; window.clearTimeout(clearMessageTimer)
   clearMessageTimer = window.setTimeout(()=>{message.value=''},4800)
 }
@@ -636,6 +638,13 @@ onMounted(async()=>{
   }catch(e){error.value=`初始化失败：${String(e)}`}
 })
 onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',{enabled:false}).catch(()=>{});cancelDrag();[knockTimer,tickTimer,pollTimer,saveTimer,hitTimer,musicTimer,syncTimer,chatTimer,visualTimer].forEach(t=>window.clearTimeout(t));window.clearTimeout(clearMessageTimer);window.clearTimeout(codexTimer);window.clearTimeout(previewTimer);motionQuery?.removeEventListener('change',motionChanged);unlisten?.()})
+const holoTimer=window.setInterval(()=>{
+ if(!native||disposed)return
+ const a=activity.value
+ petTick(state.value.preferences.quiet||a==='rest'?6:musicScene.value.showing?5:
+    busy.value||a==='think'?4:a==='walk'||a==='perform'?4:a==='blink'?3:a==='idle'?1:2)
+},300)
+onBeforeUnmount(()=>window.clearInterval(holoTimer))
 </script>
 
 <template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HoloLink from "./HoloLink.vue"
 import { scenes,sceneIds,toys } from '../lib/companionScenes'
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
@@ -97,6 +98,7 @@ const toggles: { key: keyof Preferences; label: string }[] = [
     <div class="rule"></div><label class="bridge-toggle"><input id="music-mode" type="checkbox" :checked="state.preferences.musicMode!=='off'" @change="patch({musicMode:($event.target as HTMLInputElement).checked?'audio':'off'})" />音乐打碟 · 双彩灯</label>
     <small role="status">{{musicStatus}}</small><small>关闭面板后，自动跟随播放器和浏览器的声音律动；暂停或静音后停止。持续人声、游戏声音也可能触发。</small>
     <div v-if="expanded" class="advanced">
+      <HoloLink v-if="native"/>
       <div class="rule"></div><label class="caption">大小</label>
       <div class="choices"><button v-for="item in [{label:'小',value:.8},{label:'中',value:1},{label:'大',value:1.2}]" :key="item.value" :class="{ selected: state.preferences.size === item.value }" @click="patch({ size: item.value })">{{ item.label }}</button></div>
       <label class="caption">场景氛围</label><div class="choices"><button v-for="(label, value) in { none: '无', rain: '雨', snow: '雪' }" :class="{ selected: state.preferences.scene === value }" @click="patch({ scene: (value as Preferences['scene']) })">{{ label }}</button></div>
