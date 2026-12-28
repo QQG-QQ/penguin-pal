@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import {speak} from "../lib/holo"
+import {speak,pin as screenPin,enabled as screenLinked,device as screenRequest} from '../lib/holo'
+async function dictateScreen(){
+  if(busy.value)return
+  busy.value=true
+  try{
+    const transcript=await screenRequest('mic')
+    text.value=(text.value+transcript).slice(0,3000)
+    info.value='语音已转成草稿，确认后发送'
+  }catch(e){error.value=String(e)}
+  finally{busy.value=false}
+}
 import {recall} from '../lib/companionBili'
 import InferenceResources from './InferenceResources.vue'
 import {computed,nextTick,ref,watch} from 'vue'
@@ -201,6 +211,7 @@ function send(queue=false){
       <button @click="revoke">撤销代批</button>
     </section>
     <form @submit.prevent="send()">
+      <button v-if="screenLinked&&screenPin" type="button" :disabled="busy" @click="dictateScreen">读取桌宠录音</button>
       <textarea v-model="text" aria-label="聊天内容" :placeholder="activeJob?'补充要求，或加入队列…':'直接说出你的需求…'" rows="2" maxlength="3000" :disabled="busy||!native" @keydown.ctrl.enter.prevent="send()"/>
       <div class="send">
         <button type="button" :disabled="!!pending" @click="permissionOpen=!permissionOpen">{{state.delegate?(state.web==='auto'?'帮我批准':state.web==='off'?'常规代批 · 联网已关':'常规代批'):state.grants.length?'部分代批':state.web==='auto'?'联网代批':state.web==='off'?'联网已关':'请求批准'}}</button>

@@ -53,6 +53,6 @@ export class MotionSequencer {
     this.previous=now
     const active=this.active!,segment=this.segment()??active.clip,body=this.phase==='body',loop=body&&active.clip.loop&&!this.pending,index=Math.max(0,Math.floor((now-this.at)/segment.frameMs)),frames=segment.frames
     const i=this.phase==='hold'?frames.length-1:body&&active.clip.loop?index%frames.length:Math.min(index,frames.length-1)
-    return {clip:{...active.clip,...segment,loop},revision:this.revision,directory:active.directory,frame:options.reduced?active.clip.poster:frames[i]??segment.poster,phase:this.phase,queued:!!this.pending}
+    return {elapsedMs:Math.max(0,now-this.at),clip:{...active.clip,...segment,loop},revision:this.revision,directory:active.directory,frame:options.reduced?active.clip.poster:frames[i]??segment.poster,phase:this.phase,queued:!!this.pending}
   }
 }

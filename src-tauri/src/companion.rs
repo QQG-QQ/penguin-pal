@@ -1314,6 +1314,8 @@ pub fn run() {
             companion_poll,
             companion_music_poll,
             holo_send::holo_send,
+            holo_send::holo_find,
+            holo_send::holo_device,
             companion_quota,
             companion_open_codex,
             companion_quit,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {petTick,speak} from "./lib/holo"
+import {autoConnect,petMode,petTick,speak} from "./lib/holo"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -638,12 +638,17 @@ onMounted(async()=>{
   }catch(e){error.value=`初始化失败：${String(e)}`}
 })
 onBeforeUnmount(()=>{disposed=true;if(native)void invoke('companion_music_poll',{enabled:false}).catch(()=>{});cancelDrag();[knockTimer,tickTimer,pollTimer,saveTimer,hitTimer,musicTimer,syncTimer,chatTimer,visualTimer].forEach(t=>window.clearTimeout(t));window.clearTimeout(clearMessageTimer);window.clearTimeout(codexTimer);window.clearTimeout(previewTimer);motionQuery?.removeEventListener('change',motionChanged);unlisten?.()})
-const holoTimer=window.setInterval(()=>{
+const holoMode=computed(()=>petMode(activity.value,state.value.preferences.quiet,musicScene.value.showing,busy.value))
+function syncHolo(){
  if(!native||disposed)return
- const a=activity.value
- petTick(state.value.preferences.quiet||a==='rest'?6:musicScene.value.showing?5:
-    busy.value||a==='think'?4:a==='walk'||a==='perform'?4:a==='blink'?3:a==='idle'?1:2)
-},300)
+ const quiet=state.value.preferences.quiet
+ petTick(holoMode.value,quiet?undefined:media.value,!quiet&&musicScene.value.showing?musicClock.value:undefined,
+   still.value||!visible.value||dockHidden.value||hiddenForFullscreen.value,syncView.value?.document.pet.affection??state.value.affection)
+
+}
+watch([holoMode,()=>media.value?.revision,()=>media.value?.phase],syncHolo,{immediate:true})
+let holoTimer:number|undefined
+onMounted(()=>{if(native){autoConnect();holoTimer=window.setInterval(syncHolo,200)}})
 onBeforeUnmount(()=>window.clearInterval(holoTimer))
 </script>
 
