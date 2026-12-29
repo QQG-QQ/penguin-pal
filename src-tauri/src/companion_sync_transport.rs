@@ -124,6 +124,13 @@ pub fn session(server: &Server) -> Result<(ssh2::Session, String, bool), String>
     Ok((session, fingerprint, matched))
 }
 
+fn sync_bootstrap(len: usize) -> String {
+    format!(
+        "import sys;n={len};source=sys.stdin.buffer.read(n);\
+         len(source)==n or sys.exit(1);exec(compile(source,\"sync-server.py\",\"exec\"))"
+    )
+}
+
 pub fn exchange(server: &Server, password: Option<&str>, request: &Value) -> Result<Value, String> {
     let (session, fingerprint, known) = session(server)?;
     if server.fingerprint != fingerprint && !known {
@@ -155,13 +162,14 @@ pub fn exchange(server: &Server, password: Option<&str>, request: &Value) -> Res
     channel
         .handle_extended_data(ssh2::ExtendedData::Ignore)
         .map_err(|_| "无法设置同步通道。")?;
-    // Only the bundled, fixed program enters the command string; all user data uses stdin.
-    let program = include_str!("../resources/companion/sync-server.py").replace('\'', "'\\''");
+    // The SSH exec packet has a size limit. Stream exactly the bundled script, then JSON.
+    let program = include_bytes!("../resources/companion/sync-server.py");
     channel
-        .exec(&format!("python3 -c '{program}'"))
+        .exec(&format!("python3 -c '{}'", sync_bootstrap(program.len())))
         .map_err(|_| "无法启动服务器 Python 3。")?;
     channel
-        .write_all(&bytes)
+        .write_all(program)
+        .and_then(|_| channel.write_all(&bytes))
         .map_err(|_| "同步发送中断；数据保留待重试。")?;
     channel.send_eof().map_err(|_| "同步发送中断。")?;
     let mut output = Vec::new();
@@ -262,6 +270,35 @@ pub fn credential_read(_: &Server) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sync_stream_keeps_json_separate_and_rejects_incomplete_source() {
+        use std::process::{Command, Stdio};
+        let source = include_bytes!("../resources/companion/sync-server.py");
+        let bootstrap = sync_bootstrap(source.len());
+        assert!(bootstrap.len() < 256 && !bootstrap.contains('\''));
+        let home = tempfile::tempdir().unwrap();
+        let run = |program: &[u8], body: &[u8]| {
+            let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+                .args(["-I", "-B", "-X", "utf8", "-c", &bootstrap])
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(program).unwrap();
+            input.write_all(body).unwrap();
+            drop(input);
+            child.wait_with_output().unwrap()
+        };
+        let request = br#"{"protocol":1,"namespace":"test","device":"A","claim":true,"seed":{},"operations":[]}"#;
+        let response = run(source, request);
+        assert!(response.status.success());
+        let result: Value = serde_json::from_slice(&response.stdout).unwrap();
+        assert_eq!(result["active"], true);
+        assert!(!run(&source[..source.len() - 1], b"").status.success());
+    }
 
     #[test]
     fn known_host_lines_skip_comments_and_blank_lines() {

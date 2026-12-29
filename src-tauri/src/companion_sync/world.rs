@@ -1,9 +1,12 @@
 use super::{digest, id, now, valid_id, write, Disk, Runtime, Service};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 const INVALID: &str = "小世界存档无效，已保留原进度。";
 const STALE: &str = "小世界进度已变化，请先同步再重试。";
+type Changes = BTreeMap<String, BTreeMap<usize, Value>>;
+const PARTS: [&str; 2] = ["beds", "lands"];
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +15,8 @@ pub(super) struct Replica {
     base: String,
     token: String,
     data: Value,
+    #[serde(skip)]
+    changes: Option<Changes>,
 }
 
 #[derive(Deserialize)]
@@ -19,13 +24,348 @@ pub(super) struct Reply {
     revision: u64,
     token: String,
     data: Option<Value>,
+    changes: Option<Changes>,
+}
+
+fn valid_exploration(data: &Value, built: &[Value]) -> bool {
+    if let Some(n) = data.get("surveys") {
+        if n.as_u64().is_none_or(|n| n >= (1 << 53)) {
+            return false;
+        }
+    }
+    if let Some(names) = data.get("wild") {
+        if !names.as_array().is_some_and(|a| {
+            a.len() <= 512
+                && a.iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 96))
+        }) {
+            return false;
+        }
+    }
+    let job = &data["job"];
+    if let Some(id) = job.get("surveyId") {
+        if job["survey"] != true || id.as_u64().is_none_or(|n| n >= (1 << 53)) {
+            return false;
+        }
+    }
+    if let Some(tracks) = data.get("tracks") {
+        if !tracks.as_array().is_some_and(|a| {
+            a.len() as u64 <= data["surveys"].as_u64().unwrap_or(0).min(128)
+                && a.iter().all(|n| n.as_u64().is_some_and(|i| i < (1 << 53)))
+        }) {
+            return false;
+        }
+    }
+    job.get("survey").is_none()
+        || (job["survey"] == true && job["act"] == "explore" && built.iter().any(|v| v == "pier"))
+}
+
+fn valid_city(c: &Value) -> bool {
+    let Some(city) = c.get("city") else {
+        return true;
+    };
+    let (Some(levels), Some(site), Some(progress)) = (
+        city["levels"].as_array(),
+        city["site"].as_i64(),
+        city["progress"].as_u64(),
+    ) else {
+        return false;
+    };
+    levels.len() <= 48
+        && levels.iter().all(|v| v.as_u64().is_some_and(|n| (1..=3).contains(&n)))
+        && (site == -1 && progress == 0
+            || (0..48).contains(&site) && site as usize <= levels.len() && progress < 100
+                && levels.get(site as usize).is_none_or(|v| v != 3))
+}
+
+fn valid_registry(s: &Value, counts: &[Value], day: u64) -> bool {
+    let Some(book) = s.get("registry") else {
+        return true;
+    };
+    let (Some(rows), Some(memorials), Some(next)) = (
+        book["rows"].as_array(),
+        book["memorials"].as_array(),
+        book["next"].as_u64(),
+    ) else {
+        return false;
+    };
+    if !(24..=1800).contains(&rows.len()) || memorials.len() > 80
+        || !book["births"].is_u64() || !book["deaths"].is_u64() || next >= (1 << 53)
+    {
+        return false;
+    }
+    let mut totals = vec![0u64; counts.len()];
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, row) in rows.iter().chain(memorials).enumerate() {
+        let living = i < rows.len();
+        if !row.as_array().is_some_and(|a| {
+            a.len() == (if living { 6 } else { 7 }) && a.iter().all(Value::is_i64)
+        }) {
+            return false;
+        }
+        let town = row[3].as_u64().unwrap_or(u64::MAX);
+        if row[0].as_u64().is_none_or(|id| id >= next)
+            || row[1].as_i64().is_none_or(|n| !(-50000..=day as i64).contains(&n))
+            || row[2].as_u64().is_none_or(|n| n >= counts.len() as u64)
+            || town >= counts.len() as u64
+            || row[4].as_i64().is_none_or(|n| n < -1 || n >= row[0].as_i64().unwrap())
+        {
+            return false;
+        }
+        if !living {
+            if row[5].as_i64() < row[1].as_i64() || row[5].as_u64().is_none_or(|n| n > day) || !row[6].is_u64() {
+                return false;
+            }
+            continue;
+        }
+        if !seen.insert(row[0].as_i64()) || i < 24 && row[3] != s["homes"][i]
+            || row[5].as_i64().is_none_or(|v| v < (if i < 24 { -1 } else { 0 }) || v > day as i64 + 30)
+        {
+            return false;
+        }
+        if row[5] != -1 {
+            totals[town as usize] += 1;
+        }
+    }
+    counts.iter().zip(totals).all(|(c, n)| c["people"] == n)
+}
+
+fn valid_society(data: &Value) -> bool {
+    let Some(s) = data.get("society") else {
+        return true;
+    };
+    let (Some(day), Some(counts), Some(history)) = (
+        s["day"].as_u64(),
+        s["counts"].as_array(),
+        s["history"].as_array(),
+    ) else {
+        return false;
+    };
+    let bounded = |v: &Value, max: u64| v.as_u64().is_some_and(|n| n <= max);
+    let residents = |k: &str, limit: u64| {
+        s[k].as_array()
+            .is_some_and(|a| a.len() == 24 && a.iter().all(|v| bounded(v, limit)))
+    };
+    if data["mapWidth"] != 512
+        || day > 100_000_000
+        || !(1..=8).contains(&counts.len())
+        || !bounded(&s["protectedDays"], day)
+        || !bounded(&s["traded"], (1 << 53) - 1)
+        || !residents("homes", counts.len() as u64 - 1)
+        || !residents("bonds", 1000)
+    {
+        return false;
+    }
+    let Some(m) = s.get("moving") else {
+        return false;
+    };
+    if !m.is_null()
+        && (!m["id"].as_u64().is_some_and(|n| (2..24).contains(&n))
+            || !bounded(&m["to"], counts.len() as u64 - 1))
+    {
+        return false;
+    }
+    counts.iter().all(|c| {
+        bounded(&c["people"], 5000)
+            && valid_city(c)
+            && bounded(&c["stores"], 200)
+            && bounded(&c["farms"], 14)
+            && matches!(c["event"].as_str(), Some("平年" | "洪水" | "干旱" | "丰收"))
+    }) && valid_registry(s, counts, day)
+        && history.len() <= 180
+        && history.iter().enumerate().all(|(i, e)| {
+            bounded(&e["day"], day)
+                && (i == 0 || history[i - 1]["day"].as_u64() < e["day"].as_u64())
+                && e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.encode_utf16().count() <= 96)
+        })
+}
+
+fn valid_map(data: &Value) -> bool {
+    let Some(beds) = data["beds"].as_array() else {
+        return false;
+    };
+    let Some(friends) = data["friends"].as_array() else {
+        return false;
+    };
+    let Some(route) = data["job"]["route"].as_array() else {
+        return false;
+    };
+    let modern = data["version"] == 3;
+    let (limit, cells) = match (modern, data.get("mapWidth")) {
+        (true, Some(width)) if width == 512 => (2048, 196608),
+        (true, None) => (2048, 49152),
+        (false, None) => (782, 782),
+        _ => return false,
+    };
+    if route.is_empty()
+        || route.len() > limit
+        || route.iter().any(|p| p.as_u64().is_none_or(|n| n >= cells))
+    {
+        return false;
+    }
+    if !modern {
+        return data["version"] == 2 && beds.len() == 12 && friends.len() == 2;
+    }
+    let Some(built) = data["built"].as_array() else {
+        return false;
+    };
+    let expanded = ["terrace", "mill", "glasshouse"]
+        .iter()
+        .filter(|k| built.iter().any(|v| v == **k))
+        .count();
+    beds.len() == 12 + 64 * expanded
+        && valid_exploration(data, built)
+        && friends.len() == 24
+        && data["nextTrip"].is_u64()
+        && data["nextBuild"].is_u64()
+        && data["home"].as_u64().is_some_and(|n| n < cells)
+        && data["lands"].as_array().is_some_and(|lands| {
+            lands.len() == 12
+                && lands
+                    .iter()
+                    .all(|l| ["visits", "last", "cut"].iter().all(|k| l[k].is_u64()))
+        })
+}
+
+fn valid_spaces(data: &Value) -> bool {
+    let valid_id = |s: &str| {
+        (1..=24).contains(&s.len())
+            && s.as_bytes()[0].is_ascii_lowercase()
+            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if let Some(stay) = data["job"].get("stay") {
+        if !stay["id"].as_str().is_some_and(valid_id)
+            || stay["object"].as_u64().is_none_or(|n| n >= 64)
+            || stay["entry"].as_u64().is_none_or(|n| n > 1)
+            || stay.get("host").is_some_and(|v| v.as_u64().is_none_or(|n| n >= 24))
+        {
+            return false;
+        }
+    }
+    let Some(book) = data.get("spaces") else {
+        return true;
+    };
+    let number = |v: &Value| v.as_u64().is_some_and(|n| n < 1 << 53);
+    let counters = |v: &Value| {
+        v.as_object().is_some_and(|map| {
+            map.iter().all(|(k, n)| k.parse::<u8>().is_ok_and(|id| id < 64) && number(n))
+        })
+    };
+    number(&book["day"])
+        && ["wear", "pass"].iter().all(|k| book.get(*k).is_none_or(number))
+        && book["places"].as_object().is_some_and(|places| {
+            places.len() <= 2048 && places.iter().all(|(id, row)| {
+                valid_id(id)
+                    && ["stock", "day", "visits", "seen"].iter().all(|key| number(&row[*key]))
+                    && ["growth", "mail", "nest", "staff", "last"].iter().all(|key| row.get(*key).is_none_or(number))
+                    && counters(&row["used"])
+                    && row.get("moved").is_none_or(|v| counters(v) && v.as_object().is_some_and(|map| {
+                        map.values().all(|n| matches!(n.as_u64(), Some(145 | 154)))
+                    }))
+            })
+        })
+}
+
+fn valid_escrow(book: &Value) -> bool {
+    let (Some(lines), Some(contracts)) = (book["lines"].as_array(), book["contracts"].as_array()) else {
+        return false;
+    };
+    let mut held = std::collections::HashMap::new();
+    for contract in contracts {
+        if contract["kind"] != "运输" || contract["state"] != "有效" {
+            continue;
+        }
+        let (Some(id), Some(sum)) = (contract["id"].as_u64(), contract["sum"].as_u64()) else {
+            return false;
+        };
+        if sum == 0 || held.insert(id, sum).is_some() {
+            return false;
+        }
+    }
+    let mut total = 0_u64;
+    for line in lines {
+        let Some(cargo) = line["cargo"].as_object() else { return false };
+        if cargo.is_empty() && line.get("contract").is_none() {
+            continue;
+        }
+        let Some(id) = line["contract"].as_u64() else { return false };
+        let Some(next) = held.remove(&id).and_then(|sum| total.checked_add(sum)) else { return false };
+        if cargo.is_empty() {
+            return false;
+        }
+        total = next;
+    }
+    held.is_empty() && book["cash"]["escrow"] == total
+}
+
+fn valid_civic(data: &Value) -> bool {
+    let Some(b) = data["society"].get("civic") else {
+        return data["job"].get("ride").is_none();
+    };
+    let Some(cash) = b["cash"].as_object() else { return false };
+    let total = cash.values().try_fold(0_u64, |sum, v| sum.checked_add(v.as_u64()?));
+    let Some(regions) = data["society"]["counts"].as_array() else { return false };
+    let bounded = |(key, cap): (&str, usize)| b[key].as_array().is_some_and(|a| a.len() <= cap);
+    b["version"] == 1 && b["day"] == data["society"]["day"]
+        && b["mode"].as_u64().is_some_and(|m| m <= 2)
+        && b["serial"].as_u64().is_some_and(|n| n < 1 << 53)
+        && total.is_some_and(|n| n < 1 << 53 && b["supply"] == n)
+        && cash.len() <= 2100 && b["cash"]["pet"] == data["bag"]["coin"]
+        && b["regions"].as_array().is_some_and(|a| a.len() == regions.len())
+        && b["workers"].as_object().is_some_and(|v| v.len() <= 1800)
+        && b["titles"].as_object().is_some_and(|v| v.len() <= 1024)
+        && [("lines", 40), ("post", 48), ("contracts", 180), ("cases", 48),
+            ("entries", 96), ("history", 128), ("years", 100), ("policies", 128),
+            ("settlements", 8)].into_iter().all(bounded)
+        && valid_escrow(b)
+        && data["job"].get("ride").is_none_or(|id| id.is_u64()
+            && b["lines"].as_array().is_some_and(|a| a.iter().any(|l| l["id"] == *id)))
+}
+
+fn valid_events(data: &Value) -> bool {
+    let Some(book) = data.get("events") else {
+        return data["job"].get("eventId").is_none();
+    };
+    let number = |v: &Value| v.as_u64().is_some_and(|n| n < 1 << 53);
+    let bounded = |(key, cap): (&str, usize)| {
+        book[key].as_array().is_some_and(|a| a.len() <= cap)
+    };
+    let route = |v: &Value| {
+        v.as_array().is_some_and(|a| !a.is_empty() && a.len() <= 768
+            && a.iter().all(|p| p.as_u64().is_some_and(|n| n < 196608)))
+    };
+    number(&book["serial"]) && number(&book["revision"]) && number(&book["next"])
+        && book["next"].as_u64() > data["stamp"].as_u64()
+        && ["density", "disaster", "conflict", "setback"].iter()
+            .all(|k| book["settings"][*k].as_u64().is_some_and(|n| n <= 2))
+        && [("active", 24), ("history", 100), ("months", 60), ("log", 128), ("reports", 120),
+            ("heard", 24), ("bonds", 24), ("returns", 24), ("habitat", 13)]
+            .into_iter().all(bounded)
+        && [("cool", 512), ("service", 96)].into_iter().all(|(key, cap)| {
+            book[key].as_object().is_some_and(|a| a.len() <= cap && a.values().all(number))
+        })
+        && book["routes"].as_object().is_some_and(|a| a.len() <= 16 && a.values().all(route))
+        && book["active"].as_array().is_some_and(|a| a.iter().all(|e| {
+            number(&e["id"]) && e["id"].as_u64() <= book["serial"].as_u64()
+                && number(&e["due"]) && e["due"].as_u64() > data["stamp"].as_u64()
+                && e["phase"].as_u64().is_some_and(|n| n < 4)
+                && e["kind"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 24)
+                && e["crew"].as_array().is_some_and(|crew| crew.len() <= 3)
+        }))
 }
 
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
     let stamp = data["stamp"].as_u64().ok_or(INVALID)?;
-    if data["version"] != 2
+    let max_size = if data["version"] == 3 { 524288 } else { 65536 };
+    if !valid_map(data)
+        || !valid_society(data)
+        || !valid_spaces(data)
+        || !valid_events(data)
+        || !valid_civic(data)
         || data["time"] != stamp
         || stamp >= (1 << 53)
         || ["weather", "city", "provider"]
@@ -53,17 +393,12 @@ fn validate(data: &Value) -> Result<(), String> {
         || !["built", "decor", "collection"]
             .iter()
             .all(|key| data[key].is_array())
-        || data["beds"].as_array().is_none_or(|a| a.len() != 12)
-        || data["friends"].as_array().is_none_or(|a| a.len() != 2)
         || data["journal"].as_array().is_none_or(|a| a.len() > 80)
         || !job["act"].is_string()
         || !job["thought"].is_string()
         || job["start"].as_u64().is_none_or(|n| n > stamp)
         || job["end"].as_u64().is_none_or(|n| n <= stamp)
-        || job["route"]
-            .as_array()
-            .is_none_or(|a| a.is_empty() || a.len() > 782)
-        || serde_json::to_vec(data).map_err(|_| INVALID)?.len() > 65536
+        || serde_json::to_vec(data).map_err(|_| INVALID)?.len() > max_size
     {
         return Err(INVALID.into());
     }
@@ -71,6 +406,47 @@ fn validate(data: &Value) -> Result<(), String> {
 }
 
 impl Replica {
+    fn track(&self, next: &Value) -> Option<Changes> {
+        if self.revision == 0
+            || self.data["version"] != 3
+            || next["version"] != 3
+            || self.data["seed"] != next["seed"]
+            || self.data["mapWidth"] != next["mapWidth"]
+        {
+            return None;
+        }
+        let mut changes = if self.pending() {
+            self.changes.clone()?
+        } else {
+            Changes::new()
+        };
+        for key in PARTS {
+            let old = self.data[key].as_array()?;
+            let new = next[key].as_array()?;
+            if old.len() != new.len() {
+                return None;
+            }
+            let edits = changes.entry(key.into()).or_default();
+            for (i, item) in new.iter().enumerate() {
+                if old[i] != *item {
+                    edits.insert(i, item.clone());
+                }
+            }
+        }
+        Some(changes)
+    }
+
+    fn update(&self) -> Value {
+        let mut value = json!({"token":self.token,"data":self.data});
+        if let Some(changes) = &self.changes {
+            for key in PARTS {
+                value["data"].as_object_mut().unwrap().remove(key);
+            }
+            value["changes"] = json!(changes);
+        }
+        value
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         if !valid_id(&self.token)
             || !(self.revision == 0 && self.base.is_empty()
@@ -121,17 +497,28 @@ impl Disk {
 
     pub(super) fn world_request(&self, same_server: bool) -> Value {
         let world = self.world.as_ref().filter(|_| same_server);
-        let update = world
-            .filter(|w| w.pending())
-            .map(|w| json!({"token":w.token,"data":w.data}));
-        json!({"revision":world.map_or(0, |w| w.revision), "base":world.map_or("", |w| w.base.as_str()), "update":update})
+        let update = world.filter(|w| w.pending()).map(Replica::update);
+        json!({"revision":world.map_or(0, |w| w.revision), "base":world.map_or("", |w| w.base.as_str()), "update":update,
+            "parts":world.is_some_and(|w| !w.pending() && w.data["version"]==3)})
     }
 
     pub(super) fn set_world(&mut self, data: Value) -> Result<(), String> {
         validate(&data)?;
         let current = self.world.as_ref();
         if self.server.is_some()
-            && current.is_some_and(|w| w.data["stamp"].as_u64() > data["stamp"].as_u64())
+            && current.is_some_and(|w| {
+                w.data["stamp"].as_u64() > data["stamp"].as_u64()
+                    || w.data["version"] == 3 && data["version"] == 2
+                    || w.data["mapWidth"] == 512 && data["mapWidth"] != 512
+                    || w.data["society"]["civic"]["supply"].as_u64()
+                        .is_some_and(|n| data["society"]["civic"]["supply"] != n)
+                    || w.data["society"]["civic"]["serial"].as_u64()
+                        > data["society"]["civic"]["serial"].as_u64()
+                    || w.data["events"]["serial"].as_u64() > data["events"]["serial"].as_u64()
+                    || w.data["society"]["day"].as_u64() > data["society"]["day"].as_u64()
+                    || w.data["society"]["registry"]["next"].as_u64()
+                        > data["society"]["registry"]["next"].as_u64()
+            })
         {
             return Err("不能覆盖较新的共享世界。请切换到本地保存后恢复旧档。".into());
         }
@@ -139,6 +526,7 @@ impl Disk {
             revision: current.map_or(0, |w| w.revision),
             base: current.map_or_else(String::new, |w| w.base.clone()),
             token: id(),
+            changes: current.and_then(|w| w.track(&data)),
             data,
         });
         Ok(())
@@ -148,6 +536,7 @@ impl Disk {
         if let Some(w) = &mut self.world {
             w.revision = 0;
             w.base.clear();
+            w.changes = None;
         }
     }
 }
@@ -202,16 +591,25 @@ impl Service {
             let local = next.world.as_mut().ok_or(STALE)?;
             local.revision = reply.revision;
             local.base = reply.token;
+            local.changes = None;
             return Ok(());
         }
         let replacement = if reply.revision == 0 {
             None
         } else {
+            let mut data = reply.data.ok_or(INVALID)?;
+            if let Some(changes) = reply.changes {
+                let old = sent
+                    .filter(|w| !w.pending() && w.revision.checked_add(1) == Some(reply.revision))
+                    .ok_or(STALE)?;
+                apply_parts(&mut data, &old.data, changes)?;
+            }
             let world = Replica {
                 revision: reply.revision,
                 base: reply.token.clone(),
                 token: reply.token,
-                data: reply.data.ok_or(INVALID)?,
+                data,
+                changes: None,
             };
             world.check()?;
             Some(world)
@@ -227,6 +625,29 @@ impl Service {
         next.world = replacement;
         Ok(())
     }
+}
+
+fn apply_parts(data: &mut Value, base: &Value, mut changes: Changes) -> Result<(), String> {
+    if !data.is_object()
+        || data["version"] != 3
+        || base["version"] != 3
+        || data["seed"] != base["seed"]
+        || data["mapWidth"] != base["mapWidth"]
+        || changes.len() != PARTS.len()
+    {
+        return Err(INVALID.into());
+    }
+    for key in PARTS {
+        if data.get(key).is_some() {
+            return Err(INVALID.into());
+        }
+        let mut items = base[key].as_array().ok_or(INVALID)?.clone();
+        for (index, item) in changes.remove(key).ok_or(INVALID)? {
+            *items.get_mut(index).ok_or(INVALID)? = item;
+        }
+        data[key] = Value::Array(items);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -261,6 +682,84 @@ mod tests {
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    #[test]
+    fn continent_changes_accumulate_across_saves_and_round_trip_after_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path(), json!({})).unwrap();
+        let mut main = service.inner.lock().unwrap().disk.clone();
+        let mut request = json!({"protocol":2,"namespace":"parts","device":"main","claim":true,
+            "seed":main.document,"base":null,"operations":[],"world":main.world_request(false)});
+        let mut initial = exchange(dir.path(), request.clone());
+        main.adopt(initial.take_document(None).unwrap(), initial.cursor)
+            .unwrap();
+        request["base"] = main.sync_base();
+        request["seed"] = Value::Null;
+        let mut data = snapshot(now());
+        data["version"] = json!(3);
+        data["nextTrip"] = json!(0);
+        data["nextBuild"] = json!(0);
+        data["friends"] = json!(vec![0; 24]);
+        data["lands"] = json!(vec![json!({"visits":0,"last":0,"cut":0}); 12]);
+        data["mapWidth"] = json!(512);
+        data["home"] = json!(196608);
+        assert!(validate(&data).is_err());
+        data["home"] = json!(95994);
+        data["surveys"] = json!(-1);
+        assert!(validate(&data).is_err());
+        data["surveys"] = json!(2);
+        data["tracks"] = json!([45,88,99]);
+        assert!(validate(&data).is_err());
+        data["tracks"] = json!([45,88]);
+        data["wild"] = json!(["绿头鸭"]);
+        data["society"] = json!({"day":100,"protectedDays":2,"traded":3,
+            "homes":vec![0;24],"bonds":vec![0;24],"moving":null,"history":[],
+            "counts":[{"people":51,"stores":45,"farms":5,"event":"平年"}]});
+        data["society"]["homes"][2] = json!(1);
+        assert!(validate(&data).is_err());
+        data["society"]["homes"][2] = json!(0);
+        data["job"]["route"] = json!([95994, 95995]);
+        main.set_world(data.clone()).unwrap();
+        request["world"] = main.world_request(true);
+        let initial = exchange(dir.path(), request.clone());
+        let sent = main.world.clone();
+        service
+            .accept_world(&mut main, sent.as_ref(), initial.world, true)
+            .unwrap();
+        let mut watcher = main.clone();
+        data["society"]["day"] = json!(101);
+        data["society"]["history"] = json!([{"day":101,"text":"丰收"}]);
+        data["lands"][7]["visits"] = json!(4);
+        main.set_world(data.clone()).unwrap();
+        data["beds"][5]["planted"] = json!(7);
+        main.set_world(data.clone()).unwrap();
+        request["world"] = main.world_request(true);
+        let update = &request["world"]["update"];
+        assert!(update["data"].get("beds").is_none());
+        assert_eq!(update["changes"]["lands"]["7"]["visits"], 4);
+        assert_eq!(update["changes"]["beds"]["5"]["planted"], 7);
+        let _lost = exchange(dir.path(), request.clone());
+        let restarted: Replica =
+            serde_json::from_value(serde_json::to_value(main.world.as_ref().unwrap()).unwrap())
+                .unwrap();
+        request["world"]["update"] = restarted.update();
+        assert!(request["world"]["update"].get("changes").is_none());
+        let ack = exchange(dir.path(), request.clone());
+        let sent = main.world.clone();
+        service
+            .accept_world(&mut main, sent.as_ref(), ack.world, true)
+            .unwrap();
+        request["device"] = json!("watcher");
+        request["world"] = watcher.world_request(true);
+        let reply = exchange(dir.path(), request).world.unwrap();
+        assert!(reply.changes.is_some());
+        let old = watcher.world.clone();
+        service
+            .accept_world(&mut watcher, old.as_ref(), Some(reply), false)
+            .unwrap();
+        assert_eq!(watcher.world.as_ref().unwrap().data, data);
+        assert_eq!(watcher.backup(), main.backup());
     }
 
     #[test]
@@ -369,6 +868,7 @@ mod tests {
                     revision: rev,
                     token: key.into(),
                     data,
+                    changes: None,
                 }),
                 active,
             )

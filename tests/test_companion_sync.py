@@ -439,10 +439,10 @@ class IncrementalSyncScenarios(unittest.TestCase):
             request["base"] = base
         return server.sync(self.folder.name, request, NOW)
 
-    def world(self, device, version=0, token="", update=None, offset=0, operations=()):
+    def world(self, device, version=0, token="", update=None, offset=0, operations=(), parts=False):
         request = {"protocol": 2, "namespace": "pet", "device": device, "base": self.base,
                    "claim": True, "seed": None, "operations": list(operations),
-                   "world": {"revision": version, "base": token, "update": update}}
+                   "world": {"revision": version, "base": token, "update": update, "parts": parts}}
         return server.sync(self.folder.name, request, NOW + offset)
 
     def start_world(self):
@@ -478,6 +478,51 @@ class IncrementalSyncScenarios(unittest.TestCase):
         self.assertEqual(self.world("A", 1, "a1", dict(update, token="late"), 49000)["world"], late["world"])
         with self.assertRaises(ValueError):
             self.world("A", 1, "a1", update, 49000)
+
+    def test_world_parts_require_exact_parent_and_reject_invalid_indices_or_downgrades(self):
+        legacy = self.start_world()
+        self.world("A", update=legacy)
+        core = dict(legacy["data"], version=3, nextTrip=0, nextBuild=0, friends=[0]*24,
+                    built=[], home=23418, job={"route": [23418]})
+        del core["beds"]
+        data = dict(core, beds=[dict(kind=0, watered=0, planted=0)]*12,
+                    lands=[dict(visits=0, last=0, cut=0)]*12)
+        self.world("A", 1, "a1", {"token": "a2", "data": data})
+        delta = {"lands": {"2": dict(visits=1, last=NOW, cut=0)}, "beds": {}}
+        update = {"token": "a3", "data": core, "changes": delta}
+        for bad in [dict(legacy, token="old"), dict(update, data=dict(core, seed=2)),
+                    dict(update, data=dict(core, built=["mill"])), dict(update, data=dict(core, home=49152)),
+                    dict(update, changes={"beds": {}}), dict(update, changes=dict(delta, lands={"12": {}})),
+                    dict(update, changes=dict(delta, beds={"01": {}})), dict(update, changes=dict(delta, lands={"2": None})),
+                    dict(update, changes=dict(delta, beds={"1": dict(kind=40, watered=0, planted=1)}))]:
+            with self.assertRaises(ValueError):
+                self.world("A", 2, "a2", bad)
+        self.assertEqual(self.world("B")["world"]["data"], data)
+        self.assertEqual(self.world("A", 2, "a2", update)["world"]["revision"], 3)
+        self.assertEqual(self.world("B", 2, "a2", parts=True)["world"]["changes"], delta)
+        for version, token in [(2, "other"), (1, "a1"), (0, "")]:
+            full = self.world("B", version, token, parts=True)["world"]
+            self.assertNotIn("changes", full)
+            self.assertEqual(full["data"]["lands"][2]["visits"], 1)
+        self.assertEqual(self.world("B", 2, "a2")["world"]["data"], full["data"])
+        society = dict(day=100, protectedDays=4, traded=7, homes=[0]*24, bonds=[0]*24, moving=None,
+                       history=[dict(day=85, text="丰收")], counts=[dict(people=51, stores=45, farms=5, event="平年")])
+        large = dict(full["data"], mapWidth=512, home=95994, job={"route": [177018]}, surveys=3, wild=["绿头鸭"],
+                     society=society, tracks=[22, 72, 3])
+        for bad in [dict(large, society=dict(society, homes=[1]*24)), dict(large, society=dict(society, moving=True)),
+                    dict(large, tracks=[2, 1, 55, 85]), dict(large, job={"route": [95994], "surveyId": 27}),
+                    dict(large, society=dict(society, history=society["history"]*2)),
+                    dict(large, home=196608), dict(large, mapWidth=1024), dict(large, job={"route": [-1]}),
+                    dict(large, surveys=-1), dict(large, wild=[12]), dict(large, job={"route": [95994], "survey": True})]:
+            with self.assertRaises(ValueError):
+                self.world("A", 3, "a3", {"token": "a4", "data": bad})
+        self.assertEqual(self.world("A", 3, "a3", {"token": "a4", "data": large})["world"]["revision"], 4)
+        self.assertEqual(self.world("B")["world"]["data"], large)
+        for stale in (dict(large, society=dict(society, day=99)), {k: v for k, v in large.items() if k != "society"}):
+            with self.assertRaises(ValueError):
+                self.world("A", 4, "a4", {"token": "a5", "data": stale})
+        with self.assertRaises(ValueError):
+            self.world("A", 4, "a4", {"token": "a5", "data": data})
 
     def test_world_validation_and_rollback_are_atomic_with_pet_operations(self):
         update = self.start_world()

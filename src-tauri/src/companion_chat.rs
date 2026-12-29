@@ -918,7 +918,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
     let number = |key: &str| data[key].as_u64().filter(|n| *n <= 1_000_000_000).ok_or("游戏统计无效");
     let mood = number("mood")?;
     if mood > 100 { return Err("心情无效".into()); }
-    Ok(format!("为自己的小岛生活选明天的心愿。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。依据性情和经历选择，reply 字段只能填一个英文代号：garden 种田、angler 垂钓、builder 建设、wander 探索、friends 交友、ranch 养殖。",
+    Ok(format!("为自己在风屿大陆的生活选明天的心愿。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。依据性情和经历选择，reply 字段只能填一个英文代号：garden 种田、angler 垂钓、builder 建设、wander 探索、friends 交友、ranch 养殖。",
         number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?))
 }
 

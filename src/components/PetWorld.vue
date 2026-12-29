@@ -1,9 +1,26 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue'
-import {Backpack,BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Eye,Heart,House,LocateFixed,Minus,Moon,Plus,Snowflake,Sun,Star,Users} from '@lucide/vue'
-import {actions,calendar,items,location,neighborJob,neighbors,nextSite,projects,seasons,skies,timeLabel,wishes} from '../lib/companionWorld'
+import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
+import {Backpack,BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Compass,Eye,Heart,House,LocateFixed,Map as MapIcon,Maximize,Minimize,Minus,Moon,Plus,Snowflake,Sun,Star,Users,X} from '@lucide/vue'
+import {actions,calendar,crops,destination,fish,items,location,neighbors,nextSite,projects,seasons,skies,timeLabel,wishes} from '../lib/companionWorld'
 import {channelName,type Snapshot} from '../lib/worldLife'
-import {painter} from '../lib/worldPaint'
+import {flight,surveyPoint} from '../lib/worldSurvey'
+import {inMarin,marin,type Climate} from '../lib/worldEarth'
+import {inside,environment} from '../lib/worldNature'
+import CivilWorld from './CivilWorld.vue'
+import {known,square} from '../lib/worldKnowledge'
+import WorldEvents from './WorldEvents.vue'
+import WorldGuide from './WorldGuide.vue'
+import {painter,scaleFor,type Camera} from '../lib/worldPaint'
+import {cols,regionOf,regions,rows,tile,xOf,yOf} from '../lib/worldMap'
+import {roomView,type RoomCamera} from '../lib/worldRooms'
+import {accessReason,spaces} from '../lib/worldPlaces'
+import {habitats,interior,reception,type Place} from '../lib/worldInteriors'
+import {civilization,zones} from '../lib/worldCivilization'
+import {currentEvents,resident} from '../lib/worldSociety'
+import {citySummary} from '../lib/worldTown'
+import {censusByAge,personName} from '../lib/worldPopulation'
+import {rules} from '../lib/worldClimate'
+import {atlasPainter,atlasX,zoneColors} from '../lib/worldAtlas'
 import {companionArtwork} from '../lib/companionArtwork'
 
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
@@ -19,20 +36,148 @@ const goal=computed(()=>{
   })
   return {title,supplies}
 })
-const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House}]
+const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users}]
 const tab=ref(0),follow=ref(true),zoom=ref(1.15),disconnected=ref(false)
-const camera={zoom:zoom.value,follow:true,x:.5,y:.5}
+const camera:Camera={zoom:zoom.value,follow:true,x:.5,y:.5}
+const overview=ref(false),immersive=ref(false),viewed=ref(0),mini=ref<HTMLCanvasElement>(),atlas=ref<HTMLCanvasElement>()
+const position=computed(()=>world.value?location(world.value).from:0)
+const area=computed(()=>regionOf(position.value))
+const target=computed(()=>world.value?regionOf(destination(world.value)):0)
+const observation=ref<RoomCamera>()
+const watching=computed(()=>world.value&&observation.value?roomView(world.value,observation.value):undefined)
+const directory=computed(()=>world.value?spaces(world.value):[])
+const roomOptions=computed(()=>{
+  const w=world.value
+  if(!w)return []
+  return directory.value.filter(p=>p.id[0]!=='t'||reception(p.kind)||p.kind==='学校'||p.kind.endsWith('公司'))
+    .filter(p=>!habitats[p.kind]||!habitats[p.kind].needs||w.spaces?.places[p.id]?.seen||w.collection.includes(p.name))
+})
+function inspect(place:Place,room=0){
+  if(!world.value)return
+  lookAtTile(place.p)
+  if(reception(place.kind)&&!room)room=interior(place).areas.findIndex(a=>!a.staff)
+  if(!accessReason(world.value,place))observation.value={place:place.id,room}
+}
+function outside(){
+  observation.value=undefined
+  camera.inside=undefined
+}
+const showInterior=ref(false)
+function inspectLot(i:number,p:number){
+  if(!showInterior.value){
+    lookAtTile(p)
+    camera.y-=1.5/rows
+    zoom.value=Math.max(1.65,zoom.value)
+    return
+  }
+  const place=directory.value.find(a=>a.town===i&&a.p===p)
+  if(place)inspect(place)
+  else lookAtTile(p)
+}
+const activeRoom=computed(()=>follow.value&&world.value?roomView(world.value):watching.value)
+const scene=computed(()=>activeRoom.value?.name??'')
+const ambience=computed(()=>activeRoom.value?habitats[activeRoom.value.place.kind]?.sound:'')
+const soundOn=ref(false)
+let sound:AudioContext|undefined
+function stopSound(){
+  if(sound)void sound.close()
+  sound=undefined
+  soundOn.value=false
+}
+function toggleSound(){
+  if(sound||!ambience.value){stopSound();return}
+  const audio=sound=new AudioContext(),buffer=audio.createBuffer(1,audio.sampleRate*4,audio.sampleRate)
+  const samples=buffer.getChannelData(0),tone=ambience.value
+  const rate=tone==='滴水'||tone==='气泡'?3:tone==='海浪'?.25:1
+  for(let i=0;i<samples.length;i++){
+    const pulse=Math.sin(i/audio.sampleRate*rate*Math.PI)**2
+    samples[i]=(Math.random()-.5)*(.04+.14*pulse)
+  }
+  const source=audio.createBufferSource(),filter=audio.createBiquadFilter()
+  filter.type='bandpass'
+  filter.frequency.value=({海浪:320,气泡:930,风声:210,冰裂:1650,滴水:1250,水流:700,瀑布:485,树叶沙沙:1970} as Record<string,number>)[tone]??260
+  source.buffer=buffer;source.loop=true
+  source.connect(filter);filter.connect(audio.destination)
+  source.start();soundOn.value=true
+}
+watch([ambience,overview],stopSound)
+const terrainName=ref(''),near=shallowRef<string[]>([])
+const flightView=computed(()=>follow.value&&world.value&&flight(world.value))
+const placeName=computed(()=>terrainName.value||regions[follow.value&&!flightView.value?area.value:viewed.value].name)
+const coast={x:marin.x+marin.width/2,y:marin.y+marin.height/2}
+function survey(n?:number){
+  const p=n===undefined?coast:surveyPoint(n)
+  outside()
+  follow.value=false;overview.value=false
+  camera.x=(p.x+.5)/cols;camera.y=(p.y+.5)/rows
+  describe()
+}
+function describe(){
+  const x=Math.floor(camera.x*cols),y=Math.floor(camera.y*rows),w=world.value
+  terrainName.value=''
+  if(inside(x,y))viewed.value=regionOf(tile(x,y))
+  else if(w){
+    const place=environment(w.seed,x,y,camera.climate)
+    terrainName.value=(inMarin(x,y)?'马林海岸':'远方')+' · '+place.habitat+' ('+x+', '+y+')'
+  }
+}
+function climate(value:Climate){camera.climate=value;survey()}
+const explored=computed(()=>world.value?.lands.filter(l=>l.visits).length??0)
+const density=ref(false),personal=ref(true)
+const net=computed(()=>world.value&&civilization(world.value.seed))
+const people=computed(()=>world.value?neighbors.map((_,id)=>resident(world.value!,id)).filter(r=>r.alive):[])
+const towns=computed(()=>{
+  const s=world.value?.society,map=net.value
+  if(!s||!map)return []
+  const ages=censusByAge(s)
+  return map.towns.map((town,i)=>({...town,...ages[i],...s.counts[i],detail:citySummary(map.layout.districts[i],s.counts[i])}))
+})
+const memorials=computed(()=>world.value?.society.registry?.memorials.slice().reverse()??[])
+function lookAtTile(p:number){
+  if(p===-1){survey(0);return}
+  outside()
+  follow.value=false;overview.value=false
+  camera.x=(xOf(p)+.5)/cols;camera.y=(yOf(p)+.5)/rows
+  describe()
+}
+const weather=computed(()=>date.value?.sky??7)
+function lookAt(i:number){
+  outside()
+  follow.value=false;overview.value=false;viewed.value=i;terrainName.value=''
+  camera.x=(regions[i].x+.5)/cols;camera.y=(regions[i].y+.5)/rows
+}
+function toggleFollow(){
+  outside()
+  if(follow.value)viewed.value=area.value
+  follow.value=!follow.value
+}
+async function expand(){
+  immersive.value=!immersive.value
+  try{
+    if(immersive.value)await document.documentElement.requestFullscreen()
+    else if(document.fullscreenElement)await document.exitFullscreen()
+  }catch{/* Keep the map visible across the full window when system fullscreen is unavailable. */}
+}
+function resized(){immersive.value=!!document.fullscreenElement}
+function escape(e:KeyboardEvent){
+  if(e.key!=='Escape')return
+  if(overview.value)overview.value=false
+  else if(observation.value)outside()
+  else if(immersive.value&&!document.fullscreenElement)immersive.value=false
+}
 let drag:{x:number;y:number}|undefined
 function move(e:PointerEvent){
   if(!drag||!canvas.value)return
   follow.value=false
-  const size=Math.max(canvas.value.clientWidth,canvas.value.clientHeight*34/23)*zoom.value
-  camera.x-=(e.clientX-drag.x)/size;camera.y-=(e.clientY-drag.y)*34/23/size
+  const size=scaleFor(canvas.value,zoom.value)*24
+  camera.x-=(e.clientX-drag.x)/size/cols
+  camera.y-=(e.clientY-drag.y)/size/rows
+  describe()
   drag={x:e.clientX,y:e.clientY}
 }
-function scale(d:number){zoom.value=Math.round(Math.max(1,Math.min(3,zoom.value+d))*100)/100}
+function scale(d:number){zoom.value=Math.round(Math.max(.65,Math.min(2.5,zoom.value+d))*100)/100}
 function start(e:PointerEvent){
-  if(e.button)return
+  if(e.button||observation.value)return
   canvas.value?.setPointerCapture(e.pointerId)
   drag={x:e.clientX,y:e.clientY}
 }
@@ -46,22 +191,41 @@ listener.onmessage=e=>{
 }
 onMounted(()=>{
   document.title='小世界 · PenguinPal'
-  const paint=painter(canvas.value!)
+  const paint=painter(canvas.value!),drawMap=atlasPainter()
+  document.addEventListener('fullscreenchange',resized)
+  window.addEventListener('keydown',escape)
+  let mapAt=-Infinity
   function update(t:number){
     if(t-last>=(snapshot.value?.still?200:40)){
       disconnected.value=t-received>10000
       const interval=!snapshot.value?500:disconnected.value?3000:8000
       if(t-lastRequest>interval){listener.postMessage('watch');lastRequest=t}
       last=t
-      camera.follow=follow.value;camera.zoom=zoom.value
-      if(world.value)paint(world.value,camera,!!snapshot.value?.still)
+      camera.follow=follow.value;camera.zoom=zoom.value;camera.inside=watching.value?observation.value:undefined
+      const w=world.value
+      if(w&&!overview.value)paint(w,camera,!!snapshot.value?.still,disconnected.value||snapshot.value?.frozen)
+      if(w&&t-mapAt>250){
+        if(!overview.value){
+          describe()
+          const seen=scene.value?[]:camera.sightings??[]
+          near.value=[...new Set(seen.map(g=>g.a.name+' · '+g.action))].slice(0,6)
+        }
+        if(mini.value)drawMap(mini.value,w,false,personal.value)
+        if(atlas.value)drawMap(atlas.value,w,density.value,personal.value)
+        mapAt=t
+      }
     }
     frame=requestAnimationFrame(update)
   }
   listener.postMessage('watch')
   frame=requestAnimationFrame(update)
 })
-onBeforeUnmount(()=>{cancelAnimationFrame(frame);listener.close()})
+onBeforeUnmount(()=>{
+  stopSound()
+  cancelAnimationFrame(frame);listener.close()
+  document.removeEventListener('fullscreenchange',resized)
+  window.removeEventListener('keydown',escape)
+})
 </script>
 
 <template>
@@ -73,23 +237,74 @@ onBeforeUnmount(()=>{cancelAnimationFrame(frame);listener.close()})
         <header class="plaque">
           <div class="season">{{seasons[date.season]}}</div>
           <div><b>{{date.year}}年{{date.month}}月{{date.date}}日</b>
-            <span>{{date.festival||'溪谷村'}}　{{timeLabel(world.time)}}</span></div>
+            <span>{{date.festival||placeName}}　{{timeLabel(world.time)}}</span></div>
           <div class="weather" :title="date.weather?'wttr.in · IP 估算 · '+timeLabel(date.weather.at)+' 更新':snapshot?.weatherStatus">
-            <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][date.sky]" :size="20"/>
-            {{skies[date.sky]}} {{date.weather?date.weather.temperature+'°C':''}}
+            <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][weather]" :size="20"/>
+            {{skies[weather]}} {{date.weather?date.weather.temperature+'°C':''}}
           </div>
         </header>
-        <span class="live"><Eye :size="15"/> {{disconnected?'连接中断':'旁观中'}}</span>
-        <div class="controls plaque">
-          <button aria-label="缩小" :disabled="zoom<=1" @click="scale(-.25)"><Minus :size="17"/></button>
-          <span>{{Math.round(zoom*100)}}%</span>
-          <button aria-label="放大" :disabled="zoom>=3" @click="scale(.25)"><Plus :size="17"/></button>
-          <button :class="{selected:follow}" :aria-pressed="follow" @click="follow=!follow"><LocateFixed :size="16"/> 跟随</button>
+        <div class="live"><Eye :size="15"/> {{disconnected?'连接中断':'旁观中'}}
+          <button :aria-label="immersive?'退出全屏':'全屏观看'" @click="expand"><component :is="immersive?Minimize:Maximize" :size="16"/></button>
         </div>
+        <div v-if="scene||!follow||flightView" class="scene">{{scene||(flightView?'热气球考察 · ':'自由镜头 · ')+placeName}}</div>
+        <button class="mini plaque" aria-label="世界地图" @click="overview=true">
+          <canvas ref="mini" width="440" height="240"></canvas>
+          <span><MapIcon :size="15"/> 世界地图 · {{explored}}/{{regions.length}}</span>
+        </button>
+        <div class="controls plaque">
+          <button v-if="ambience" :aria-pressed="soundOn" @click="toggleSound">{{soundOn?'静音':'听'+ambience}}</button>
+          <template v-if="watching">
+            <button @click="outside">回到室外</button>
+            <select :value="watching.room" aria-label="旁观房间" @change="inspect(watching.place,Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="(a,i) in watching.map.areas" :key="i" :value="i"
+                :disabled="a.staff||!!habitats[watching.place.kind]&&i>0&&!((watching.state?.seen??0)&(1<<i))">
+                {{a.floor}} · {{a.name}}
+              </option>
+            </select>
+          </template>
+          <template v-else>
+          <button aria-label="缩小" :disabled="zoom<=.65" @click="scale(-.25)"><Minus :size="17"/></button>
+          <span>{{Math.round(zoom*100)}}%</span>
+          <button aria-label="放大" :disabled="zoom>=2.5" @click="scale(.25)"><Plus :size="17"/></button>
+          </template>
+          <button :class="{selected:follow}" :aria-pressed="follow" @click="toggleFollow"><LocateFixed :size="16"/> 跟随</button>
+        </div>
+        <section v-if="overview" class="atlas" aria-label="大陆总览">
+          <div class="atlas-title"><Compass :size="20"/> 风屿大陆与西岸　{{explored}} / {{regions.length}}
+            <button class="switch" :aria-pressed="personal" @click="personal=!personal">{{personal?'企鹅地图':'旁观全图'}}</button>
+            <button class="switch" :aria-pressed="density" @click="density=!density">{{density?'自然地形':'人口分布'}}</button>
+            <button aria-label="关闭地图" @click="overview=false"><X :size="20"/></button>
+          </div>
+          <div class="chart">
+            <canvas ref="atlas" width="1408" height="768"></canvas>
+            <button v-if="!personal||world.society.civic?.knowledge.cells.includes(square(coast.x,coast.y))" class="marin-pin" :style="{left:atlasX(coast.x),top:100*coast.y/rows+'%'}" @click="survey()">马林海岸</button>
+            <template v-if="density">
+              <button v-for="(town,i) in net?.towns" v-show="!personal||known(world,town.p)" :key="town.p" class="town"
+                :style="{left:atlasX(xOf(town.p)),top:100*yOf(town.p)/rows+'%'}"
+                :title="town.name+' · '+world.society.counts[i].people+' 人'"
+                @click="lookAtTile(town.p)">{{i+1}}</button>
+            </template>
+            <template v-else>
+            <button v-for="(region,i) in regions" v-show="!personal||known(world,region.center)" :key="i" :class="{known:world.lands[i].visits,here:i===area}"
+              :style="{left:atlasX(region.x),top:100*region.y/rows+'%'}" :title="region.special+' · 仅移动镜头'"
+              @click="lookAt(i)">{{region.name}}</button>
+            </template>
+          </div>
+          <template v-if="density">
+            <p class="legend"><span v-for="(name,i) in zones" :key="name"><i :style="{background:zoneColors[i]}"></i>{{name}}</span></p>
+            <div class="towns">
+              <button v-for="(town,i) in net?.towns" v-show="!personal||known(world,town.p)" :key="town.p" @click="lookAtTile(town.p)">
+                {{i+1}}　{{town.name}}　{{world.society.counts[i].people}} 人
+              </button>
+            </div>
+          </template>
+          <p v-else-if="personal">暗色区域还没有探索。切换旁观全图不会改变企鹅的见闻。</p>
+          <p v-else>西侧虚线内为马林海岸。金点为聚落，蓝点为港口，红点是企鹅。</p>
+        </section>
       </template>
       <p v-else class="waiting">{{snapshot?.notice||(disconnected?'等待桌宠主窗口连接…':'正在打开小世界…')}}</p>
     </section>
-    <aside v-if="world&&snapshot&&date">
+    <aside v-if="world&&snapshot&&date&&!immersive">
       <div class="profile">
         <img :src="companionArtwork('happy').src" alt=""/>
         <div><h1>{{snapshot.name}}的小世界</h1>
@@ -101,7 +316,7 @@ onBeforeUnmount(()=>{cancelAnimationFrame(frame);listener.close()})
         <span v-if="snapshot.weatherStatus"> {{snapshot.weatherStatus}}</span>
       </div>
       <section class="activity">
-        <b>{{location(world).walking?'正在赶路 · ':''}}{{actions[world.job.act]}}</b>
+        <b>{{follow&&activeRoom?activeRoom.name:flightView?'热气球考察':location(world).walking&&area!==target?'前往'+regions[target].name:actions[world.job.act]}}</b>
         <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
         <p>{{world.job.thought}}</p>
         <span><Star :size="14" fill="currentColor"/>今日心愿　{{wishes[world.wish]}}</span>
@@ -123,16 +338,74 @@ onBeforeUnmount(()=>{cancelAnimationFrame(frame);listener.close()})
           <h2>探索足迹</h2>
           <p>矿洞 {{world.depth}} 层 · 工具 {{world.tool}} 级 · 收获 {{world.harvest}} 次</p>
         </template>
-        <template v-else>
+        <template v-else-if="tab===2">
+          <CivilWorld :world="world" :enabled="!!snapshot.canSuggest&&!disconnected" @send="listener.postMessage($event)" @look="lookAtTile"/>
           <template v-if="goal">
             <h2>正在筹备 · {{goal.title}}</h2>
             <div class="bag"><div v-for="s in goal.supplies" :key="s.item">{{s.item}} <b>{{Math.min(s.have,s.need)}} / {{s.need}}</b></div></div>
           </template>
-          <h2>建筑 · {{world.built.length}} / {{Object.keys(projects).length}}</h2>
+          <h2>农田 · {{world.beds.length}} 块　建筑 · {{world.built.length}} / {{Object.keys(projects).length}}</h2>
           <p>{{world.built.map(p=>projects[p][0]).join('、')||'暂住在一顶小帐篷里。'}}</p>
           <h2>布置</h2><p>{{world.decor.join('、')||'正在构思怎么装扮新家。'}}</p>
-          <h2><Users :size="15"/> 邻居</h2><p v-for="(n,i) in neighbors" :key="n">{{n}} · {{neighborJob(world,i)}} · 来往 {{world.friends[i]}} 次</p>
+          <p v-if="watching">{{watching.name}} · 企鹅到访 {{watching.state?.visits??0}} 次 · 物资 {{watching.state?.stock??0}}</p>
+          <details class="district">
+            <summary>场所与内部空间 · 仅旁观</summary>
+            <p>选择开放场所查看内部，受限地点只显示入口。</p>
+            <div class="facilities">
+              <button v-for="p in roomOptions" :key="p.id" :title="accessReason(world,p)||'查看内部'" @click="inspect(p)">
+                {{p.town>=0?net?.towns[p.town].name:regions[p.region].name}} · {{p.name}}{{accessReason(world,p)?' · 门外':''}}
+              </button>
+            </div>
+          </details>
+          <h2>聚落与商路 · 共 {{world.society.counts.reduce((n,c)=>n+c.people,0)}} 人</h2>
+          <div class="facilities lot-view" role="group" aria-label="选择建筑观察方式">
+            <button :aria-pressed="!showInterior" @click="showInterior=false">看外观</button>
+            <button :aria-pressed="showInterior" @click="showInterior=true">看内部</button>
+          </div>
+          <p>贸易累计 {{world.society.traded}} 份物资 · 保护 {{world.society.protectedDays}} 天</p>
+          <p v-if="world.society.registry">累计出生 {{world.society.registry.births}} 人 · 离世 {{world.society.registry.deaths}} 人</p>
+          <details v-for="(town,i) in towns" :key="town.p" class="district">
+            <summary>{{town.name}} · {{town.detail.name}} · {{town.people}} 人</summary>
+            <button class="place" @click="lookAtTile(town.detail.square)">查看街区 ↗<small>{{town.event}} · 库存 {{town.stores}}</small></button>
+            <p>未成年 {{town.young}}　青壮年 {{town.adult}}　老年 {{town.old}}</p>
+            <p>患病 {{town.sick}} 人 · 已建 {{town.detail.buildings.length}} 处</p>
+            <p v-if="town.detail.work">工程　{{town.detail.work}}</p>
+            <div class="facilities">
+              <button v-for="b in town.detail.buildings" :key="b.p" @click="inspectLot(i,b.p)">
+                {{b.kind}}{{b.level>1?' · '+b.level+'级':''}}
+              </button>
+            </div>
+          </details>
+          <details><summary>地方纪事 · {{world.society.history.length}}</summary>
+            <p v-for="e in currentEvents(world)" :key="e.date">{{e.date}}　{{e.text}}</p>
+          </details>
+          <details v-if="memorials.length"><summary>居民纪念册 · 最近 {{memorials.length}} 位</summary>
+            <p v-for="m in memorials" :key="m[0]" class="entry">
+              {{personName(m[0])}} · 享年 {{Math.floor((m[5]-m[1])/rules.population.yearDays)}} 岁
+              <small>生于{{net?.towns[m[2]].name}}，最后住在{{net?.towns[m[3]].name}}，与企鹅来往 {{m[6]}} 次</small>
+            </p>
+          </details>
+          <h2><Users :size="15"/> 邻居 · {{world.friends.filter(n=>n>0).length}} / {{people.length}}</h2>
+          <button v-for="a in people" :key="a.key" class="person" @click="lookAtTile(a.p)">
+            {{a.name}} · {{a.age}} 岁 · {{a.role}}　{{a.task}}
+            <small v-if="a.parent>=0">家长　{{personName(a.parent)}}</small>
+            <small v-if="a.sick">生病中</small>
+            <small>出生 {{net?.towns[a.origin].name}} · 住在 {{net?.towns[a.town].name}} · 来往 {{world.friends[a.id]}} 次</small>
+          </button>
           <h2>村庄</h2><p>{{world.village>=24?'路灯、风车、集市钟楼':world.village>=12?'路灯、风车':world.village>=4?'路灯':'邻居们正在筹备第一盏路灯。'}}</p>
+        </template>
+        <WorldEvents v-else-if="tab===4" :world="world" :enabled="!!snapshot.canSuggest&&!disconnected"
+          @look="lookAtTile" @send="listener.postMessage($event)"/>
+        <template v-else>
+          <h2>地区 · {{explored}} / {{regions.length}}</h2>
+          <button v-for="(region,i) in regions" :key="region.name" class="place" @click="lookAt(i)">
+            <i :style="{background:region.tint}"></i>{{region.name}}<small>{{world.lands[i].visits?region.special:'未到访'}}</small>
+          </button>
+          <WorldGuide :world="world" :near="near" @look="survey" @climate="climate"/>
+          <template v-for="book in [{name:'鱼类',list:fish},{name:'作物',list:crops}]" :key="book.name">
+            <h2>{{book.name}} · {{book.list.filter(s=>world?.collection.includes(s)).length}} / {{book.list.length}}</h2>
+            <div class="catalog"><span v-for="s in book.list" :key="s" :class="{found:world.collection.includes(s)}">{{s}}</span></div>
+          </template>
         </template>
       </article>
       <footer>{{snapshot.model}} · {{snapshot.storage||'本机存档'}}</footer>
@@ -152,6 +425,45 @@ header span{display:block;font-size:12px}
 .weather{display:grid;justify-items:center;font-size:11px;border-left:1px solid #ceaa72;padding-left:12px}
 .live{position:absolute;right:17px;top:18px;display:flex;align-items:center;gap:6px;background:#183e34dd;color:#fff9df;padding:6px 11px;border-radius:18px;font-size:12px}
 .controls{left:18px;bottom:18px;gap:3px;padding:6px;font:bold 13px monospace}
+.live button{padding:3px 5px;color:white;border-left:1px solid #ffffff60}
+.live button:hover{background:#ffffff36}
+.scene{position:absolute;top:100px;left:20px;color:#fff2cc;padding:5px 12px;background:#302832db;border-radius:6px}
+.mini{right:18px;bottom:18px;flex-direction:column;width:150px;padding:6px 6px 4px;gap:3px}
+.mini canvas{height:auto;width:100%;border-radius:6px;cursor:zoom-in}
+.mini span,.atlas-title,.place{display:flex;align-items:center;gap:6px}
+.atlas{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#162e32f7;color:#fce8b9;gap:12px}
+.atlas-title{font-size:17px;font-weight:bold;width:92%}
+.atlas-title button{margin-left:auto;background:#ffffff1f}
+.atlas p{font-size:12px}
+.chart{position:relative;width:min(94%, calc((100vh - 136px)*1.8333));aspect-ratio:11/6;border:4px solid #f7d597;border-radius:10px;overflow:hidden;box-shadow:0 8px 32px #0005}
+.chart canvas{cursor:default;image-rendering:pixelated}
+.chart button{position:absolute;transform:translate(-50%,-125%);padding:4px 8px;color:#fff8e4;background:#233236c9;font-size:clamp(10px,1.15vw,14px);white-space:nowrap;box-shadow:0 2px 0 #1b262865}
+.atlas-title .switch{padding:4px 9px;color:#ffecba;border-radius:6px}
+.atlas-title button+button{margin-left:8px}
+.legend{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:4px;border:1px solid #fff8}
+.person{display:block;text-align:left;width:100%;padding:7px 3px;border-bottom:1px solid #e7d4af}
+.person small,.entry small{display:block}
+.district{border-bottom:1px solid #e7d4af;padding-bottom:6px}
+.district summary{font-weight:600;color:#77462c}
+.district p{font-size:12px;margin:5px 0}
+.controls select{max-width:142px;padding:5px;background:#24424a;color:#fff1c9;border:1px solid #f1dfbc55;border-radius:6px}
+.facilities{display:flex;flex-wrap:wrap;gap:4px}
+.facilities button{background:#f1dfbc;color:#684227;padding:3px 6px;border-radius:5px;font-size:12px}
+summary{cursor:pointer;margin-top:10px}
+.chart .town{transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#12333e;border:1px solid #ffdc8a;font-size:11px;padding:0}
+.towns{width:94%;display:grid;grid-template-columns:repeat(auto-fit,minmax(117px,1fr));gap:4px}
+.towns button{font-size:12px;background:#ffffff14;color:#ffedc5;padding:4px 0}
+.atlas:has(.towns) .chart{max-width:calc((100vh - 218px)*1.8333)}
+.chart .marin-pin{background:#165e67;color:#fff5cb}
+.chart .known{background:#fff2ce;color:#503c2c}
+.chart .here,.chart button:hover{background:#bf4b30;color:#fff}
+.place{width:100%;font-weight:500}
+.place i{width:12px;height:12px;border-radius:4px}
+.place small{margin-left:auto}
+.catalog{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;font-size:12px;text-align:center;color:#978970}
+.catalog span{background:#f1e6cf;border-radius:6px;padding:6px 1px}
+.catalog .found{background:#d3e6bb;color:#28523e}
 button{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;background:transparent;color:inherit;cursor:pointer;border-radius:6px;padding:8px;font:600 13px "Microsoft YaHei UI",sans-serif}
 button:hover{background:#f2d89b}
 button:disabled{opacity:.4;cursor:default}
@@ -172,18 +484,21 @@ h1{font-size:18px;overflow-wrap:anywhere}
 .activity p{background:#f7e7c1;padding:10px 12px;border-radius:4px 10px 10px 10px}
 .activity span{margin-top:12px;color:#805126;font-size:13px}
 .activity svg,.entry svg{color:#d28b28}
-nav{display:flex;gap:4px;margin:0 17px;padding-bottom:10px;border-bottom:2px solid #d7b581}
-nav button{flex:1;padding:8px 0}
+nav{display:flex;gap:2px;margin:0 10px;padding-bottom:10px;border-bottom:2px solid #d7b581}
+nav button{flex:1;padding:8px 0;gap:3px;font-size:13px}
 article{padding:0 20px 17px;overflow:auto;flex:1;scrollbar-width:thin;scrollbar-color:#d4b987 transparent}
 .entry{border-bottom:1px dashed #dfc9a3;padding:11px 0}
 small,footer,.muted{font-size:12px;color:#826746}
 .muted{margin-top:14px}
 h2{font-size:14px;color:#88552e;margin:14px 0 6px}
 .bag{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.lot-view button[aria-pressed=true]{background:#35645a;color:#fff5d9}
 .bag div{display:flex;justify-content:space-between;padding:6px 10px;background:#f4e4bc;border-radius:5px}
 footer{padding:10px 16px;text-align:center;border-top:1px solid #dbc090;background:#f6e4ba}
 .notice{background:#ffe2ad;color:#8d3825;padding:8px 16px}
 .source{color:#795732;padding:8px 18px 0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:780px){header{left:9px;top:10px;gap:7px;padding:8px}.live{right:8px;top:10px}}
 @media(max-height:570px){.profile{padding:8px 16px}.activity{padding:9px 16px}.activity p{padding:6px 8px}.profile img{width:42px;height:42px}}
+@media(max-width:900px){.mini{right:10px;bottom:12px;width:120px}.mini span{font-size:11px}.controls{left:10px;bottom:12px}.scene{top:90px;left:10px}.chart button{padding:3px 5px}}
+@media(max-height:550px){.activity .plan{display:none}.activity span{margin-top:5px}.activity .progress{margin:5px 0}.activity p{font-size:12px}.source{padding-top:4px}footer{padding:5px}.mini canvas{display:none}}
 </style>

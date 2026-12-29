@@ -1,11 +1,31 @@
+import {cropArt,produceStand} from './worldFarmArt'
+import {outpostLots} from './worldLedger'
+import {farmDuration} from './worldExchange'
+import {varieties} from './worldProduction'
+import {fleet,infrastructure} from './worldVehicleArt'
+import {eventPoint,eventRegion,marin,type Kind} from './worldEventData'
+import {inMarin} from './worldEarth'
+import {civilization,locality,projectSite} from './worldCivilization'
+import {localTravelers,resident} from './worldSociety'
+import {cityTile,offsets,type District} from './worldTown'
+import {rules} from './worldClimate'
+import {buildings,overgrown,projectModel} from './worldBuildings'
+import {balloon,streams,tint,vegetation,wildFloor,wildTree} from './worldWilderness'
+import {blockSize,color,coordinate,inside,margin,natureCache,type Cell,type Sample} from './worldNature'
+import {flight} from './worldSurvey'
+import type {Climate} from './worldEarth'
+import type {Encounter} from './worldEcology'
 import {companionArtwork} from './companionArtwork'
-import {calendar,location,mature,neighborJob,type World} from './companionWorld'
-import {cols,noise,plots,rows,sites,terrain,tile,water,xOf,yOf} from './worldMap'
+import {calendar,dayLength,location,mature,neighbors,playbackTime,type World} from './companionWorld'
+import {belt,biome,blendColor,cols,dune,fields,fromVillage,glacier,lift,sea,seaDepth,noise,north,plots,maxLevel,regions,rows,sites,terrain,tile,waterfalls,west,wet,xOf,yOf} from './worldMap'
+import {crops,works} from './worldRegions'
+import {X,Y,cascade,ledge,stall,undergrowth,uniform,type Brush} from './worldScenery'
+import {wildlife} from './worldFauna'
+import {caveLayer,hillside} from './worldMountains'
+import {paintRoom,roomView,type RoomCamera} from './worldRooms'
 
 const unit=24, width=cols*unit,height=rows*unit
-const X=(p:number)=>xOf(p)*unit+12,Y=(p:number)=>yOf(p)*unit+12
 type Ctx=CanvasRenderingContext2D
-type Brush=(x:number,y:number,w:number,h:number,color:string|CanvasGradient)=>void
 const ink='#50383b',wood='#a35d3c',light='#ffd582'
 const seasons=[
   ['#99cd60','#8bbf55','#b4db73','#386e45','#468e48','#6bb14a','#a3d84f'],
@@ -22,8 +42,8 @@ function oval(r:Brush,x:number,y:number,a:number,b:number,c:string){
     r(x-len,y+n,len*2,2,c)
   }
 }
-function tree(r:Brush,p:number,tone:string[],n:number){
-  const x=X(p),y=Y(p),h=n>.5?6:0
+function tree(r:Brush,x:number,y:number,tone:string[],n:number){
+  const h=n>.5?6:0
   oval(r,x+3,y+7,18,6,'#28533c55')
   r(x-5,y-11,11,19,ink);r(x-3,y-9,6,16,wood);r(x-2,y-3,2,8,'#cc8751')
   for(const [dx,dy,size] of [[-9,-12,11],[8,-11,12],[0,-22-h,14]]){
@@ -41,32 +61,135 @@ function stone(r:Brush,x:number,y:number,s=1){
   r(x-7*s,y-3*s,14*s,7*s,'#565762');r(x-5*s,y-6*s,10*s,9*s,'#767682')
   r(x-6*s,y-3*s,8*s,5*s,'#9b9691');r(x-4*s,y-6*s,7*s,4*s,'#ccc3ad')
 }
-function ground(r:Brush,p:number,w:World,tone:string[]){
-  const x=xOf(p),y=yOf(p),u=x*unit,v=y*unit,kind=terrain(w.seed,p),n=noise(w.seed,p)
-  r(u,v,24,24,n<.25?tone[1]:tone[0])
+const palettes=[
+  [],['#becc79','#aebb61','#deeb92','#3b593d','#507e40','#75a14d','#a2cb67'],
+  ['#72aa69','#63985f','#9fca75','#1d4b45','#20674e','#389160','#6cb968'],
+  ['#809682','#74867b','#a7b898','#3d375e','#544c86','#8568ac','#b09bcd'],
+  ['#75b28b','#66a47c','#93cb93','#285651','#327357','#509261','#8fbd5f'],
+  ['#bc946d','#ae866a','#d4b385','#674543','#7b634c','#a96d4e','#d39d65'],
+  ['#d5edf5','#c0dce9','#f1ffff','#27465e','#3a6678','#77a9ba','#e1f6fc'],
+  ['#ecc37e','#e4b371','#ffe2a6','#825939','#658450','#82a352','#c4c870'],
+  ['#bcb083','#ada177','#d8cf99','#42454c','#496953','#708561','#aab072'],
+  ['#c6d470','#bbca65','#e0dd83','#485c34','#577d37','#88a946','#aacf68'],
+  ['#f6da9a','#e7c886','#ffefbb','#325648','#3a8152','#63b15c','#9cd363'],
+  ['#8dcc73','#7bb967','#bce989','#17514f','#238568','#4bbd78','#98d959']
+]
+function palette(area:number,season:number){
+  if(!area||season===3&&[1,2,4,9].includes(area)||season===2&&[1,2,9].includes(area))return seasons[season]
+  return palettes[area]
+}
+const riverTints=['#53b6ba','#5badb7','#4aabb6','#5689aa','#5eaaa3','#4188a2','#8cd4de','#4ec4c0','#588a93','#59b7ba','#51bdc7','#32c6ba']
+function mixedPalette(season:number){
+  const swatches=seasons[0].map((_,k)=>regions.map((_,i)=>palette(i,season)[k]))
+  const cache=new Map<number,string[]>()
+  return (p:number)=>{
+    const id=belt(p)
+    if(!cache.has(id))cache.set(id,[...swatches.map(s=>blendColor(p,s)),blendColor(p,riverTints)])
+    return cache.get(id)!
+  }
+}
+const terrainColors=seasons.map((_,i)=>mixedPalette(i))
+function palm(r:Brush,x:number,y:number){
+  for(let i=0;i<7;i++){
+    r(x-3+Math.floor(i/2),y-i*5,8,6,ink);r(x-2+Math.floor(i/2),y-i*5,5,4,'#d78f4f')
+  }
+  for(const d of [-1,1])for(let i=0;i<7;i++){
+    const v=Math.round((i-3)**2*.9)
+    r(x+i*3*d,y-35+v,7,6,'#1b6652');r(x+i*3*d,y-36+v,6,3,'#70bf59')
+    r(x+i*2*d,y-43+v,6,5,'#278e58')
+  }
+  r(x-2,y-29,6,6,wood);r(x+6,y-30,6,7,wood)
+}
+function wild(r:Brush,c:Cell,p:number,tone:string[],n:number){
+  const area=biome(p),kind=c.kind,x=c.x*unit+12,y=c.y*unit+12-(inside(c.x,c.y)?lift(p):c.height*10)
+  if(kind==='rock'){
+    if(area===7&&n<.5){
+      for(const [dx,dy,a,b] of [[-4,-20,8,28],[-10,-12,20,6],[-11,-19,5,9],[6,-17,5,9]]){
+        r(x+dx,y+dy,a,b,'#3d7154');r(x+dx+1,y+dy,a/2,b,'#80ae58')
+      }
+      r(x-3,y-23,6,5,'#dc5d4b')
+    }else{
+      stone(r,x,y,n<.45?1:2)
+      if(area===5||area===6){r(x-5,y-8,9,5,area===6?'#edfaff':'#e09356');r(x,y-5,7,4,area===6?'#b5dfef':'#f3b474')}
+    }
+  }
+  if(kind!=='tree')return
+  if(area===11||area===10){palm(r,x,y);return}
+  if(area===3&&n<.55){
+    r(x-3,y-9,6,16,'#fee8c5');oval(r,x,y-10,13,8,'#694566');oval(r,x,y-12,11,7,'#cc7597')
+    r(x-5,y-16,5,4,'#ffdccb');r(x+3,y-11,3,3,'#fff4b0')
+  }else if(area===2||area===6){
+    r(x-3,y-11,7,18,wood)
+    for(let i=0;i<3;i++)for(let j=0;j<7;j++){
+      const b=16-i*3-j*2
+      r(x-b,y-3-i*11-j*3,b*2,4,tone[j<2?3:j<5?4:5])
+      r(x-b+2,y-3-i*11-j*3,b,3,tone[6])
+    }
+  }else tree(r,x,y,tone,n)
+}
+type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>}
+function ground(r:Brush,p:number,view:TerrainView){
+  const {w,season,read,detours}=view
+  const tone=terrainColors[season](p)
+  const x=xOf(p),y=yOf(p),u=x*unit,v=Y(p)-12,kind=terrain(w.seed,p),n=noise(w.seed,p)
+  const area=biome(p)
+  const c=read(x,y),map=civilization(w.seed)
+  const land=locality(map,w.society.counts,c,w.built)
+  const road=detours.has(p)||land.lot?.street
+  const strength=c.temperature<0?.45:tone[0]==='#d8ebed'?0:.18
+  const base=hillside(tint(n<.25?tone[1]:tone[0],color[c.habitat],strength),p,c,season)
+  r(u,v,24,24,base)
+  ledge(r,p,wet(kind)?tone[7]:base)
+  if(area===7&&kind==='grass'){
+    const slope=Math.cos(dune(x,y))
+    r(u,v,24,24,slope<-.6?'#ae573f38':slope>.6?'#fff2b338':'#ffe39418')
+  }
+  if(area===6&&glacier(x,y)<5)r(u,v,24,24,'#87c6e956')
   for(let j=0;j<7;j++){
     const a=u+Math.floor(noise(w.seed,p*23+j)*21),b=v+Math.floor(noise(w.seed,p*17+j)*22)
     r(a,b,3,2,j%2?tone[1]:tone[2])
     if(j===2&&n<.24){r(a,b,2,4,tone[4]);r(a-1,b-2,4,3,n<.1?'#ff7966':'#fff6b5')}
   }
-  if(kind==='trail'){
-    r(u,v,24,24,'#ebc883')
-    for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
-      if(terrain(w.seed,tile(x+dx,y+dy))==='trail')continue
-      r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,'#d0b465')
-    }
-    r(u+5+n*9,v+6,5,3,'#d6ad65');r(u+6,v+16*n,6,2,'#ffe0a0')
+  if(land.farm&&!road){
+    const i=land.farmTown,district=w.society.civic?.regions[i]
+    const crop=district&&varieties[district.crop]
+    const dry=w.society.counts[i].event==='干旱'
+    r(u,v,24,24,dry?'#c3964f':'#ad7145')
+    for(let j=2;j<24;j+=6)r(u+j,v,4,24,dry?'#99623d':'#865634')
+    if(district&&crop&&(map.layout.districts[i].arable.get(p)??Infinity)<district.area)
+      cropArt(r,u+12,v+15,crop.name,district.growth/(100*crop.days))
   }
-  if(!water(x,y))return
-  r(u,v,24,24,'#49b8c8')
-  r(u+2,v+4+n*12,9,2,'#73d6d5')
+  if(kind==='trail'||road&&!wet(kind)){
+    const paved=land.lot&&land.lot.town>=0&&w.society.counts[land.lot.town].people>=60
+    const plaza=land.lot?.paving==='plaza',main=land.lot?.paving==='main'
+    r(u,v,24,24,paved?plaza?'#e2cfab':main?'#cbbda6':'#dbc4a2':'#ebc883')
+    if(paved)for(let j=0;j<3;j++){
+      r(u,v+j*8,24,1,'#7a645437')
+      r(u+(j%2?6:16),v+j*8,1,8,'#80675244')
+      r(u+(j%2?7:1),v+j*8+1,13,1,'#fff8ca69')
+    }
+    for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
+      if(cityTile(map.layout,w.society.counts,tile(x+dx,y+dy),w.built)?.street||terrain(w.seed,tile(x+dx,y+dy))==='trail')continue
+      r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,paved?'#988673':'#d0b465')
+    }
+    if(!paved){r(u+5+n*9,v+6,5,3,'#d6ad65');r(u+6,v+16*n,6,2,'#ffe0a0')}
+  }
+  if(!wet(kind))return
+  r(u,v,24,24,tone[7])
+  if(sea(x,y)){
+    const depth=seaDepth(x,y)
+    r(u,v,24,24,'rgba(15,54,116,'+(depth*.79)+')')
+    if(depth<.15)r(u,v,24,24,'#acebe835')
+  }
+  r(u+2,v+4+n*12,9,2,'#c5fff859')
   for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
-    if(water(x+dx,y+dy))continue
+    if(wet(terrain(w.seed,tile(x+dx,y+dy))))continue
     for(const [size,c] of [[7,'#70d7ca'],[4,'#b8ead5'],[2,'#a58650']] as const)
       r(u+(dx>0?24-size:0),v+(dy>0?24-size:0),dx?size:24,dy?size:24,c)
   }
-  if(kind!=='ford')return
-  if(!w.built.includes('bridge')){stone(r,u+6,v+12);stone(r,u+19,v+15);return}
+  if(!road&&!(kind==='crossing'&&w.built.includes('bridge'))&&p!==sites.bridge&&kind!=='ford')return
+  if(!road&&kind==='ford'&&!(x>west&&x<west+34&&y===north+12))return
+  if(!road&&!w.built.includes('bridge')){stone(r,u+6,v+12);stone(r,u+19,v+15);return}
   for(let j=0;j<3;j++){r(u+j*8,v-2,8,29,ink);r(u+j*8+1,v,7,25,'#cf8551');r(u+j*8+1,v,2,24,'#f4b36a')}
   for(const k of [-4,20]){r(u,v+k,24,5,wood);r(u,v+k,24,2,light);r(u+2,v+k-4,5,9,ink)}
 }
@@ -111,13 +234,14 @@ function farmyard(r:Brush,w:World){
   if(w.decor.includes('盆栽')){r(x+23,y,8,8,wood);oval(r,x+27,y-2,7,6,'#409357')}
   if(w.decor.includes('彩旗'))for(let i=0;i<6;i++)r(x-24+i*9,y-33,6,7,i%2?light:'#69d7ca')
   if(w.decor.includes('矮篱笆'))fence(r,x-36,y+20,6)
-  for(const [i,p] of plots.entries()){
+  for(let i=0;i<w.beds.length;i++){
+    const p=fields[i]
     const b=w.beds[i],a=X(p),v=Y(p)
     r(a-12,v-12,24,24,'#a46842');r(a-10,v-10,20,20,b.planted?'#855339':'#bf7a48')
     for(const d of [-7,0,7])r(a-8,v+d,16,2,'#6d423750')
     if(!b.planted)continue
-    r(a-1,v-6,3,10,'#417046');oval(r,a-3,v-6,5,4,'#65b83f');oval(r,a+4,v-9,5,4,'#8ad347')
-    if(mature(w,i)){oval(r,a,v,7,6,['#ef5660','#e74735','#ff942d','#f5f5e0'][b.kind]);r(a-3,v-3,3,2,light)}
+    const growth=mature(w,i)?1:Math.min(.86,(w.time-b.planted)/farmDuration(w,i))
+    cropArt(r,a,v,crops[b.kind],growth)
   }
 }
 function fence(r:Brush,x:number,y:number,n:number){
@@ -126,13 +250,6 @@ function fence(r:Brush,x:number,y:number,n:number){
 }
 function landmarks(r:Brush,w:World){
   const at=(p:number)=>[X(p),Y(p)]
-  const [mx,my]=at(sites.mine)
-  for(let j=0;j<3;j++)for(let i=0;i<5;i++)stone(r,mx-52+i*26,my-53+j*13,2)
-  r(mx-20,my-40,40,32,ink);r(mx-15,my-36,30,27,'#382e3f')
-  for(const dx of [-19,15]){r(mx+dx,my-40,5,33,wood);r(mx+dx,my-25,5,4,light)}
-  r(mx-23,my-42,46,6,wood);r(mx-21,my-42,42,2,light)
-  for(let i=0;i<4;i++)r(mx-9,my-10+i*5,18,3,wood)
-  for(const dx of [-6,6])r(mx+dx,my-10,2,20,ink)
   house(r,X(sites.visit),Y(sites.visit)-10,'#498797')
   const [fx,fy]=at(sites.fish)
   for(let j=0;j<5;j++){r(fx-6,fy-11+5*j,42,5,wood);r(fx-5,fy-11+5*j,41,3,'#e2a565')}
@@ -140,13 +257,15 @@ function landmarks(r:Brush,w:World){
     for(const d of [-6,28])r(fx+d,fy-29,4,35,ink)
     for(let i=0;i<6;i++)r(fx-13+3*i,fy-28-3*i,54-6*i,4,i%2?'#ac4941':'#d45d42')
   }
-  const [tx,ty]=at(sites.trade)
-  r(tx-22,ty-32,44,21,ink);r(tx-22,ty-18,44,9,wood)
-  for(let i=0;i<8;i++){r(tx-28+i*7,ty-39,7,14,i%2?'#f2674d':'#fff1ba');r(tx-21+i*5,ty-22,4,5,i%2?'#a1dc40':'#ffb649')}
+  if(w.society.civic?.stall?.town!==0){
+    const [tx,ty]=at(sites.trade)
+    r(tx-22,ty-32,44,21,ink);r(tx-22,ty-18,44,9,wood)
+    for(let i=0;i<8;i++){r(tx-28+i*7,ty-39,7,14,i%2?'#f2674d':'#fff1ba');r(tx-21+i*5,ty-22,4,5,i%2?'#a1dc40':'#ffb649')}
+  }
   const [ax,ay]=at(sites.feed)
   fence(r,ax-20,ay+17,6)
-  if(w.built.includes('coop'))house(r,ax+10,ay-16,'#b96742')
-  if(w.built.includes('barn'))house(r,ax+74,ay-16,'#b4423d')
+  if(w.built.includes('coop'))projectModel(r,sites.feed,'鸡舍',0,calendar(w).night)
+  if(w.built.includes('barn'))projectModel(r,sites.feed+3,'牛棚',0,calendar(w).night)
   if(w.built.includes('beacon')){
     const x=X(sites.beacon)+12,y=Y(sites.beacon)-8
     for(let i=0;i<4;i++){
@@ -166,58 +285,299 @@ function landmarks(r:Brush,w:World){
   r(X(sites.craft)-12,Y(sites.craft)-12,24,12,wood);stone(r,X(sites.craft),Y(sites.craft)-13)
 }
 
-function landscape(ctx:Ctx,w:World){
-  const r=brush(ctx),tone=seasons[calendar(w).season]
-  for(let p=0;p<cols*rows;p++)ground(r,p,w,tone)
-  for(let p=0;p<cols*rows;p++){
-    const t=terrain(w.seed,p)
-    if(t==='tree')tree(r,p,tone,noise(w.seed+11,p))
-    if(t==='rock')stone(r,X(p),Y(p),2)
+const chunk=blockSize,side=chunk*unit
+function verge(r:Brush,w:World,p:number,season:number,n:number){
+  if(terrain(w.seed,p)!=='grass')return false
+  const map=civilization(w.seed),counts=w.society.counts
+  const streets=[1,-1,cols,-cols].filter(d=>{
+    const lot=cityTile(map.layout,counts,p+d,w.built)
+    return lot?.street&&lot.town>0&&counts[lot.town].people>=45
+  })
+  if(!streets.length)return false
+  const x=X(p),y=Y(p)
+  if(n<.24&&!streets.includes(-cols)){
+    tree(r,x,y,seasons[season],n+.25)
+  }else if(n<.62||streets.length>1){
+    oval(r,x,y+3,11,5,'#537348')
+    oval(r,x,y,10,5,'#75a74d')
+    oval(r,x-2,y-3,7,3,'#aac55f')
+    for(let j=0;j<4;j++)r(x-8+j*4,y-3+(j%2)*3,3,3,j%2?'#f7c365':'#fff2ca')
+  }else if(n>.91){
+    r(x-3,y+5,7,5,ink);r(x-1,y-20,3,26,ink)
+    r(x-5,y-26,11,10,ink);r(x-3,y-24,7,6,'#ffda82');r(x-3,y-28,7,3,ink)
   }
+  return true
+}
+function terrainBlock(view:TerrainView,bx:number,by:number){
+  const {w,season,read,detours}=view
+  const block=document.createElement('canvas')
+  block.width=side;block.height=side
+  const c=block.getContext('2d')!,r=brush(c)
+  c.translate(-bx*side,-by*side)
+  const x0=bx*chunk,y0=by*chunk
+  const end=y0+chunk+Math.ceil(maxLevel*10/unit)+3
+  for(let y=y0-1;y<end;y++)for(let x=x0;x<x0+chunk;x++){
+    if(!inside(x,y)){
+      wildFloor(r,read(x,y),read,terrainColors[season],season)
+      continue
+    }
+    const p=tile(x,y)
+    ground(r,p,view)
+  }
+  streams(c,read,x0,y0)
+  for(let y=y0-1;y<end;y++)
+    for(let x=x0-2;x<x0+chunk+2;x++){
+      const cell=read(x,y),n=noise(w.seed+11,coordinate(x,y))
+      const local=inside(x,y)
+      const affected=local?eventRegion(tile(x,y)):inMarin(x,y)?eventRegion(marin):-1
+      const damage=w.events?.habitat[affected]??0
+      if(damage&&n*100<damage&&cell.cover>.2&&cell.depth===0){
+        if(local&&civilization(w.seed).layout.land.has(tile(x,y)))continue
+        const u=x*unit+12,v=local?Y(tile(x,y)):y*unit+12
+        oval(r,u,v,9,4,'#65453788')
+        r(u-3,v-7,6,8,'#685649');r(u-2,v-7,4,2,'#b89a6b')
+        if(damage<35)r(u+3,v-5,5,4,'#80aa48')
+        continue
+      }
+      if(!local){
+        if(margin(x,y)<32*noise(w.seed+22,coordinate(x,y))){
+          const p=tile(Math.max(0,Math.min(cols-1,x)),Math.max(0,Math.min(rows-1,y)))
+          wild(r,cell,p,terrainColors[season](p),n)
+        }else wildTree(r,cell,n)
+        continue
+      }
+      const land=locality(civilization(w.seed),w.society.counts,cell,w.built)
+      if(land.lot||land.farm||detours.has(tile(x,y))||view.yards.has(tile(x,y)))continue
+      if(land.density>.015&&verge(r,w,tile(x,y),season,n))continue
+      if(vegetation(r,cell,n))continue
+      const p=tile(x,y)
+      if((x===0||y===0||x===cols-1||y===rows-1)&&cell.kind==='rock'){
+        const neighbor=read(x===0?1:x===cols-1?x-1:x,y===0?1:y===rows-1?y-1:y)
+        if(neighbor.kind==='tree'||n<.08)wild(r,{...cell,kind:neighbor.kind},p,terrainColors[season](p),n)
+        continue
+      }
+      const kind=cell.kind
+      undergrowth(r,p,w.seed,kind,season)
+      wild(r,cell,p,terrainColors[season](p),noise(w.seed+11,p))
+    }
+  return block
+}
+function groundCache(ctx:Ctx){
+  const blocks=new Map<string,HTMLCanvasElement>()
+  let detours=new Set<number>()
+  const yards=new Set<number>()
+  const r=brush(ctx)
+  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined
+  return (w:World,cam:Camera,left:number,top:number,t:number)=>{
+    const size=scaleFor(ctx.canvas,cam.zoom)
+    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(',')].join('/')
+    if(key!==revision||cam.climate!==climate){
+      blocks.clear();revision=key;climate=cam.climate
+      detours=new Set(Object.values(w.events?.routes??{}).flat())
+      yards.clear()
+      for(const site of w.society.civic?.settlements??[]){
+        for(const p of site.spur)detours.add(p)
+        for(const lot of outpostLots(site)){
+          for(const d of offsets)yards.add(lot.p+d)
+          for(let q=Math.min(site.p,lot.p);q<=Math.max(site.p,lot.p);q++)detours.add(q)
+        }
+      }
+      read=natureCache(w.seed,climate).read
+      animals=wildlife(w.seed,read)
+    }
+    const endX=Math.ceil((left+ctx.canvas.width/size)/side)
+    const endY=Math.ceil((top+ctx.canvas.height/size)/side)
+    for(let by=Math.floor(top/side);by<endY;by++)for(let bx=Math.floor(left/side);bx<endX;bx++){
+      const id=bx+','+by
+      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards},bx,by)
+      blocks.delete(id);blocks.set(id,block)
+      if(blocks.size>28)blocks.delete(blocks.keys().next().value!)
+      ctx.drawImage(block,bx*side,by*side)
+    }
+    const visible=(p:number,radius:number,height:number)=>X(p)+radius*unit>=left&&X(p)-radius*unit<=left+ctx.canvas.width/size&&
+      Y(p)+48>=top&&Y(p)-height*unit-72<=top+ctx.canvas.height/size
+    const herds=animals(r,w,[left,top,left+ctx.canvas.width/size,top+ctx.canvas.height/size+180],t)
+    cam.sightings=herds.filter(g=>g.x*unit>=left&&g.x*unit<left+ctx.canvas.width/size&&
+      g.y*unit-g.height*10>=top&&g.y*unit-g.height*10<top+ctx.canvas.height/size)
+    caveLayer(r,visible,t)
+  }
+}
+function stump(r:Brush,p:number,w:World,i:number){
+  const age=w.time-w.lands[i].cut
+  const x=X(p)+20,y=Y(p)-16
+  if(age>=dayLength){tree(r,X(p-cols+1),Y(p-cols+1),palette(i,calendar(w).season),.5);return}
+  r(x-6,y,13,8,wood);oval(r,x,y,7,4,'#ffd097')
+  const h=5+age/dayLength*14
+  r(x+9,y-h,3,h,'#3d753c');oval(r,x+9,y-h,6,3,'#8acf47')
+}
+function townSquare(r:Brush,plan:District,market:number,t:number,open:boolean,hasStand:boolean){
+  const x=X(plan.square),y=Y(plan.square)-6
+  if(plan.radius<2){
+    if(plan.radius&&!hasStand)stall(r,X(market)-18,Y(market)-3,open?'#d66140':'#789598')
+    return
+  }
+  for(const d of [-1,1]){
+    const u=x+d*46
+    r(u-9,y-39,18,7,ink);r(u-8,y-41,16,7,'#628943')
+    for(let j=0;j<4;j++)r(u-7+j*4,y-43+j%2,3,4,j%2?'#ff8d63':'#fff3a6')
+    r(u,y-61,3,22,wood);r(u-2,y-63,7,3,light)
+    r(u-10,y+37,20,6,ink);r(u-10,y+35,20,5,'#b57045');r(u-10,y+34,20,2,light)
+  }
+  for(let j=0;j<23;j++){
+    const a=x-46+j*4,b=y-60+Math.round(10*Math.sin(j/23*Math.PI))
+    r(a,b,5,2,ink)
+    if(j%2)r(a,b+2,4,6,['#b74341','#ffe693','#267b87'][j%3])
+  }
+  oval(r,x,y+6,22,13,'#796358');oval(r,x,y+2,22,13,'#fff0c9')
+  oval(r,x,y+2,18,10,'#498d9e');oval(r,x,y+4,16,8,'#70cfd5')
+  r(x-4,y-15,8,19,'#877c72');r(x-3,y-14,4,16,'#ece0bd')
+  oval(r,x,y-13,11,6,'#a38c76');oval(r,x,y-16,12,5,'#fff2d5');oval(r,x,y-16,9,3,'#60b8c3')
+  if(open)for(let d=-1;d<=1;d++){
+    r(x+d*4-1,y-27+Math.abs(d)*4+Math.sin(t/350+d)*2,3,11,'#d7ffff')
+    if(d)r(x+10*d,y-12,2,14,'#acecff')
+  }
+  for(const d of [-1,1]){
+    if(d===1&&hasStand)continue
+    const u=x+43*d,v=y+6
+    const awning=open?d<0?'#29888b':'#db5740':'#799594'
+    r(u-14,v-16,29,18,ink);r(u-12,v-14,25,16,wood)
+    for(let j=0;j<5;j++){
+      r(u-15+j*6,v-25,6,10,j%2?'#fff3c7':awning)
+      r(u-14+j*6,v-15,4,3,j%2?'#ffe2ad':awning)
+      if(open)r(u-12+j*5,v-8,4,6,j%2?light:d<0?'#89d0d6':'#94bf55')
+    }
+    r(u-15,v-3,31,3,'#e8a05d')
+  }
+}
+function waterfront(r:Brush,p:number,people:number,t:number){
+  const x=X(p),y=Y(p)+6,h=people>=70?118:62
+  const plank=(u:number,v:number,w:number)=>{
+    r(u+2,v+5,w+2,8,'#173c4c66');r(u,v,w,7,ink)
+    r(u+1,v,w-2,6,'#ab6241');r(u+1,v,w-2,2,'#e6a667')
+  }
+  for(let j=0;j<h;j+=7)plank(x-18,y+j,36)
+  if(people>=70)for(let j=h-22;j<h;j+=7)plank(x-62,y+j,124)
+  for(const d of [-1,1])for(let j=1;j<h;j+=26){
+    const u=x+16*d,v=y+j
+    r(u-3,v-7,7,14,ink);r(u-2,v-5,5,8,wood);r(u-2,v-7,5,3,'#ffdfa0')
+  }
+  if(people<70)return
+  r(x-12,y-35,9,61,ink);r(x-10,y-32,5,55,'#a95e36')
+  for(let j=0;j<9;j++)r(x-8+j*3,y-9-j*3,4,5,ink)
+  r(x-16,y-38,55,8,ink);r(x-14,y-36,51,3,'#e29b49')
+  r(x+32,y-31,2,33,ink);r(x+24,y+1,18,15,ink);r(x+26,y+3,14,11,light)
+  for(const [a,b] of [[-12,71],[0,75],[-7,62],[-43,h-10],[26,h-5]]){
+    r(x+a,y+b-10,13,13,ink);r(x+1+a,y+b-9,11,10,'#c78343')
+    r(x+1+a,y+b-10,11,3,light);r(x+4+a,y+b-10,2,11,'#835840')
+  }
+  for(const d of [-1,1]){
+    const u=x+53*d,v=y+64+Math.sin(t/900+d)*2
+    if(!sea(xOf(p)+2*d,yOf(p)+3))continue
+    oval(r,u,v+8,29,8,'#12466966')
+    r(u-28,v,56,9,ink);r(u-22,v+7,44,6,ink)
+    r(u-25,v+2,50,6,d>0?'#b64c38':'#3d7386');r(u-27,v,54,2,'#ffdd8f')
+    r(u-4,v-55,3,56,ink);r(u-1,v-54,13,6,'#e56342')
+    for(let j=0;j<10;j++){
+      r(u,v-46+j*4,3+2*j,4,j<3?'#ffd598':'#fff4d9')
+      r(u-8-j,v-32+j*3,3+j,3,'#e3c998')
+    }
+  }
+}
+function settlement(r:Brush,w:World,i:number,t:number,ctx:Ctx){
+  const map=civilization(w.seed),town=map.towns[i],count=w.society.counts[i]
+  const plan=map.layout.districts[i]
+  if(count.city)buildings(r,plan,count.city,{ctx,night:calendar(w).night,t,region:w.society.civic?.regions[i]})
+  const stand=w.society.civic?.stall
+  if(i)townSquare(r,plan,town.market,t,count.people>0&&count.event!=='洪水',stand?.town===i)
+  if(stand?.town===i)produceStand(r,X(town.market),Y(town.market)-3,stand.units)
+  if(!i)return
+  if(plan.quay!==undefined)waterfront(r,plan.quay,count.people,t)
+  if(count.event==='洪水')for(let j=0;j<6;j++)
+    oval(r,X(plan.square)+j*15-54,Y(plan.square)+30+Math.sin(j+t/1300)*6,27,6,'#69bdccad')
+}
+function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ctx:Ctx){
+  const map=civilization(w.seed)
+  const walkers:ReturnType<typeof localTravelers>=[]
+  for(let i=0;i<map.towns.length;i++)if(visible(map.towns[i].p)){
+    settlement(r,w,i,t,ctx)
+    walkers.push(...localTravelers(w,i))
+  }
+  for(const site of w.society.civic?.settlements??[]){
+    if(!visible(site.p))continue
+    for(const lot of outpostLots(site)){
+      projectModel(r,lot.p,lot.kind,site.empty?0:t,!site.empty&&calendar(w).night)
+      if(site.empty)overgrown(r,lot.p,Math.min(100,site.empty*20))
+    }
+  }
+  for(const [n,[id,kind]] of works.entries()){
+    if(!w.built.includes(id))continue
+    const p=projectSite(w.seed,n)
+    if(!visible(p))continue
+    projectModel(r,p,kind,t,calendar(w).night)
+  }
+  for(let id=0;id<neighbors.length;id++){
+    const a=resident(w,id)
+    if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
+  }
+  const aboard=new Set(w.society.civic?.lines.filter(l=>l.depart<=w.time).flatMap(l=>l.riders))
+  for(const {p,q,fraction,age,key,sick,role} of walkers){
+    if(aboard.has(key))continue
+    const x=X(p)+(X(q)-X(p))*fraction,y=Y(p)+(Y(q)-Y(p))*fraction
+    if(sea(xOf(p),yOf(p)))boat(r,x,y)
+    const u=x+key%3*6-6,v=y+Math.sin(t/630+key)*2
+    if(age<18)villager((a,b,c,d,color)=>r(u+a*.78,v+b*.78,c*.78,d*.78,color),0,0,key)
+    else{
+      villager(r,u,v,key)
+      if(!sick)uniform(r,u,v,role)
+    }
+    if(age>=65){r(u-9,v-24,18,6,'#d1cfc9');r(u+8,v-10,2,12,wood)}
+    if(sick){r(u-6,v-12,12,5,'#eef6f0');r(u-2,v-32,4,7,'#85bac6')}
+  }
+}
+function boat(r:Brush,x:number,y:number){
+  r(x-27,y+1,55,9,ink);r(x-25,y+2,51,6,wood);r(x-20,y+8,40,5,ink)
+  r(x-21,y-36,3,40,wood);r(x-34,y-33,13,21,'#fff6df');r(x-27,y-35,6,5,'#d66e4d')
+}
+function villager(r:Brush,x:number,y:number,i:number){
+  oval(r,x,y,9,4,'#36374255')
+  r(x-6,y-11,12,11,['#cc6650','#3c7791','#aa75a2','#47866a'][i%4])
+  r(x-7,y-22,14,12,'#ffbf86');r(x-9,y-24,18,6,i%2?'#70413c':'#eea243')
+  r(x-4,y-16,2,3,ink);r(x+3,y-16,2,3,ink)
+}
+function landscape(r:Brush,w:World){
   fence(r,X(plots[0])-13,Y(plots[0])-17,8)
   fence(r,X(plots[8])-13,Y(plots[8])+14,8)
   farmyard(r,w)
   landmarks(r,w)
+  const draw=r
+  r=(x,y,a,b,c)=>draw(x+west*unit,y+north*unit,a,b,c)
   if(w.village>=4)for(const x of [6,13,18,25]){
     const a=x*24+14
     r(a,277,4,21,ink);r(a-3,271,10,12,ink);r(a-1,273,6,8,light)
   }
-  if(w.village>=12)house(r,165,97,'#438279',true)
-  if(w.village>=24){
-    house(r,639,230,'#d48d3e',true)
-    oval(r,639,190,13,12,ink);oval(r,639,190,10,10,'#fff0ad')
-    r(638,183,2,8,ink);r(638,190,6,2,ink)
-  }
+  if(w.village>=24)projectModel(draw,fromVillage(10*34+26),'钟楼',0,calendar(w).night)
   if(calendar(w).festival)for(let i=0;i<20;i++)r(323+i*10,121+Math.sin(i*.8)*4,7,8,i%2?light:'#ef6162')
 }
-function residents(r:Brush,w:World,t:number){
-  for(let i=0;i<2;i++){
-    const job=neighborJob(w,i)
-    if(job==='休息')continue
-    const p=({'摆摊':sites.trade,'采果':sites.forage,'制作家具':sites.craft,'采石':sites.mine,
-      '伐木':sites.wood,'修路':sites.bridge,'巡林':sites.explore,'种花':sites.farm} as Record<string,number>)[job]??sites.visit
-    const x=X(p)+16+Math.sin(t/3100+i)*11,y=Y(p)+7+Math.cos(t/1700+i)*3
-    oval(r,x,y,9,4,'#36374255')
-    r(x-6,y-11,12,11,i?'#cc6650':'#3c7791')
-    r(x-7,y-22,14,12,'#ffbf86');r(x-9,y-24,18,6,i?'#70413c':'#eea243')
-    r(x-4,y-16,2,3,ink);r(x+3,y-16,2,3,ink)
-  }
+function livestock(r:Brush,w:World,t:number){
+  const draw=r
+  r=(x,y,a,b,c)=>draw(x+west*unit,y+north*unit,a,b,c)
   if(w.built.includes('coop'))for(let i=0;i<3;i++){
     const x=400+i*13+Math.sin(t/1100+i)*5,y=280+Math.cos(t/900+i)*4
     r(x-5,y-2,10,7,'#fff8d4');r(x+2,y-6,5,7,'#fff8d4');r(x+2,y-8,3,3,'#d55440');r(x+6,y-3,3,2,light)
+  }
+  for(let j=0;j<Math.min(w.events?.ranch.chicks??0,5);j++){
+    const x=395+j*9+Math.cos(t/600+j)*3,y=291+Math.sin(t/430+j)*2
+    r(x,y,7,5,'#ffd758');r(x+3,y-3,4,4,'#ffe995');r(x+7,y-1,2,2,'#d66a32')
   }
   if(w.built.includes('barn')){
     const x=461+Math.sin(t/1400)*6
     r(x,270,21,14,'#fff8d4');r(x+3,270,9,8,ink);r(x-4,267,9,12,wood)
     r(x+1,282,4,5,ink);r(x+16,282,4,5,ink)
   }
-  if(w.village>=12)for(let i=0;i<4;i++){
-    const a=i*Math.PI/2+t/1800
-    for(let d=0;d<30;d+=2)r(163+d*Math.sin(a),42+d*Math.cos(a),d>12?6:3,4,d>12?'#fff2be':wood)
-  }
+  if(w.village>=12)projectModel(draw,fromVillage(4*34+7),'谷物风车',t,calendar(w).night)
   for(let j=0;j<30;j++){
-    const v=(j*97+Math.floor(t/100))%height,u=480+j*39%150
-    if(water(Math.floor(u/unit),Math.floor(v/unit))&&Math.floor(v/unit)!==12)r(u,v,5+j%7,2,'#dbfff1a0')
+    const v=(j*97+Math.floor(t/100))%(23*unit),u=480+j*39%150
+    if(terrain(w.seed,tile(west+Math.floor(u/unit),north+Math.floor(v/unit)))==='water')r(u,v,5+j%7,2,'#dbfff1a0')
   }
 }
 function tool(ctx:Ctx,w:World,x:number,y:number,t:number){
@@ -236,62 +596,153 @@ function tool(ctx:Ctx,w:World,x:number,y:number,t:number){
   }
 }
 function sky(ctx:Ctx,w:World,t:number){
+  const m=ctx.getTransform(),l=-m.e/m.a,v=-m.f/m.d,sw=ctx.canvas.width/m.a,sh=ctx.canvas.height/m.d
   const {hour,sky,rise,set}=calendar(w),r=brush(ctx)
   const night=Math.max(0,Math.min(1,Math.max(rise-hour,hour-set)+.5))
-  if(Math.min(Math.abs(hour-rise),Math.abs(hour-set))<.75)r(0,0,width,height,'#ff902e23')
+  if(Math.min(Math.abs(hour-rise),Math.abs(hour-set))<.75)r(l,v,sw,sh,'#ff902e23')
   if(night>0){
-    r(0,0,width,height,'rgba(29,29,84,'+(night*.59)+')')
+    r(l,v,sw,sh,'rgba(29,29,84,'+(night*.59)+')')
     for(const p of [w.home,sites.visit,sites.cook,sites.trade]){
       const x=X(p),y=Y(p)-15,g=ctx.createRadialGradient(x,y,1,x,y,53)
       g.addColorStop(0,'rgba(255,196,80,'+night*.67+')');g.addColorStop(1,'#ffbf5a00')
       r(x-53,y-53,106,106,g)
     }
   }
-  if(sky===4)r(0,0,width,height,'#d3e3ed77')
-  if([1,2,5,6].includes(sky))r(0,0,width,height,sky>=5?'#34457844':'#3a588722')
+  if(sky===4)r(l,v,sw,sh,'#d3e3ed77')
+  if([1,2,5,6].includes(sky))r(l,v,sw,sh,sky>=5?'#34457844':'#3a588722')
+  ctx.save();ctx.setTransform(1,0,0,1,0,0)
   if(sky===1||sky===3||sky===5)for(let i=0;i<125;i++){
     const snow=sky===3
-    r((i*73+Math.sin(t/1200+i)*7)%width,(i*173+t/(snow?22:3))%height,2,snow?3:9,'#ffffffa6')
+    r((i*73+Math.sin(t/1200+i)*7)%ctx.canvas.width,(i*173+t/(snow?22:3))%ctx.canvas.height,2,snow?3:9,'#ffffffa6')
+  }
+  ctx.restore()
+}
+export interface Camera {inside?:RoomCamera;zoom:number;follow:boolean;x:number;y:number;climate?:Climate;sightings?:Encounter[]}
+export function scaleFor(canvas:HTMLCanvasElement,zoom:number){
+  return Math.max(.8,Math.min(canvas.clientWidth/600,canvas.clientHeight/456))*zoom
+}
+function incidentScene(r:Brush,kind:Kind,x:number,y:number,t:number){
+  if(kind==='closure'||kind==='repair'){
+    for(const dx of [-13,10]){r(x+dx,y-14,4,17,ink);r(x+dx-3,y,10,3,wood)}
+    r(x-19,y-16,38,9,ink);r(x-18,y-15,36,7,'#fff3cf')
+    for(let i=0;i<4;i++)for(let k=0;k<3;k++)r(x-18+i*9+k*2,y-15+k*2,5,3,'#d45231')
+    r(x-4,y-24,8,8,ink);r(x-3,y-23,6,6,t%1200<600?'#ffa42f':'#ffea70')
+  }else if(kind==='flood'||kind==='storm'||kind==='typhoon'){
+    for(let j=0;j<15;j++){
+      const u=x+Math.cos(j*41)*52,v=y+Math.sin(j*39)*29
+      oval(r,u,v,24,8,'#508dbb8c')
+      r(u+Math.sin(t/720+j)*7,v,14,2,'#c7eff6b8')
+      if(kind!=='flood')r(u,v-70+(t/6+j*19)%64,2,9,'#b8e4f7c0')
+    }
+  }else if(kind==='fire'||kind==='slide'||kind==='drought'){
+    for(let j=0;j<10;j++){
+      const u=x+Math.sin(j*16)*40,v=y+Math.cos(j*2)*20
+      if(kind==='slide'){stone(r,u,v,1+j%2);continue}
+      oval(r,u,v,14,5,'#76513699')
+      if(kind==='fire'){
+        const size=8+Math.sin(t/120+j)*4
+        r(u-4,v-size,9,size,'#d34c32');r(u-2,v-size+3,5,size-3,'#ffbe46')
+        oval(r,u+Math.sin(t/500+j)*5,v-16-(t/45+j*4)%28,6,6,'#594f536b')
+      }
+    }
+  }else if(kind==='birds'||kind==='sky'){
+    const u=x+(t/28)%240-120,v=y-72
+    if(kind==='sky')for(let j=0;j<14;j++)r(u-j*4,v-j*2,5,j?2:5,j?'#fbe9bb90':'#fffde1')
+    else for(let j=-3;j<=3;j++){
+      const h=v+j*9,k=u-Math.abs(j)*18,l=Math.sin(t/180+j)*3
+      r(k-3,h,7,3,ink);r(k-6,h+l,4,2,ink);r(k+3,h+l,4,2,ink)
+    }
+  }else if(['feast','market','wedding','opening','reunion'].includes(kind)){
+    for(const dx of [-37,36])r(x+dx,y-49,3,53,wood)
+    for(let j=0;j<13;j++){
+      const v=y-49+Math.sin(j*Math.PI/12)*7,u=x-36+j*6
+      r(u,v,6,2,ink);r(u,v+2,5,5,j%2?'#dc5940':'#ffce57');r(u+1,v+7,3,3,light)
+    }
+  }else if(kind==='bloom'||kind==='regrowth'||kind==='pests'){
+    for(let j=0;j<26;j++){
+      const u=x+Math.sin(j*317)*43,v=y+Math.cos(j*13)*29
+      r(u,v-3,2,5,'#477636');r(u-2,v-6,6,4,kind==='bloom'?j%2?'#f29ec4':'#ffe477':kind==='pests'?ink:'#94d46c')
+    }
   }
 }
-export interface Camera {zoom:number;follow:boolean;x:number;y:number}
+function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof groundCache>){
+  const {from,to,fraction,walking}=location(w)
+  const x=X(from)+(X(to)-X(from))*fraction,y=Y(from)+(Y(to)-Y(from))*fraction
+  const {width:cw,height:ch}=ctx.canvas,scale=scaleFor(ctx.canvas,cam.zoom)
+  const air=flight(w)
+  if(cam.follow){
+    cam.x=air?(air.x+.5)/cols:x/width
+    cam.y=air?(air.y+.5)/rows:y/height
+  }
+  const left=cam.x*width-cw/scale/2,top=cam.y*height-ch/scale/2
+  ctx.setTransform(scale,0,0,scale,Math.round(-left*scale),Math.round(-top*scale))
+  ground(w,cam,left,top,t)
+  const r=brush(ctx)
+  const reach=rules.planning.maxRadius*unit
+  const visible=(p:number)=>Math.abs(X(p)-cam.x*width)<cw/scale/2+reach+80&&Math.abs(Y(p)-cam.y*height)<ch/scale/2+reach+200
+  if(left<(west+36)*unit&&left+cw/scale>(west-24)*unit&&top<(north+30)*unit&&top+ch/scale>(north-5)*unit){
+    landscape(r,w);livestock(r,w,t);stump(r,sites.wood,w,0)
+  }
+  for(const e of w.events?.active??[]){
+    if(!e.phase||e.p!==marin&&!visible(e.p))continue
+    const p=eventPoint(e.p)
+    incidentScene(r,e.kind,(p.x+.5)*unit,e.p===marin?(p.y+.5)*unit:Y(e.p),t)
+  }
+  const network=civilization(w.seed)
+  if(w.society.civic)infrastructure(r,w,network,visible)
+  populationLayer(r,w,t,visible,ctx)
+  if(w.society.civic)fleet(r,w,network,{t,night:calendar(w).night,visible})
+  for(const p of waterfalls(w.seed))if(visible(p)&&wet(terrain(w.seed,p)))cascade(r,X(p),Y(p)-10,t)
+  const seat=w.society.civic?.lines.find(l=>l.id===w.job.ride&&w.time>=l.depart)
+  if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false}
+  if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
+  if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营'))){
+    for(let j=0;j<17;j++){
+      r(x-45+j,y-2*j,49-2*j,3,'#654639')
+      r(x-43+j,y-2*j,45-2*j,2,'#edb64d')
+    }
+    r(x-32,y-14,14,15,ink);r(x+18,y-4,7,7,'#ffe08a')
+  }
+  if(air){
+    const u=(air.x+.5)*unit,v=(air.y+.5)*unit-18
+    balloon(r,u,v)
+    return {x:u,y:v,walking:false}
+  }
+  return {x,y,walking}
+}
 export function painter(canvas:HTMLCanvasElement){
-  const ctx=canvas.getContext('2d')!,base=document.createElement('canvas')
-  base.width=width;base.height=height
+  const ctx=canvas.getContext('2d')!,ground=groundCache(ctx)
   const images=new Map<string,HTMLImageElement>()
-  let revision=''
-  return (world:World,camera:Camera,still:boolean)=>{
-    const w={...world,time:Math.min(world.job.end,world.time+Math.max(0,Date.now()-world.stamp))}
-    const {from,to,fraction,walking}=location(w),t=still?0:w.time
-    const x=X(from)+(X(to)-X(from))*fraction,y=Y(from)+(Y(to)-Y(from))*fraction
-    const key=[w.seed,calendar(w).day,w.renovations,w.built.length,w.harvest,w.beds.map((b,i)=>mature(w,i)?-1:b.planted).join()].join('/')
-    if(revision!==key){landscape(base.getContext('2d')!,w);revision=key}
+  return (world:World,camera:Camera,still:boolean,frozen=false)=>{
+    const w={...world,time:frozen?world.time:playbackTime(world,Date.now())}
     const cw=canvas.clientWidth,ch=canvas.clientHeight
     if(!cw||!ch)return
     if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}
-    const scale=Math.max(cw/width,ch/height)*camera.zoom
-    const clamp=(p:number,limit:number)=>Math.max(limit/2,Math.min(1-limit/2,p))
-    camera.x=clamp(camera.follow?x/width:camera.x,cw/(scale*width))
-    camera.y=clamp(camera.follow?y/height:camera.y,ch/(scale*height))
-    ctx.setTransform(scale,0,0,scale,Math.round(cw/2-camera.x*width*scale),Math.round(ch/2-camera.y*height*scale))
     ctx.imageSmoothingEnabled=false
-    ctx.drawImage(base,0,0)
+    const t=still||frozen?0:w.time,inside=camera.follow||camera.inside?roomView(w,camera.follow?undefined:camera.inside):undefined
+    const pos=inside?paintRoom(ctx,w,t,inside):surface(ctx,w,camera,t,ground)
+    if(!pos||!inside&&roomView(w))return
+    const {x,y,walking}=pos
+    const {from,to}=location(w)
     const r=brush(ctx)
-    residents(r,w,t)
-    const frame=sprite(w,walking,xOf(from)>xOf(to),t)
+    const frame=inside?.frame??sprite(w,walking,xOf(from)>xOf(to),t)
     if(!images.has(frame)){
       const img=new Image()
       img.src=companionArtwork(frame).src;images.set(frame,img)
     }
     const img=images.get(frame)!
+    if(w.job.ride&&w.society.civic?.lines.some(l=>l.id===w.job.ride&&w.time>=l.depart)){
+      if(img.naturalWidth)ctx.drawImage(img,x-9,y-15,18,18)
+      return
+    }
     oval(r,x,y+3,15,5,'#30382f60')
     if(img.naturalWidth){
       ctx.imageSmoothingEnabled=true
       ctx.drawImage(img,x-24,y-41,48,48)
       ctx.imageSmoothingEnabled=false
     }
-    if(!walking)tool(ctx,w,x,y,t)
-    sky(ctx,w,t)
+    if(!walking&&!inside)tool(ctx,w,x,y,t)
+    if(!inside)sky(ctx,w,t)
     const dy=Math.round(Math.sin(t/350)*2)
     for(let j=0;j<4;j++)r(x-6+j*2,y-51+j*2+dy,12-j*4,2,'#fff9d5')
   }

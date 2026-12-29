@@ -798,10 +798,289 @@ def delta_response(conn, base, old_body, previous, doc, body):
     return response
 
 
+def expand_world(update, previous):
+    data = update["data"]
+    if "changes" not in update:
+        return data
+    changes = update["changes"]
+    if (not isinstance(data, dict) or not previous or previous.get("version") != 3 or data.get("version") != 3
+            or data.get("seed") != previous["seed"] or not isinstance(changes, dict)
+            or data.get("mapWidth") != previous.get("mapWidth")
+            or set(changes) != {"lands", "beds"} or set(changes) & data.keys()):
+        raise ValueError("invalid world changes")
+    data = dict(data)
+    for key, edits in changes.items():
+        items = list(previous[key])
+        if not isinstance(edits, dict) or len(edits) > len(items):
+            raise ValueError("invalid world region")
+        for index, value in edits.items():
+            if not re.fullmatch(r"0|[1-9][0-9]{0,2}", index) or int(index) >= len(items):
+                raise ValueError("invalid world index")
+            items[int(index)] = value
+        data[key] = items
+    return data
+
+
+def valid_city(city):
+    if not isinstance(city, dict):
+        return False
+    levels, site, progress = city.get("levels"), city.get("site"), city.get("progress")
+    return (isinstance(levels, list) and len(levels) <= 48
+            and all(type(n) is int and 1 <= n <= 3 for n in levels)
+            and type(site) is int and type(progress) is int
+            and (site == -1 and progress == 0 or 0 <= site <= len(levels) and site < 48
+                 and 0 <= progress < 100 and (site == len(levels) or levels[site] < 3)))
+
+
+def validate_registry(s, prior):
+    book, old = s.get("registry"), (prior or {}).get("registry")
+    if "registry" not in s and old is None:
+        return
+    if (not isinstance(book, dict) or not isinstance(book.get("rows"), list) or not 24 <= len(book["rows"]) <= 1800
+            or not isinstance(book.get("memorials"), list) or len(book["memorials"]) > 80
+            or any(type(book.get(k)) is not int or not 0 <= book[k] < 2**53 for k in ("births", "deaths", "next"))
+            or old and book["next"] < old["next"]):
+        raise ValueError("invalid population register")
+    totals, seen = [0] * len(s["counts"]), set()
+    for i, row in enumerate(book["rows"] + book["memorials"]):
+        living = i < len(book["rows"])
+        if (not isinstance(row, list) or len(row) != (6 if living else 7)
+                or any(type(v) is not int for v in row) or not 0 <= row[0] < book["next"]
+                or not -50000 <= row[1] <= s["day"] or not -1 <= row[4] < row[0]
+                or not 0 <= row[2] < len(totals) or not 0 <= row[3] < len(totals)):
+            raise ValueError("invalid resident")
+        if not living:
+            if not row[1] <= row[5] <= s["day"] or row[6] < 0:
+                raise ValueError("invalid memorial")
+            continue
+        if (row[0] in seen or i < 24 and row[3] != s["homes"][i]
+                or not (-1 if i < 24 else 0) <= row[5] <= s["day"] + 30):
+            raise ValueError("invalid resident state")
+        seen.add(row[0])
+        if row[5] >= 0:
+            totals[row[3]] += 1
+    if totals != [c["people"] for c in s["counts"]]:
+        raise ValueError("inconsistent town totals")
+
+
+def validate_society(data, previous):
+    prior = (previous or {}).get("society")
+    if "society" not in data and prior is None:
+        return
+    s = data.get("society")
+    if not isinstance(s, dict) or data.get("mapWidth") != 512:
+        raise ValueError("missing world society")
+
+    def bounded(n, limit, low=0):
+        return type(n) is int and low <= n <= limit
+
+    day, counts, history = s.get("day"), s.get("counts"), s.get("history")
+    if (not bounded(day, 100000000, prior["day"] if prior else 0)
+            or not bounded(s.get("protectedDays"), day) or not bounded(s.get("traded"), 2**53 - 1)
+            or not isinstance(counts, list) or not 1 <= len(counts) <= 8
+            or not isinstance(history, list) or len(history) > 180):
+        raise ValueError("invalid world society")
+    for c in counts:
+        if (not isinstance(c, dict) or not bounded(c.get("people"), 5000)
+                or "city" in c and not valid_city(c["city"])
+                or not bounded(c.get("stores"), 200) or not bounded(c.get("farms"), 14)
+                or c.get("event") not in ("平年", "洪水", "干旱", "丰收")):
+            raise ValueError("invalid census")
+    for key, limit in (("homes", len(counts) - 1), ("bonds", 1000)):
+        a = s.get(key)
+        if not isinstance(a, list) or len(a) != 24 or not all(bounded(i, limit) for i in a):
+            raise ValueError("invalid residents")
+    move = s.get("moving", False)
+    validate_registry(s, prior)
+    if move is not None and (not isinstance(move, dict) or not bounded(move.get("id"), 23, 2)
+                             or not bounded(move.get("to"), len(counts) - 1)):
+        raise ValueError("invalid migration")
+    last = -1
+    for event in history:
+        if (not isinstance(event, dict) or not bounded(event.get("day"), day, last + 1)
+                or not isinstance(event.get("text"), str) or len(event["text"].encode("utf-16-le")) > 192):
+            raise ValueError("invalid society history")
+        last = event["day"]
+
+
+def validate_spaces(data):
+    def number(n):
+        return type(n) is int and 0 <= n < 2**53
+
+    def key(s):
+        return isinstance(s, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,23}", s)
+
+    def counters(values):
+        return isinstance(values, dict) and all(re.fullmatch(r"[0-9]{1,2}", k) and int(k) < 64 and number(n)
+                                                for k, n in values.items())
+
+    job = data["job"]
+    if "stay" in job:
+        stay = job["stay"]
+        if (not isinstance(stay, dict) or not key(stay.get("id"))
+                or any(not number(stay.get(k)) or stay[k] >= limit for k, limit in (("object", 64), ("entry", 2)))
+                or "host" in stay and (not number(stay["host"]) or stay["host"] >= 24)):
+            raise ValueError("invalid indoor route")
+    if "spaces" not in data:
+        return
+    book = data["spaces"]
+    if (not isinstance(book, dict) or not number(book.get("day"))
+            or not isinstance(book.get("places"), dict) or len(book["places"]) > 2048
+            or any(k in book and not number(book[k]) for k in ("wear", "pass"))):
+        raise ValueError("invalid indoor state")
+    for name, row in book["places"].items():
+        if (not key(name) or not isinstance(row, dict)
+                or any(not number(row.get(k)) for k in ("stock", "day", "visits", "seen"))
+                or any(k in row and not number(row[k]) for k in ("growth", "mail", "nest", "staff", "last"))
+                or not counters(row.get("used")) or not counters(row.get("moved", {}))
+                or any(n not in (145, 154) for n in row.get("moved", {}).values())):
+            raise ValueError("invalid room")
+
+
+def validate_escrow(book):
+    held = {}
+    for contract in book["contracts"]:
+        if not isinstance(contract, dict):
+            raise ValueError("invalid contract")
+        if contract.get("kind") != "运输" or contract.get("state") != "有效":
+            continue
+        key, amount = contract.get("id"), contract.get("sum")
+        if type(key) is not int or key in held or type(amount) is not int or amount <= 0:
+            raise ValueError("invalid freight order")
+        held[key] = amount
+    total = 0
+    for line in book["lines"]:
+        if not isinstance(line, dict) or not isinstance(line.get("cargo"), dict):
+            raise ValueError("invalid cargo")
+        if not line["cargo"] and "contract" not in line:
+            continue
+        key = line.get("contract")
+        if not line["cargo"] or type(key) is not int or key not in held:
+            raise ValueError("missing freight order")
+        total += held.pop(key)
+    if held or total != book["cash"].get("escrow"):
+        raise ValueError("unbalanced escrow")
+
+
+def validate_civic(data, previous):
+    society = data.get("society", {})
+    prior = (previous or {}).get("society", {}).get("civic")
+    if "civic" not in society:
+        if prior is not None or "ride" in data["job"]:
+            raise ValueError("missing civic state")
+        return
+    book = society["civic"]
+    limits = {"lines": 40, "post": 48, "contracts": 180, "cases": 48, "entries": 96,
+              "history": 128, "years": 100, "policies": 128, "settlements": 8}
+    if (not isinstance(book, dict) or book.get("version") != 1 or book.get("day") != society["day"]
+            or type(book.get("mode")) is not int or book["mode"] not in range(3)
+            or type(book.get("serial")) is not int or not 0 <= book["serial"] < 2**53
+            or prior and book["serial"] < prior["serial"]
+            or not isinstance(book.get("regions"), list) or len(book["regions"]) != len(society["counts"])
+            or any(not isinstance(book.get(k), list) or len(book[k]) > n for k, n in limits.items())
+            or any(not isinstance(book.get(k), dict) or len(book[k]) > n
+                   for k, n in (("cash", 2100), ("workers", 1800), ("titles", 1024)))):
+        raise ValueError("invalid civic state")
+    cash = book["cash"]
+    if (any(type(v) is not int or not 0 <= v < 2**53 for v in cash.values())
+            or type(book.get("supply")) is not int or not 0 <= book["supply"] < 2**53
+            or sum(cash.values()) != book["supply"] or cash.get("pet") != data["bag"].get("coin")
+            or prior and book["supply"] != prior["supply"]):
+        raise ValueError("unbalanced ledger")
+    validate_escrow(book)
+    if "ride" in data["job"] and not any(isinstance(l, dict) and l.get("id") == data["job"]["ride"]
+                                         for l in book["lines"]):
+        raise ValueError("invalid ticket")
+
+
+def validate_events(data, previous):
+    prior = (previous or {}).get("events")
+    if "events" not in data:
+        if prior is not None or "eventId" in data["job"]:
+            raise ValueError("missing event state")
+        return
+    book = data["events"]
+    def number(n):
+        return type(n) is int and 0 <= n < 2**53
+
+    limits = {"active": 24, "history": 100, "months": 60, "log": 128, "reports": 120, "heard": 24,
+              "bonds": 24, "returns": 24, "habitat": 13}
+    if (not isinstance(book, dict) or not all(number(book.get(k)) for k in ("serial", "revision", "next"))
+            or book["next"] <= data["stamp"] or prior and book["serial"] < prior["serial"]
+            or not isinstance(book.get("settings"), dict)
+            or any(not number(book["settings"].get(k)) or book["settings"][k] > 2
+                   for k in ("density", "disaster", "conflict", "setback"))
+            or any(not isinstance(book.get(k), list) or len(book[k]) > n for k, n in limits.items())
+            or any(not isinstance(book.get(k), dict) or len(book[k]) > n
+                   for k, n in (("routes", 16), ("cool", 512), ("service", 96)))
+            or any(not number(n) for k in ("cool", "service") for n in book[k].values())):
+        raise ValueError("invalid event state")
+    for route in book["routes"].values():
+        if (not isinstance(route, list) or not 1 <= len(route) <= 768
+                or any(not number(p) or p >= 196608 for p in route)):
+            raise ValueError("invalid detour")
+    for e in book["active"]:
+        if (not isinstance(e, dict) or not number(e.get("id")) or e["id"] > book["serial"]
+                or not number(e.get("due")) or e["due"] <= data["stamp"]
+                or not number(e.get("phase")) or e["phase"] >= 4
+                or not isinstance(e.get("kind"), str) or not 1 <= len(e["kind"].encode()) <= 24
+                or not isinstance(e.get("crew"), list) or len(e["crew"]) > 3):
+            raise ValueError("invalid incident")
+
+
+def validate_world(data, previous):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (2, 3):
+        raise ValueError("unknown world version")
+    modern = data["version"] == 3
+    if ("mapWidth" in data and (not modern or type(data["mapWidth"]) is not int or data["mapWidth"] != 512)
+            or previous and previous.get("mapWidth") == 512 and "mapWidth" not in data):
+        raise ValueError("invalid map width")
+    if (not {"job", "bag", "beds", "journal", "seed", "time", "stamp"} <= data.keys()
+            or {"weather", "city", "provider"} & data.keys() or type(data["stamp"]) is not int
+            or type(data["time"]) is not int or data["time"] != data["stamp"] or not 0 <= data["stamp"] < 2**53
+            or (previous and (data["stamp"] < previous["stamp"] or data["version"] < previous["version"]))):
+        raise ValueError("invalid world snapshot")
+    validate_society(data, previous)
+    if modern:
+        if not isinstance(data["job"], dict) or not all(isinstance(data.get(key), list)
+                                                       for key in ("beds", "lands", "built", "friends")):
+            raise ValueError("invalid continent fields")
+        validate_spaces(data)
+        validate_events(data, previous)
+        validate_civic(data, previous)
+        lands, route = data["lands"], data["job"].get("route")
+        cells = 196608 if "mapWidth" in data else 49152
+        surveys, names, job = data.get("surveys", 0), data.get("wild", []), data["job"]
+        tracks = data.get("tracks", [])
+        if (type(surveys) is not int or not 0 <= surveys < 2**53 or not isinstance(names, list) or len(names) > 512
+                or not isinstance(tracks, list) or len(tracks) > min(128, surveys)
+                or any(type(i) is not int or not 0 <= i < 2**53 for i in tracks)
+                or "surveyId" in job and (job.get("survey") is not True or type(job["surveyId"]) is not int
+                                           or not 0 <= job["surveyId"] < 2**53)
+                or any(not isinstance(name, str) or not 1 <= len(name.encode()) <= 96 for name in names)
+                or "survey" in job and (job["survey"] is not True or job.get("act") != "explore" or "pier" not in data["built"])):
+            raise ValueError("invalid exploration")
+        extra = sum(key in data["built"] for key in ("terrace", "mill", "glasshouse"))
+        if (len(lands) != 12 or len(data["beds"]) != 12 + 64 * extra or len(data["friends"]) != 24
+                or type(data.get("home")) is not int or not 0 <= data["home"] < cells or not isinstance(route, list)
+                or not 1 <= len(route) <= 2048 or any(type(p) is not int or not 0 <= p < cells for p in route)
+                or any(type(data.get(key)) is not int or data[key] < 0 for key in ("nextTrip", "nextBuild"))
+                or any(not isinstance(row, dict) or type(row.get(k)) is not int or row[k] < 0
+                       for rows, keys in ((lands, ("visits", "last", "cut")), (data["beds"], ("kind", "watered", "planted")))
+                       for row in rows for k in keys)
+                or any(bed["kind"] >= 40 for bed in data["beds"])):
+            raise ValueError("invalid continent")
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if len(encoded.encode()) > (524288 if modern else 65536):
+        raise ValueError("oversized world snapshot")
+    return encoded
+
+
 def sync_world(conn, pet, request, owned):
-    if not isinstance(request, dict) or set(request) != {"revision", "base", "update"}:
+    if not isinstance(request, dict) or set(request) - {"parts"} != {"revision", "base", "update"}:
         raise ValueError("invalid world request")
     conn.execute("CREATE TABLE IF NOT EXISTS pet_world(pet TEXT PRIMARY KEY, revision INTEGER, token TEXT, body TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS world_changes(pet TEXT PRIMARY KEY, parent TEXT, token TEXT, body TEXT)")
     row = conn.execute("SELECT revision,token,body FROM pet_world WHERE pet=?", (pet,)).fetchone()
     revision, token, body = row or (0, "", None)
     known, base, update = request["revision"], request["base"], request["update"]
@@ -810,25 +1089,33 @@ def sync_world(conn, pet, request, owned):
     if (known == 0 and base != "") or (known > 0 and ident(base) == token and known != revision):
         raise ValueError("invalid world base")
     if update is not None:
-        if not isinstance(update, dict) or set(update) != {"token", "data"} or ident(update["token"]) == base:
+        if not isinstance(update, dict) or set(update) - {"changes"} != {"token", "data"} or ident(update["token"]) == base:
             raise ValueError("invalid world update")
-        if update["token"] == token and json.loads(body) != update["data"]:
-            raise ValueError("world write identity conflict")
+        if update["token"] == token:
+            previous = json.loads(body)
+            if previous != expand_world(update, previous):
+                raise ValueError("world write identity conflict")
     # A device taking over an expired lease first sees the current snapshot.
     if owned and update is not None and known == revision:
-        data = update["data"]
-        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        if (len(encoded.encode()) > 65536 or not isinstance(data, dict) or data.get("version") != 2
-                or not {"job", "bag", "beds", "journal", "seed", "time", "stamp"} <= data.keys()
-                or {"weather", "city", "provider"} & data.keys() or type(data["stamp"]) is not int
-                or data["time"] != data["stamp"] or not 0 <= data["stamp"] < 2**53
-                or (body and data["stamp"] < json.loads(body)["stamp"])):
-            raise ValueError("invalid world snapshot")
+        previous = json.loads(body) if body else None
+        encoded = validate_world(expand_world(update, previous), previous)
         revision, token, body = revision + 1, update["token"], encoded
         conn.execute("INSERT OR REPLACE INTO pet_world VALUES(?,?,?,?)", (pet, revision, token, body))
+        if "changes" in update:
+            conn.execute("INSERT OR REPLACE INTO world_changes VALUES(?,?,?,?)",
+                         (pet, base, token, json.dumps(update["changes"], separators=(",", ":"))))
+        else:
+            conn.execute("DELETE FROM world_changes WHERE pet=?", (pet,))
     result = {"revision": revision, "token": token}
     if body and (token != base or update) and (not update or token != update.get("token")):
         result["data"] = json.loads(body)
+        if request.get("parts") is True and update is None and known + 1 == revision:
+            patch = conn.execute("SELECT body FROM world_changes WHERE pet=? AND parent=? AND token=?",
+                                 (pet, base, token)).fetchone()
+            if patch:
+                result["changes"] = json.loads(patch[0])
+                for key in ("lands", "beds"):
+                    del result["data"][key]
     return result
 
 

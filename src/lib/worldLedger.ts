@@ -1,0 +1,161 @@
+import type {Society} from './worldSociety'
+import type {World} from './companionWorld'
+import type {Network} from './worldCivilization'
+import type {Report} from './worldEventData'
+import {noise} from './worldMap'
+
+export const products=['粮食','种子','水','肥料','工具','矿砂','钢材','零件','燃料','电力','废料','药材','果蔬','鱼','饲料','纤维','木材','成品'] as const
+export type Good=typeof products[number]
+export type Lot=Partial<Record<Good,number>>
+export const sectors=['农场','工厂','商行','公署','银行','运输社'] as const
+export type Company={owner:number;wage:number;staff:number;revenue:number;expense:number;profit:number;value:number;closed:boolean}
+export type Worker=[sector:number,skill:number,education:number,reputation:number,credit:number,opinion:number,hired:number,wage:number,values:number]
+export type Region={
+  stock:Lot;depot:Lot;companies:Company[];price:number;pollution:number;tech:number;wear:number;ore:number;trees:number
+  crop:number;area:number;growth:number;health:number;fertile:number;order:number;work:number
+  stress:number;vacant:number;green:number;works:number;budget:number;orders:number;demand:number
+  outages:number;foodLast:number;water:number;district:number;protected:number
+}
+export type ContractKind='租赁'|'雇佣'|'买卖'|'借贷'|'运输'|'保险'|'合作'|'存款'|'股权'|'债券'
+export type Contract={id:number;town:number;kind:ContractKind;a:string;b:string;sum:number;due:number;rate:number;
+  signed:number;state:'有效'|'履行'|'违约'|'清算';asset?:string}
+export type Title={owner:string;user:string;tenant:string;manager:string;pledge?:number}
+export type Docket={id:number;law:number;revision:number;town:number;filed:number;due:number;actor:string;claimant:string;
+  stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
+export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
+  seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
+export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
+export type Civic={
+  version:1;day:number;serial:number;supply:number;cash:Record<string,number>;workers:Record<number,Worker>
+  entries:[number,string,string,number,string][];turnover:number;regions:Region[];contracts:Contract[];titles:Record<string,Title>
+  cases:Docket[];policies:[number,number,number,number][];history:[number,number,string][];mode:0|1|2
+  lines:Run[];arrivals:Record<number,number>;post:[number,number,Report][];roads:number[];bridges:number[];letters:number[];delivered:number[]
+  knowledge:Knowledge;garden:{seed:number;water:number;manure:number;tools:number;fed:number;cut:number[]}
+  years:[number,number,number,number,number][];settlements:{p:number;town:number;year:number;homes:number;empty:number;spur:number[];yards?:number[]}[]
+  losses:number;issued:number;resolved:number;stall?:{town:number;units:number;sold:number;revenue:number}
+}
+export const outpostKinds=['驿路客栈','粮仓','货栈','诊所']
+export function outpostLots(site:Civic['settlements'][number]){
+  return (site.yards??[site.p]).map((p,j)=>({p,id:'out'+site.town+(j?'_'+j:''),kind:outpostKinds[j]}))
+}
+export const person=(id:number)=>'r'+id
+export const firm=(town:number,sector:number)=>'f'+town+'_'+sector
+export const office=(town:number)=>firm(town,3)
+export const bank=(town:number)=>firm(town,4)
+export const pet='pet'
+export function title(owner:string,manager=owner):Title{return {owner,user:owner,tenant:'',manager}}
+export function record(b:Civic,town:number,text:string){
+  b.history.push([b.day,town,text])
+  if(b.history.length>128)b.history.shift()
+}
+export function account(b:Civic,key:string){
+  const match=/^f(\d+)_(\d+)$/.exec(key)
+  return match?b.regions[Number(match[1])]?.companies[Number(match[2])]:undefined
+}
+export function transfer(b:Civic,from:string,to:string,n:number,why:string){
+  if(!Number.isSafeInteger(n)||n<=0||from===to||!(b.cash[from]>=n)||!Number.isSafeInteger(b.cash[to]+n))return false
+  b.cash[from]-=n;b.cash[to]+=n
+  b.entries.push([b.day,from,to,n,why])
+  if(b.entries.length>96)b.entries.shift()
+  b.turnover+=n
+  if(['工资','采购','零售','运费','纳税','加工','服务','维修','货款','工程','售票','保险费','赔付','利息'].includes(why)){
+    const a=account(b,from),c=account(b,to)
+    if(a)a.expense+=n
+    if(c)c.revenue+=n
+  }
+  return true
+}
+export function petPay(w:World,other:string,amount:number,why:string){
+  const b=w.society.civic
+  if(!b||w.bag.coin!==b.cash.pet)return false
+  if(!transfer(b,amount>0?pet:other,amount>0?other:pet,Math.abs(amount),why))return false
+  w.bag.coin=b.cash.pet
+  return true
+}
+export function stock(s:Society,i:number,k:Good){
+  return k==='粮食'?s.counts[i].stores:s.civic!.regions[i].stock[k]??0
+}
+export const capacity=(k:Good)=>k==='粮食'?200:10000
+export function fits(s:Society,i:number,lot:Lot){
+  return (Object.keys(lot) as Good[]).every(k=>{
+    const next=stock(s,i,k)+lot[k]!
+    return Number.isSafeInteger(next)&&next>=0&&next<=capacity(k)
+  })
+}
+export function adjust(s:Society,i:number,lot:Lot){
+  if(!fits(s,i,lot))return false
+  for(const k of Object.keys(lot) as Good[]){
+    const n=stock(s,i,k)+lot[k]!
+    if(k==='粮食')s.counts[i].stores=n
+    else s.civic!.regions[i].stock[k]=n
+  }
+  return true
+}
+export function contract(b:Civic,terms:Omit<Contract,'id'|'signed'|'state'>){
+  if(b.contracts.length>=180){
+    const old=b.contracts.findIndex(c=>(c.state==='履行'||c.state==='清算')&&!b.cases.some(d=>d.contract===c.id&&d.stage<8))
+    if(old<0)return
+    b.contracts.splice(old,1)
+  }
+  const c:Contract={...terms,id:++b.serial,signed:b.day,state:'有效'}
+  b.contracts.push(c)
+  return c
+}
+export function registerWorker(b:Civic,key:number,seed:number){
+  b.workers[key]=[-1,1,Math.floor(noise(seed,key)*4),50,60,0,0,0,Math.floor(noise(seed+17,key)*100)]
+  b.cash[person(key)]=0
+}
+export function districtTitles(b:Civic,map:Network,i:number,index:number){
+  b.titles['t'+i+'_'+index]=title(office(i))
+  for(const a of map.layout.districts[i].annexes){
+    if(a.parent===index)b.titles[a.id]=title(office(i))
+  }
+}
+export function startCivic(w:World,map:Network){
+  const s=w.society
+  if(s.civic)return s.civic
+  const b:Civic={version:1,day:s.day,serial:0,supply:0,cash:{pet:w.bag.coin,escrow:0},workers:{},entries:[],turnover:0,
+    regions:[],contracts:[],titles:{home:title(pet),ranch:title(pet)},cases:[],policies:[],history:[],mode:1,
+    lines:[],arrivals:{},post:[],roads:[],bridges:[],letters:map.towns.map(()=>0),delivered:map.towns.map(()=>0),
+    knowledge:{cells:[],roads:[],people:[],learned:[],layers:[],locals:{}},
+    garden:{seed:16,water:24,manure:8,tools:20,fed:-1,cut:[]},years:[],settlements:[],losses:0,issued:0,resolved:0}
+  for(const [key,,,,,until] of s.registry!.rows){
+    if(until<0)continue
+    registerWorker(b,key,w.seed)
+    b.cash[person(key)]=25+Math.floor(noise(w.seed,key)*40)
+  }
+  for(const [i,n] of w.friends.entries()){
+    const row=s.registry!.rows[i]
+    if(n>0&&row&&row[5]>=0)b.knowledge.people.push(row[0])
+  }
+  for(const [i,t] of map.towns.entries()){
+    const c=s.counts[i],companies=sectors.map((_,j)=>{
+      b.cash[firm(i,j)]=400+c.people*(j===4?16:6)
+      return {owner:-1,wage:2,staff:0,revenue:0,expense:0,profit:0,value:10,closed:false}
+    })
+    b.regions.push({companies,depot:{},stock:{种子:36,水:50,肥料:16,工具:16,矿砂:5,钢材:4,零件:6,燃料:21,电力:6,废料:0,药材:4,果蔬:9,鱼:t.harbor?12:0,饲料:8,纤维:6,木材:20,成品:4},
+      price:3,pollution:0,tech:0,wear:0,ore:Math.floor(t.ore*1800+180),trees:Math.floor(t.resource*750+120),
+      crop:-1,area:0,growth:0,health:100,fertile:0,order:-1,work:0,stress:0,vacant:0,green:0,works:0,
+      budget:0,orders:0,demand:0,outages:0,foodLast:c.stores,water:0,district:0,protected:0})
+    for(let j=0;j<(c.city?.levels.length??0);j++)districtTitles(b,map,i,j)
+    b.titles['field'+i]=title(office(i),firm(i,0))
+  }
+  for(const key of w.built)b.titles['pet_'+key]=title(pet)
+  b.supply=Object.values(b.cash).reduce((a,n)=>a+n,0)
+  s.civic=b
+  return b
+}
+export const civilJobs=['行政员','法官','律师','调解员','警察','环保员','金融监管员','救援员']
+export const civilRooms=['服务大厅','法院','法律援助','调解室','警务接待','环境监管','金融监管','应急服务']
+export const civilSites=['公所','公所','公所','公所','巡防所','巡防所','银行','消防站']
+export function sectorRole(sector:number,key:number,original:string){
+  if(sector===3&&['医生','教师','草药师','科研员','护林员'].includes(original))return original
+  if(sector===3)return civilJobs[key%civilJobs.length]
+  if(sector===4)return '银行职员'
+  if(sector===2&&!['教师','医生','护林员','科研员','草药师'].includes(original)&&key%3===0)return '商人'
+  if(sector===5)return original==='船长'?'船长':'车站职员'
+  if(sector===1)return ['铁匠','木匠','矿工'].includes(original)?original:'工人'
+  if(sector===0)return ['果农','养蜂人','牧场主'].includes(original)?original:'农户'
+  if(sector<0)return '待业居民'
+  return original
+}

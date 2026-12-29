@@ -1,0 +1,148 @@
+import {sectorRole} from './worldLedger'
+import {rules} from './worldClimate'
+import {noise} from './worldMap'
+import {neighbors,trades} from './worldRegions'
+import {service} from './worldTown'
+import type {Network} from './worldCivilization'
+import type {Society} from './worldSociety'
+
+// Compact rows keep individual identities, including non-featured residents, in the shared save.
+type Life=[id:number,born:number,origin:number,town:number,parent:number,illUntil:number]
+type Memorial=[id:number,born:number,origin:number,town:number,parent:number,died:number,visits:number]
+export type Registry={next:number;rows:Life[];births:number;deaths:number;memorials:Memorial[]}
+const {population:cfg}=rules
+const named=neighbors.length
+const ageAt=(row:Life,day:number)=>Math.floor((day-row[1])/cfg.yearDays)
+export function personName(id:number){
+  if(id<named)return neighbors[id]
+  const first='松云南小飞青晴谷海夕兰朝杉星沙春'
+  const last='远桥川溪宁兰花叶秋风玉月雪河树林'
+  return first[id%16]+last[(id>>4)%16]+(id>=256?'·'+Math.floor(id/256):'')
+}
+export function startRegistry(seed:number,s:Society){
+  const rows:Life[]=[]
+  function add(town:number,known:boolean){
+    const id=rows.length
+    const years=known&&id<21?19+noise(seed+41,id)*43:noise(seed+37,id)*87
+    rows.push([id,s.day-Math.floor(years*cfg.yearDays),town,town,-1,0])
+  }
+  for(const town of s.homes)add(town,true)
+  for(const [i,c] of s.counts.entries()){
+    const assigned=s.homes.filter(n=>n===i).length
+    c.people=Math.max(c.people,assigned)
+    for(let n=assigned;n<c.people;n++)add(i,false)
+  }
+  return {next:rows.length,rows,births:0,deaths:0,memorials:[]} satisfies Registry
+}
+export function profile(s:Society,slot:number){
+  const row=s.registry!.rows[slot]
+  const [key,,origin,,parent,until]=row,age=ageAt(row,s.day)
+  const role=age<6?'幼儿':age<cfg.adult?'学生':age>=cfg.retire?'退休居民':
+    trades[key<named?key:Math.floor(noise(origin+353,key)*trades.length)]
+  const profession=role==='草药师'&&key>=named&&key%2?'医生':role
+  const job=s.civic?.workers[key]
+  const current=job&&age>=cfg.adult&&age<cfg.retire?sectorRole(job[0],key,profession):profession
+  return {key,age,origin,parent,role:current,name:personName(key),alive:until>=0,sick:until>s.day}
+}
+export function censusByAge(s:Society){
+  const totals=s.counts.map(()=>({young:0,adult:0,old:0,sick:0}))
+  for(const row of s.registry!.rows){
+    if(row[5]<0)continue
+    const c=totals[row[3]],age=ageAt(row,s.day)
+    if(age<cfg.adult)c.young++
+    else if(age>=cfg.retire)c.old++
+    else c.adult++
+    if(row[5]>s.day)c.sick++
+  }
+  return totals
+}
+export function validRegistry(s:Society){
+  const book=s.registry
+  if(!book||!Array.isArray(book.rows)||book.rows.length<named||book.rows.length>cfg.limit||
+    !Array.isArray(book.memorials)||book.memorials.length>cfg.memorials||
+    ![book.next,book.births,book.deaths].every(n=>Number.isSafeInteger(n)&&n>=0))return false
+  const ids=new Set<number>(),counts=s.counts.map(()=>0)
+  const valid=(row:number[],len:number)=>Array.isArray(row)&&row.length===len&&row.every(Number.isSafeInteger)&&
+    row[0]>=0&&row[0]<book.next&&row[1]<=s.day&&row[1]>=-50000&&!!s.counts[row[2]]&&!!s.counts[row[3]]&&
+    row[4]>=-1&&row[4]<row[0]
+  for(const [slot,row] of book.rows.entries()){
+    if(!valid(row,6)||ids.has(row[0])||row[5]<-1||row[5]>s.day+30||
+      (slot<named?row[3]!==s.homes[slot]:row[5]===-1))return false
+    ids.add(row[0])
+    if(row[5]>=0)counts[row[3]]++
+  }
+  return counts.every((n,i)=>n===s.counts[i].people)&&book.memorials.every(e=>valid(e,7)&&e[5]>=e[1]&&e[5]<=s.day&&e[6]>=0)
+}
+function health(map:Network,s:Society,row:Life){
+  const [id,,,i,,until]=row,age=ageAt(row,s.day),town=s.counts[i],plan=map.layout.districts[i]
+  const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
+  const hazard=(town.event==='洪水'?2:1)*(town.stores<15?1.8:1)
+  const sick=until>s.day
+  const risk=(.0015+.008*Math.exp((age-60)/10)+(sick?.13:0))*hazard/(cfg.yearDays*(1+care*.09))
+  if(age>=111||noise(map.seed+id*457,s.day)<risk)return '去世'
+  if(until===s.day){row[5]=0;return '康复'}
+  if(!sick&&noise(map.seed+id*317,s.day+13)<cfg.illness*hazard*(age>=cfg.retire?1.7:1)){
+    row[5]=s.day+Math.max(2,5+Math.floor(noise(id,s.day)*8)-care)
+    return '生病'
+  }
+  if(age!==ageAt(row,s.day-1))return age===cfg.adult?'成年':age===cfg.retire?'退休':''
+  return ''
+}
+function retireIdentity(s:Society,i:number,visits?:number[]){
+  const book=s.registry!,person=book.rows[i]
+  const [key,born,origin,town,parent]=person
+  book.deaths++;s.counts[town].people--
+  book.memorials.push([key,born,origin,town,parent,s.day,i<named?visits?.[i]??0:0])
+  if(book.memorials.length>cfg.memorials)book.memorials.shift()
+  if(i>=named){book.rows.splice(i,1);return}
+  person[5]=-1
+  s.bonds[i]=0;s.bonds[(i+named-1)%named]=0
+  if(visits)visits[i]=0
+}
+function fillHouseholds(s:Society){
+  const rows=s.registry!.rows
+  for(let i=0;i<named;i++){
+    if(rows[i][5]>=0)continue
+    const local=(r:Life,j:number)=>j>=named&&r[3]===s.homes[i]
+    let next=rows.findIndex((r,j)=>local(r,j)&&r[4]===rows[i][0])
+    if(next<0)next=rows.findIndex(local)
+    if(next>=0)rows[i]=rows.splice(next,1)[0]
+  }
+}
+export function vitalDay(map:Network,s:Society,visits?:number[]){
+  const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
+  for(let i=book.rows.length-1;i>=0;i--){
+    const row=book.rows[i],town=row[3]
+    if(row[5]<0)continue
+    const event=health(map,s,row)
+    if(event&&(event==='去世'||i<named))news.push(map.towns[town].name+'的'+personName(row[0])+event)
+    if(event==='去世'){retireIdentity(s,i,visits);continue}
+    const age=ageAt(row,s.day)
+    if(age>=20&&age<=44&&row[5]<=s.day)parents[town].push(row)
+  }
+  for(const [i,adults] of parents.entries()){
+    const c=s.counts[i],t=map.towns[i]
+    if(adults.length<2||book.rows.length>=cfg.limit||c.stores<15)continue
+    const chance=cfg.annualBirths*adults.length*3/cfg.yearDays*Math.min(1,c.stores/60)*Math.max(.05,1.8-c.people/t.capacity)
+    if(noise(t.p+map.seed,s.day+31)>=chance)continue
+    const parent=adults[Math.floor(noise(t.p,s.day)*adults.length)][0],key=book.next++
+    book.rows.push([key,s.day,i,i,parent,0])
+    c.people++;book.births++
+    news.push(t.name+'的'+personName(parent)+'家迎来了'+personName(key))
+  }
+  fillHouseholds(s)
+  return news
+}
+export function migrate(s:Society,from:number,to:number,limit:number,busy?:Set<number>){
+  const rows=s.registry!.rows
+  const eligible=(row:Life)=>row[3]===from&&!busy?.has(row[0])&&row[5]>=0&&row[5]<=s.day&&ageAt(row,s.day)>=cfg.adult&&ageAt(row,s.day)<cfg.retire
+  const id=rows.findIndex((r,i)=>i>1&&i<named&&i!==20&&eligible(r)&&s.homes.lastIndexOf(from)>i)
+  if(id>=0)s.moving={id,to}
+  let moved=0
+  for(let i=named;i<rows.length&&moved<limit-Number(id>=0);i++){
+    if(!eligible(rows[i]))continue
+    rows[i][3]=to;moved++
+  }
+  s.counts[from].people-=moved;s.counts[to].people+=moved
+  return moved+Number(id>=0)
+}

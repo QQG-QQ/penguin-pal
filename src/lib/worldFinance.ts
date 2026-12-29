@@ -1,0 +1,143 @@
+import type {Network} from './worldCivilization'
+import type {Society} from './worldSociety'
+import type {World} from './companionWorld'
+import {account,bank,contract,firm,office,person,petPay,record,title,transfer,type Civic,type Contract,type ContractKind} from './worldLedger'
+import {file} from './worldLaw'
+import {service} from './worldTown'
+
+function sign(b:Civic,terms:Omit<Contract,'state'|'signed'|'id'>,memo:string){
+  const {a,b:recipient,sum}=terms
+  if(a===recipient||!(b.cash[a]>=sum)||!Number.isSafeInteger(b.cash[recipient]))return
+  const c=contract(b,terms)
+  if(c)transfer(b,a,recipient,sum,memo)
+  return c
+}
+function mature(b:Civic,c:Contract){
+  if(c.state!=='有效'||c.due>b.day||c.kind==='运输')return
+  if(c.kind==='保险'||c.kind==='合作'||c.kind==='租赁'){
+    c.state='履行'
+    if(c.kind==='租赁'&&c.asset)b.titles[c.asset]=title(c.b)
+    return
+  }
+  const co=account(b,c.b)
+  const principal=c.kind==='股权'?co?.value??0:c.sum
+  const interest=Math.floor(c.sum*c.rate/100)
+  if(c.kind==='股权'&&b.cash[c.b]<principal){c.due+=30;return}
+  if(b.cash[c.b]>=principal+interest){
+    transfer(b,c.b,c.a,principal,'偿还本金')
+    if(interest)transfer(b,c.b,c.a,interest,'利息')
+    if(c.asset)delete b.titles[c.asset].pledge
+    c.state='履行'
+    return
+  }
+  c.state='违约'
+  file(b,{town:c.town,law:c.kind==='存款'?3:2,actor:c.b,claimant:c.a,amount:principal+interest,contract:c.id,proof:['到期未付']})
+}
+function liquidation(b:Civic,c:Contract){
+  const co=account(b,c.b)
+  if(!co||c.state!=='违约'||b.day-c.due<60||c.kind!=='借贷')return
+  const repaid=Math.min(c.sum,b.cash[c.b])
+  if(repaid)transfer(b,c.b,c.a,repaid,'清算')
+  if(c.asset&&b.titles[c.asset]?.pledge===c.id){
+    b.titles[c.asset]=title(c.a)
+    record(b,c.town,'依抵押合同移交 '+c.asset)
+  }
+  co.closed=true;c.state='清算';b.losses+=c.sum-repaid
+  const owner=b.workers[co.owner]
+  if(owner)owner[4]=Math.max(0,owner[4]-12)
+  record(b,c.town,'经营主体退出，未清偿 '+(c.sum-repaid)+' 贝币')
+}
+export function financeDay(s:Society){
+  const b=s.civic!
+  for(const c of b.contracts){
+    mature(b,c)
+    liquidation(b,c)
+    if(c.state==='违约'&&c.kind!=='借贷'&&b.day-c.due>=90){
+      const paid=Math.min(b.cash[c.b],c.sum)
+      if(paid)transfer(b,c.b,c.a,paid,'清算')
+      const loss=c.sum-paid
+      if(c.a==='pet'&&loss>0){
+        if(!transfer(b,office(c.town),'pet',loss,'存款保障')){
+          c.sum=loss
+          const docket=b.cases.find(d=>d.contract===c.id&&d.stage!==8)
+          if(docket)docket.amount=loss
+          continue
+        }
+      }else b.losses+=loss
+      c.state='清算'
+    }
+    if(c.kind!=='保险'||c.state!=='有效'||s.counts[c.town].event!=='洪水')continue
+    if(transfer(b,c.b,c.a,Math.min(40,c.sum*4),'赔付'))c.state='履行'
+  }
+}
+function offer(b:Civic,i:number,j:number){
+  const r=b.regions[i],company=r.companies[j],borrower=firm(i,j),owner=person(company.owner)
+  const open=(kind:ContractKind)=>b.contracts.some(c=>c.kind===kind&&c.b===borrower&&c.state==='有效')
+  const lender=bank(i),reserve=b.cash[lender]
+  if(b.cash[borrower]<90&&!open('借贷')&&reserve>240&&b.workers[company.owner]?.[4]>=45){
+    const asset='equipment'+i+'_'+j
+    const property=b.titles[asset]??=title(borrower)
+    if(property.owner!==borrower||property.pledge)return
+    const loan=sign(b,{town:i,kind:'借贷',a:lender,b:borrower,sum:80,rate:5,due:b.day+90,asset},'贷款')
+    if(loan){property.pledge=loan.id;b.issued+=80}
+  }
+  if(b.cash[owner]>company.value+40&&!open('股权')&&company.profit>0)
+    sign(b,{town:i,kind:'股权',a:owner,b:borrower,sum:company.value,rate:0,due:b.day+180},'认股')
+  if(!b.contracts.some(c=>c.kind==='保险'&&c.a===borrower&&c.state==='有效')&&b.cash[borrower]>100)
+    sign(b,{town:i,kind:'保险',a:borrower,b:lender,sum:6,rate:0,due:b.day+180},'保险费')
+}
+function equityMarket(s:Society,i:number){
+  const b=s.civic!
+  for(const stake of b.contracts){
+    if(stake.kind!=='股权'||stake.town!==i||stake.state!=='有效')continue
+    const co=account(b,stake.b)
+    if(!co||co.closed)continue
+    if(co.profit>0)transfer(b,stake.b,stake.a,Math.min(5,Math.ceil(co.profit/50)),'分红')
+    if(co.value<=stake.sum)continue
+    const buyer=s.registry!.rows.find(([key,born,,home,,ill])=>home===i&&ill>=0&&s.day-born>=6575&&
+      person(key)!==stake.a&&b.workers[key][2]>=2&&b.cash[person(key)]>co.value*3)
+    if(!buyer||!transfer(b,person(buyer[0]),stake.a,co.value,'股权交易'))continue
+    record(b,i,'股权转让 · '+stake.a+' → '+person(buyer[0])+' · '+co.value+' 贝币')
+    stake.a=person(buyer[0]);stake.sum=co.value
+  }
+}
+export function financeMonth(map:Network,s:Society,i:number){
+  const b=s.civic!,r=b.regions[i],c=s.counts[i],plan=map.layout.districts[i]
+  const licensed=service(plan,c,'银行')&&r.companies[4].staff
+  for(const [j,co] of r.companies.entries()){
+    const key=firm(i,j),old=co.profit
+    co.profit=co.revenue-co.expense
+    co.revenue=0;co.expense=0
+    const debt=b.contracts.filter(t=>t.b===key&&t.state==='有效'&&t.kind==='借贷').reduce((n,t)=>n+t.sum,0)
+    const net=b.cash[key]-debt+co.profit*2+Math.trunc((co.profit-old)/2)+r.tech*5
+    co.value=Math.max(1,Math.round(net/Math.max(10,co.staff*5)))
+    if(j===3||j===4||co.closed)continue
+    const tax=Math.floor(co.profit*.1)
+    if(tax>0&&!transfer(b,key,office(i),tax,'纳税')&&c.event!=='洪水')
+      file(b,{town:i,law:9,actor:key,claimant:office(i),amount:tax,proof:['月度纳税申报']})
+    if(licensed&&co.owner>=0)offer(b,i,j)
+  }
+  if(!licensed)return
+  equityMarket(s,i)
+  const holder=s.registry!.rows.find(a=>a[3]===i&&a[5]>=0&&b.cash[person(a[0])]>55)
+  if(holder){
+    const a=person(holder[0])
+    const bond=b.cash[office(i)]<160
+    sign(b,{town:i,kind:bond?'债券':'存款',a,b:bond?office(i):bank(i),sum:30,rate:4,due:b.day+90},bond?'认购公债':'存入')
+  }
+}
+export function savings(w:World,town:number){
+  const b=w.society.civic!
+  if(!b.regions[town].companies[4].staff)return '银行暂未开门。'
+  const deposit=b.contracts.find(c=>c.kind==='存款'&&c.a==='pet'&&c.state==='有效')
+  if(deposit){
+    if(deposit.b===bank(town)&&w.bag.coin<10&&petPay(w,deposit.b,-deposit.sum,'取款')){
+      deposit.state='履行';return '从自己的银行账户取回了存款。'
+    }
+    return '查过存款和到期日。'
+  }
+  if(w.bag.coin<36)return '了解了本地的储蓄服务。'
+  const c=sign(b,{town,kind:'存款',a:'pet',b:bank(town),sum:20,rate:5,due:b.day+30},'存入')
+  w.bag.coin=b.cash.pet
+  return c?'存了 20 枚贝币，留着以后旅行。':'暂时保管好自己的零钱。'
+}

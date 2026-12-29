@@ -1,0 +1,100 @@
+import type {World} from './companionWorld'
+import type {Network} from './worldCivilization'
+import {products,capacity,firm,person,sectors,type Civic,type Lot} from './worldLedger'
+import {validReport} from './worldEventSave'
+import type {Report} from './worldEventData'
+import {laws} from './worldLaw'
+import {modes} from './worldTransit'
+import {recipes,varieties} from './worldProduction'
+import {cols,rows} from './worldMap'
+
+const int=(n:number)=>Number.isSafeInteger(n)&&n>=0
+const list=<T>(a:T[],max:number)=>Array.isArray(a)&&a.length<=max
+const numbers=(a:number[],max:number)=>list(a,max)&&a.every(int)
+const text=(v:string)=>typeof v==='string'&&v.length<=160
+const dict=(v:object,max:number)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length<=max
+function inventory(a:Lot){
+  return dict(a,products.length)&&Object.keys(a).every(k=>{
+    const good=products.find(g=>g===k)
+    return !!good&&int(a[good]!)&&a[good]!<=capacity(good)
+  })
+}
+function books(b:Civic,w:World){
+  if(!dict(b.cash,2100)||!dict(b.workers,1800)||!w.society.registry)return false
+  if(!b.regions.every((_,i)=>sectors.every((_,j)=>int(b.cash[firm(i,j)]))))return false
+  const balances=Object.values(b.cash)
+  if(!balances.every(int)||balances.reduce((n,a)=>n+a,0)!==b.supply||b.cash.pet!==w.bag.coin)return false
+  if(!Object.values(b.workers).every(a=>list(a,9)&&a.length===9&&a.every(Number.isSafeInteger)&&a[0]>=-1&&a[0]<6))return false
+  if(!w.society.registry.rows.every(([k,,,,,health])=>health===-1||b.workers[k]&&int(b.cash[person(k)])))return false
+  if(!list(b.entries,96)||!b.entries.every(a=>list(a,5)&&int(a[0])&&text(a[1])&&text(a[2])&&int(a[3])&&text(a[4])))return false
+  return dict(b.titles,1024)&&Object.values(b.titles).every(t=>t&&[t.owner,t.user,t.tenant,t.manager].every(text))
+}
+function governance(b:Civic){
+  const town=(i:number)=>int(i)&&i<b.regions.length
+  if(!list(b.contracts,180)||!b.contracts.every(t=>t&&town(t.town)&&[t.id,t.sum,t.rate,t.signed,t.due].every(int)&&
+    text(t.a)&&text(t.b)&&text(t.kind)&&['有效','履行','违约','清算'].includes(t.state)&&
+    (t.asset===undefined||Object.prototype.hasOwnProperty.call(b.titles,t.asset))))return false
+  if(!list(b.cases,48)||!b.cases.every(c=>c&&town(c.town)&&int(c.law)&&laws[c.law]&&
+    [c.id,c.filed,c.due,c.amount,c.stage].every(int)&&c.stage<=8&&list(c.proof,12)&&c.proof.every(text)&&
+    numbers(c.witness,8)&&[c.actor,c.claimant,c.result].every(text)))return false
+  return list(b.policies,128)&&b.policies.every(r=>list(r,4)&&r.length===4&&r.every(Number.isSafeInteger)&&town(r[0])&&!!laws[r[1]])&&
+    list(b.history,128)&&b.history.every(r=>list(r,3)&&int(r[0])&&town(r[1])&&text(r[2]))&&
+    list(b.years,100)&&b.years.every(a=>numbers(a,5)&&a.length===5)
+}
+function transit(b:Civic,w:World,map:Network){
+  const link=(j:number)=>int(j)&&j<map.links.length
+  if(!dict(b.arrivals,100)||!Object.values(b.arrivals).every(int))return false
+  if(!list(b.lines,40)||!numbers(b.roads,16)||!numbers(b.bridges,16)||![...b.roads,...b.bridges].every(link))return false
+  if(!numbers(b.letters,8)||!numbers(b.delivered,8)||b.letters.length!==b.regions.length||b.delivered.length!==b.regions.length)return false
+  const mail=(r:Report,a:number,d:number)=>validReport(r,w.events?.serial??0,b.regions.length)&&
+    r.source===a&&r.town===d&&a!==d&&(r.via===4||r.via===5)
+  let pending=0
+  const ids=new Set<number>(),escrow=new Set<number>(),riders=new Set<number>()
+  for(const l of b.lines){
+    if(!l||!link(l.link)||!int(l.mode)||!modes[l.mode]||ids.has(l.id)||!inventory(l.cargo))return false
+    const edge=map.links[l.link]
+    if(!(edge.a===l.from&&edge.b===l.to||edge.b===l.from&&edge.a===l.to)||l.duration<=0||l.elapsed>l.duration||
+      ![l.id,l.depart,l.duration,l.elapsed,l.delay,l.letters].every(int)||typeof l.held!=='boolean'||!list(l.mail,4)||!l.mail.every(r=>mail(r,l.from,l.to))||
+      l.seats!==modes[l.mode].seats||l.capacity!==modes[l.mode].capacity||!numbers(l.riders,l.seats))return false
+    ids.add(l.id)
+    for(const key of l.riders){
+      if(riders.has(key))return false
+      riders.add(key)
+    }
+    const load=Object.values(l.cargo).reduce<number>((n,v)=>n+(v??0),0)
+    if(l.riders.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined))return false
+    if(l.contract!==undefined){
+      const c=b.contracts.find(c=>c.id===l.contract)
+      if(!c||!c.sum||c.town!==l.to||c.a!==firm(l.to,2)||![firm(l.from,0),firm(l.from,1)].includes(c.b)||c.kind!=='运输'||c.state!=='有效'||escrow.has(c.id))return false
+      escrow.add(c.id);pending+=c.sum
+    }
+  }
+  if(b.contracts.some(c=>c.kind==='运输'&&c.state==='有效'&&!escrow.has(c.id)))return false
+  return pending===b.cash.escrow&&(w.job.ride===undefined||ids.has(w.job.ride)&&w.job.act==='explore'&&!w.job.stay&&!w.job.survey)&&
+    list(b.post,48)&&b.post.every(a=>list(a,3)&&int(a[0])&&int(a[1])&&mail(a[2],a[0],a[1]))
+}
+export function validCivic(w:World,map:Network){
+  const b=w.society.civic
+  if(!b)return b===undefined&&w.job.ride===undefined&&w.job.arrival===undefined
+  if(w.job.arrival!==undefined&&(w.job.arrival!==true||w.job.ride!==undefined||w.job.act!=='explore'||w.job.route.length!==1||
+    !map.towns.some(t=>t.p===w.job.route[0])))return false
+  if(b.version!==1||b.day!==w.society.day||![0,1,2].includes(b.mode)||
+    ![b.serial,b.supply,b.turnover,b.losses,b.issued,b.resolved].every(int)||!list(b.regions,8)||b.regions.length!==map.towns.length)return false
+  if(!books(b,w)||!governance(b)||!transit(b,w,map))return false
+  const ids=[...b.contracts,...b.cases,...b.lines].map(a=>a.id)
+  if(new Set(ids).size!==ids.length||ids.some(id=>!id||id>b.serial))return false
+  if(b.stall!==undefined&&(!b.stall||!int(b.stall.town)||b.stall.town>=b.regions.length||
+    ![b.stall.sold,b.stall.units,b.stall.revenue].every(int)||b.stall.units>12))return false
+  const k=b.knowledge,g=b.garden
+  if(!k||!g||!numbers(k.cells,2048)||!numbers(k.roads,16)||!k.roads.every(i=>i<map.links.length)||!numbers(k.people,160)||
+    !list(k.learned,320)||!k.learned.every(text)||!list(k.layers,32)||!k.layers.every(text)||!dict(k.locals,1800)||
+    !Object.values(k.locals).every(a=>numbers(a,8))||!numbers(g.cut,48)||![g.seed,g.tools,g.water,g.manure].every(int)||!Number.isSafeInteger(g.fed))return false
+  if(!list(b.settlements,8)||!b.settlements.every(v=>v&&int(v.town)&&v.town<map.towns.length&&int(v.p)&&v.p<cols*rows&&int(v.homes)&&v.homes<=4&&numbers(v.spur,18)&&v.spur[v.spur.length-1]===v.p&&
+    (v.yards===undefined||numbers(v.yards,4)&&v.yards.length===v.homes&&v.yards[0]===v.p&&new Set(v.yards).size===v.homes&&
+      v.yards.every(p=>[0,4,8].includes(Math.abs(p-v.p))&&p<cols*rows))))return false
+  return b.regions.every(r=>r&&inventory(r.stock)&&inventory(r.depot)&&list(r.companies,6)&&r.companies.length===sectors.length&&
+    r.companies.every(c=>c&&typeof c.closed==='boolean'&&[c.staff,c.value,c.revenue,c.expense,c.wage].every(int)&&Number.isSafeInteger(c.owner)&&Number.isSafeInteger(c.profit))&&
+    (r.order===-1||int(r.order)&&!!recipes[r.order])&&(r.crop===-1||int(r.crop)&&!!varieties[r.crop])&&
+    [r.price,r.pollution,r.tech,r.wear,r.ore,r.trees,r.area,r.growth,r.health,r.fertile,r.work,r.stress,r.vacant,r.green,r.works,
+      r.budget,r.orders,r.demand,r.outages,r.water,r.protected].every(int))
+}

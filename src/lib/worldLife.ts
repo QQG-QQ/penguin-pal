@@ -1,11 +1,22 @@
+import {validCivic} from './worldCivicSave'
+import {hourMs,responses,validSettings,type Settings,type Response} from './worldEventData'
+import {validEvents} from './worldEventSave'
+import {reportText} from './worldNews'
+import {foundSociety,initializeTowns,validSociety} from './worldSociety'
+import {validSpaces} from './worldPlaces'
+import {civilization} from './worldCivilization'
+import {calendar} from './worldCalendar'
+import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,createWorld,dayLength,items,migrateClock,mindOf,projects,wishes,type World,type Wish} from './companionWorld'
+import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
-import {cols,cottages,plots,rows} from './worldMap'
+import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
+import {fieldCount,unlocked} from './worldRegions'
 import type {SyncDocument,SyncView} from './companionSync'
 
 export const channelName='penguin-pal-world-v1'
-export type Snapshot={world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string}
+export type Feedback={seed:number;kind:'governance';mode:0|1|2}|{seed:number;kind:'settings';settings:Settings}|{seed:number;kind:'suggest';id:number;action:Response}
+export type Snapshot={canSuggest?:boolean;world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string;frozen?:boolean}
 const weatherKey=channelName+':weather'
 export function weatherEnabled(){return localStorage.getItem(weatherKey)!=='off'}
 export function setWeather(on:boolean){localStorage.setItem(weatherKey,on?'on':'off')}
@@ -19,26 +30,57 @@ export function setPlanner(id:string,provider:string){
 const owns=(obj:object,key:string)=>Object.prototype.hasOwnProperty.call(obj,key)
 function isWish(s:unknown):s is Wish{return typeof s==='string'&&owns(wishes,s)}
 const validNumber=(x:number)=>Number.isSafeInteger(x)&&x>=0
+const worldLimit=512*1024
+function validContinent(w:World){
+  const {trip,lands,job}=w
+  if(![w.nextTrip,w.nextBuild].every(validNumber)||!Array.isArray(lands)||lands.length!==regions.length||
+    !lands.every(l=>[l.visits,l.last,l.cut].every(validNumber)))return false
+  if(trip!==undefined&&(!trip||!validNumber(trip.region)||trip.region<1||trip.region>=regions.length||!unlocked(trip.region,w.built)||
+    trip.steps!==undefined&&(!Array.isArray(trip.steps)||!trip.steps.length||trip.steps.length>8||!trip.steps.every(a=>typeof a==='string'&&owns(stops,a)))))return false
+  if(w.surveys!==undefined&&!validNumber(w.surveys))return false
+  if(w.tracks!==undefined&&(!Array.isArray(w.tracks)||w.tracks.length>Math.min(128,w.surveys??0)||!w.tracks.every(validNumber)))return false
+  if(job.surveyId!==undefined&&(!job.survey||!validNumber(job.surveyId)))return false
+  if(w.wild!==undefined&&(!Array.isArray(w.wild)||w.wild.length>species.length||
+    new Set(w.wild).size!==w.wild.length||!w.wild.every(name=>species.some(a=>a.name===name))))return false
+  if(job.survey!==undefined&&(job.survey!==true||job.act!=='explore'||!w.built.includes('pier')||
+    job.end-job.start<=(job.route.length-1)*(job.pace??390)))return false
+  if(job.pace!==undefined&&![96,175,230,390].includes(job.pace))return false
+  return job.route.every((p,i)=>unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&(!i||distance(job.route[i-1],p)===1&&connected(job.route[i-1],p)))
+}
 export function parseWorld(raw:string|null){
-  if(!raw||raw.length>65536)return
+  if(!raw||raw.length>worldLimit||new TextEncoder().encode(raw).length>worldLimit)return
   try{
     const w=JSON.parse(raw) as World,j=w.job
-    if(![1,2].includes(w.version)||![w.seed,w.rng,w.stamp,w.time,w.energy,w.modelAt,w.sharedAt,w.harvest,w.village,w.depth,
+    const old=w.version!==3,preview=!old&&w.mapWidth===undefined
+    if(!old&&!preview&&w.mapWidth!==cols)return
+    if(![1,2,3].includes(w.version)||![w.seed,w.rng,w.stamp,w.time,w.energy,w.modelAt,w.sharedAt,w.harvest,w.village,w.depth,
       w.tool,w.renovations,w.failedFish,j.start,j.end].every(validNumber))return
-    if(!Number.isFinite(w.feeling)||!isWish(w.wish)||w.planned!==null&&!isWish(w.planned)||!cottages.includes(w.home))return
+    if(!Number.isFinite(w.feeling)||!isWish(w.wish)||w.planned!==null&&!isWish(w.planned)||!validNumber(w.home)||!cottages.includes(old?fromVillage(w.home):preview?fromPreview(w.home):w.home))return
     if(!owns(actions,j.act)||typeof j.thought!=='string'||j.start>w.time||j.end<=w.time||j.end-j.start>dayLength||
-      !Array.isArray(j.route)||!j.route.length||j.route.length>cols*rows||!j.route.every(p=>validNumber(p)&&p<cols*rows))return
-    if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=plots.length))return
+      !Array.isArray(j.route)||!j.route.length||j.route.length>(old?782:2048)||!j.route.every(p=>validNumber(p)&&p<(old?782:preview?49152:cols*rows)))return
+    if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=w.beds.length))return
     if(j.act==='build'&&!owns(projects,j.project!))return
-    if(!Array.isArray(w.beds)||w.beds.length!==plots.length||!w.beds.every(b=>[b.kind,b.watered,b.planted].every(validNumber)&&b.kind<4))return
+    if(!Array.isArray(w.beds)||w.beds.length!==(old?12:fieldCount(w.built))||
+      !w.beds.every(b=>[b.kind,b.watered,b.planted].every(validNumber)&&b.kind<(old?4:crops.length)))return
     if(![w.decor,w.collection,w.built].every(a=>Array.isArray(a)&&a.every(s=>typeof s==='string'))||
-      !w.built.every(p=>owns(projects,p))||w.friends.length!==2||!w.friends.every(validNumber))return
+      !w.built.every(p=>owns(projects,p))||w.friends.length!==(old?2:neighbors.length)||!w.friends.every(validNumber))return
     if(!Array.isArray(w.journal)||w.journal.length>80||!w.journal.every(e=>validNumber(e.at)&&typeof e.text==='string'))return
     if(!Object.keys(items).every(k=>validNumber(w.bag[k as keyof World['bag']]))||
       !Object.keys(actions).every(k=>Number.isFinite(w.affinity[k as keyof World['affinity']])))return
     delete w.weather
-    if(w.version===2&&w.time!==w.stamp)return
-    migrateClock(w)
+    if(w.version!==1&&w.time!==w.stamp)return
+    settleContinent(w)
+    const net=civilization(w.seed)
+    if(w.society===undefined){
+      w.society=foundSociety(w.seed,calendar(w).day)
+      if(!old&&!preview&&!validContinent(w)&&j.route.every((p,i)=>!i||distance(j.route[i-1],p)===1)){
+        const end=j.route[j.route.length-1]
+        if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
+      }
+    }
+    if(!validSociety(w.society,net)||!validContinent(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net))return
+    initializeTowns(w.society,net)
+    initializeCivic(w)
     return w
   }catch{return}
 }
@@ -54,7 +96,9 @@ export function loadWorld(id:string,storage:Storage){
 export function saveWorld(id:string,w:World,storage:Storage){
   const key=saveKey(id),raw=storage.getItem(key)
   if(raw&&parseWorld(raw))storage.setItem(key+':previous',raw)
-  storage.setItem(key,JSON.stringify({...w,weather:undefined}))
+  const data=JSON.stringify({...w,weather:undefined})
+  if(new TextEncoder().encode(data).length>worldLimit)throw Error('小世界存档超过容量限制，已保留原数据。')
+  storage.setItem(key,data)
 }
 export function worldRecall(id:string,input:string,view?:SyncView){
   const question=input.replace(/\s/g,'').replace(/[呀呢啊吗？?！!。]+$/,'')
@@ -62,7 +106,8 @@ export function worldRecall(id:string,input:string,view?:SyncView){
   if(!topic||!/^(?:最近|现在|今天)?(?:都|正在|在)?(?:做什么|做了什么|干什么|干嘛|忙什么|怎么样|有什么新鲜事)$/.test(topic[1]))return
   try{
     const w=view?.world?parseWorld(JSON.stringify(view.world.data)):view?.mode==='server'?undefined:loadWorld(id,localStorage).saved
-    if(w)return '我在小世界里'+actions[w.job.act]+'。'+w.job.thought+'\n'+w.journal.slice(0,3).map(e=>e.text).join('')
+    if(w)return '我在小世界里'+actions[w.job.act]+'。'+w.job.thought+'\n'+w.journal.slice(0,3).map(e=>e.text).join('')+
+      (w.events?.heard.length?'\n最近的见闻：'+reportText(w.events.heard[0])+'。':'')
     if(view?.mode==='server')return '我还在等小世界同步过来。'
   }catch{return '暂时读不到我的小世界日记。'}
 }
@@ -98,7 +143,7 @@ function weatherReader(){
     return status
   }
 }
-function watchChannel(snapshot:()=>Snapshot|undefined){
+function watchChannel(snapshot:()=>Snapshot|undefined,feedback:(message:Feedback)=>void){
   const channel=new BroadcastChannel(channelName)
   let until=0
   function send(){
@@ -106,7 +151,10 @@ function watchChannel(snapshot:()=>Snapshot|undefined){
     if(value&&performance.now()<until)channel.postMessage(value)
   }
   channel.onmessage=e=>{
-    if(e.data!=='watch')return
+    if(e.data!=='watch'){
+      if(e.data&&performance.now()<until)feedback(e.data)
+      return
+    }
     until=performance.now()+15000
     send()
   }
@@ -126,6 +174,8 @@ export function worldLife(receive?:(view:SyncView)=>void){
     if(view?.world){
       w=parseWorld(JSON.stringify(view.world.data))
       if(!w)throw Error('小世界存档无法识别，已暂停并保留原数据。')
+      const saved=view.world.data as World
+      dirty=(mode==='owner'||mode==='local')&&(saved.version!==3||saved.mapWidth!==cols||!saved.society?.registry||!saved.society.civic)
     }else if(mode==='local'||mode==='owner'){
       const {saved,recovered}=loadWorld(id,localStorage)
       w=saved??createWorld(crypto.getRandomValues(new Uint32Array(1))[0],now,mindOf(doc))
@@ -175,7 +225,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
       const {mood,personality}=mindOf(doc)
       const answer=await invoke<string>('companion_chat',{action:'worldPlan',payload:{
         provider,mood:Math.round(mood),personality,buildings:current.built.length,harvest:current.harvest,
-        depth:current.depth,fish:current.bag.fish,friends:current.friends[0]+current.friends[1]}})
+        depth:current.depth,fish:current.bag.fish,friends:current.friends.reduce((sum,n)=>sum+n,0)}})
       if(closed||current!==w||mode==='owner'&&role(view,Date.now())!=='owner')return
       if(planner(id)!==provider){model='';return}
       if(!isWish(answer))throw Error()
@@ -199,7 +249,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
     view=input.view
     const mind=mindOf(doc)
     try{
-      channel??=watchChannel(()=>latest)
+      channel??=watchChannel(()=>latest,feedback)
       const first=load(input,now)
       const info={name:doc.brain?.config.petName||'企鹅',mood:mind.mood,still:input.still}
       if(!w){
@@ -209,16 +259,21 @@ export function worldLife(receive?:(view:SyncView)=>void){
       }
       const weatherStatus=readWeather(w,!!input.allowWeather&&input.native&&mode!=='offline',now)
       if(mode==='observer'||mode==='offline'||mode==='owner'&&now<w.stamp){
-        const time=mode==='observer'?Math.max(w.time,Math.min(now,w.job.end-1)):w.time
+        const time=mode==='observer'?playbackTime(w,now):w.time
         const reason=mode==='offline'?'等待服务器连接，进度已保留。':mode==='owner'?'本机时间落后，等待对时。':''
-        latest={...info,world:{...w,time},notice:reason,weatherStatus,model:reason?'暂停推进':'正在旁观',
+        latest={...info,world:{...w,time,stamp:time},frozen:!!reason,notice:reason,weatherStatus,model:reason?'暂停推进':'正在旁观',
           storage:view?.worldPending?'本机待同步':'世界版本 '+view?.world?.revision}
         channel.send()
         return
       }
       if(!view?.worldPending&&!dirty)announce(doc)
-      const before=w.built.length
+      const before=w.built.length,previous=w.events?.heard[0]
       const changed=advance(w,now,mind)
+      const report=w.events?.heard[0]
+      if(!first&&report&&report!==previous&&report.via===0&&report.phase===1&&report.at>=now-60000&&
+        (!previous||report.at-previous.at>=3600000)&&!news){
+        news=reportText(report)
+      }
       const enabled=input.native&&provider&&planner(id)===provider
       const due=enabled&&input.allowModel&&!pending&&!w.planned&&now-w.modelAt>=3600000
       const share=input.native&&!first&&w.built.length>before&&now-w.sharedAt>=dayLength
@@ -231,12 +286,30 @@ export function worldLife(receive?:(view:SyncView)=>void){
           if(mode==='local'&&!saving)announce(doc)
         }
       }
-      latest={...info,world:w,notice,weatherStatus,
+      latest={...info,world:w,canSuggest:true,notice,weatherStatus,
         storage:mode==='owner'?(saving||view?.worldPending?'待同步':'世界版本 '+view?.world?.revision):'本机存档',
         model:w.planned?'明日计划 · '+wishes[w.planned]:enabled?model||'模型规划已开启':'本地自主决策'}
     }catch(e){
       latest={name:'企鹅',notice:e instanceof Error?e.message:'无法读取本机小世界。',model:'',mood:0,still:true}
     }
+    channel?.send()
+  }
+  function feedback(message:Feedback){
+    if(closed||!w?.events||!latest?.canSuggest||w.seed!==message.seed||
+      !(mode==='local'||mode==='owner'&&role(view,Date.now())==='owner'))return
+    const b=w.events
+    if(message.kind==='governance'&&w.society.civic&&[0,1,2].includes(message.mode)){
+      w.society.civic.mode=message.mode
+    }else if(message.kind==='settings'&&validSettings(message.settings)){
+      const {density,disaster,conflict,setback}=message.settings
+      b.settings={density,disaster,conflict,setback}
+    }else if(message.kind==='suggest'&&b.heard.some(h=>h.id===message.id&&h.p>=0&&h.phase>0&&responses(h.kind,w!.energy).includes(message.action))){
+      const e=b.active.find(e=>e.id===message.id&&!e.choice)
+      if(!e||w.job.eventId===e.id||b.suggestion?.id===e.id&&e.considered)return
+      b.suggestion={id:e.id,action:message.action,until:Math.min(e.end,w.time+hourMs)}
+      e.considered=false
+    }else return
+    dirty=true
     channel?.send()
   }
   function takeNews(){
