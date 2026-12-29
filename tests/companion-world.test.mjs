@@ -13,7 +13,7 @@ function compile(name,deps,env={}){
 }
 const deps={}
 for(const name of ['worldClimate','worldMap','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
-  'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldPopulation',
+  'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldTransit','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
@@ -468,6 +468,197 @@ test('果蔬运抵保留来源与鲜度，长时间延误只转入回收，托�
     if(age===2)assert.deepEqual(r.batches[0],['果蔬',2,3,from])
     else assert.equal(r.stock.废料,2)
   }
+})
+test('缺粮时用真实鱼果配给，废料满仓仍能收割',()=>{
+  const {api}=setup(),w=createWorld(23,now,mind),s=w.society,b=s.civic,net=civ.civilization(23)
+  const {produceDay}=deps['./worldProduction'],{person,firm,transfer,office}=deps['./worldLedger']
+  const i=3,c=s.counts[i],r=b.regions[i]
+  const due=s.registry.rows.filter(a=>a[3]===i&&a[0]%10===s.day%10)
+  assert.ok(due.length)
+  for(const a of [...due.map(row=>person(row[0])),office(i)])transfer(b,a,firm(i,4),b.cash[a],'储蓄')
+  c.stores=0;r.protected=1
+  Object.assign(r.stock,{鱼:due.length,果蔬:0,种子:0})
+  produceDay(net,s,i,0,false)
+  assert.equal(r.demand,0)
+  assert.equal(r.food.due,due.length)
+  assert.equal(r.stock.鱼,0)
+  produceDay(net,s,i,0,false)
+  assert.equal(r.demand,due.length)
+  assert.ok(r.food.pressure>0)
+  Object.assign(r,{crop:0,area:2,growth:1200,health:100})
+  r.stock.废料=10000
+  produceDay(net,s,i,0,false)
+  assert.equal(r.crop,-1)
+  assert.ok(c.stores>0)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  r.food.pressure=-1
+  assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+})
+test('农具岗位随持续需求出现和退出，制造用料付薪，测绘实绩不重复入账',()=>{
+  const {api}=setup(),w=createWorld(23,now,mind),s=w.society,b=s.civic,net=civ.civilization(23)
+  const {employment,toolmaking,discovery,research,specialist}=deps['./worldTrades']
+  const i=3,r=b.regions[i],rows=s.registry.rows
+  const slot=rows.findIndex(([k,,,town])=>town===i&&b.workers[k][0]===0),key=rows[slot][0],crew=new Set([key])
+  r.stock.工具=0;r.stock.木材=3
+  employment(net,s,i,[key])
+  assert.equal(specialist(r,'木匠'),-1)
+  employment(net,s,i,[key])
+  assert.equal(population.profile(s,slot).role,'木匠')
+  const before=b.cash['r'+key]
+  toolmaking(s,i,crew)
+  assert.equal(r.stock.木材,0)
+  assert.equal(r.stock.工具,2)
+  assert.equal(b.cash['r'+key],before+2)
+  toolmaking(s,i,crew)
+  assert.equal(r.stock.工具,2)
+  r.tech=5
+  employment(net,s,i,[key])
+  assert.equal(population.profile(s,slot).role,'木匠')
+  employment(net,s,i,[key]);employment(net,s,i,[key])
+  assert.notEqual(population.profile(s,slot).role,'木匠')
+  const fog=structuredClone(b.knowledge)
+  assert.ok(discovery(s,i,w.home,key))
+  assert.equal(discovery(s,i,w.home,key),false)
+  assert.deepEqual(b.knowledge,fog)
+  r.industry.study=24
+  research(net,s,i,crew)
+  assert.equal(r.tech,5)
+  r.tech=10
+  const supply=structuredClone(r.stock)
+  research(net,s,i,crew)
+  assert.deepEqual(supply,r.stock)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  r.industry.sites=[-1]
+  assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+})
+test('职业演化采用近期订单，离岗与停业取消岗位收益，熟练工可在产业恢复后回流',()=>{
+  const w=createWorld(23,now,mind),s=w.society,b=s.civic,net=civ.civilization(23)
+  const {employment,industry,staffed}=deps['./worldTrades']
+  const {provisions}=deps['./worldLedger']
+  const i=2,r=b.regions[i],key=s.registry.rows.find(a=>a[3]===i&&b.workers[a[0]][0]===2)[0]
+  const f=provisions(r)
+  industry(r);r.tech=5;r.price=2;r.stock.工具=30
+  function month(imports){
+    f.imports+=imports
+    employment(net,s,i,[key])
+  }
+  b.workers[key][1]=1;b.workers[key][2]=0
+  month(2);month(1)
+  assert.equal(staffed(s,i,'采购员'),false)
+  b.workers[key][1]=3
+  month(1)
+  assert.ok(staffed(s,i,'采购员'))
+  r.companies[2].closed=true
+  assert.equal(staffed(s,i,'采购员'),false)
+  r.companies[2].closed=false
+  month(0);month(0);month(0)
+  assert.equal(staffed(s,i,'采购员'),false)
+  month(1);month(1)
+  assert.ok(staffed(s,i,'采购员'))
+  b.workers[key][0]=1
+  assert.equal(staffed(s,i,'采购员'),false)
+})
+test('科技进步受设施和实地成果限制，联网银行由在岗人员评估新贷款',()=>{
+  const w=createWorld(23,now,mind),s=w.society,b=s.civic,i=2,r=b.regions[i],net=civ.civilization(23)
+  const {industry,research,trades}=deps['./worldTrades'],{firm,bank,transfer}=deps['./worldLedger']
+  const a=industry(r),key=s.registry.rows.find(row=>row[3]===i&&b.workers[row[0]][0]===4)[0]
+  assert.ok(town.service(net.layout.districts[i],s.counts[i],'银行'))
+  r.tech=7;r.orders=30;a.study=24;r.upkeep.signal=true
+  research(net,s,i,new Set([key]))
+  assert.equal(r.tech,7)
+  a.staff[trades.findIndex(t=>t.name==='信贷分析师')]=key
+  const farm=firm(i,0)
+  transfer(b,farm,bank(i),b.cash[farm]-15,'存入')
+  const plain=structuredClone(s)
+  plain.civic.regions[i].upkeep.signal=false
+  for(const state of [s,plain]){
+    deps['./worldFinance'].financeMonth(net,state,i)
+    const loan=state.civic.contracts.find(t=>t.kind==='借贷'&&t.b===farm)
+    assert.equal(loan.rate,state===s?3:5)
+    assert.equal(Object.values(state.civic.cash).reduce((sum,n)=>sum+n,0),b.supply)
+  }
+})
+test('小额粮单与农具订单先托管再到站，付不起时不消耗应急运力',()=>{
+  const {api}=setup(),time=new Date(2026,1,16,13).getTime(),net=civ.civilization(23)
+  const {transportHour}=deps['./worldTransit'],{firm,office,transfer,stock}=deps['./worldLedger']
+  const from=0,to=1
+  for(const good of ['粮食','工具',null]){
+    const w=createWorld(23,time,mind),s=w.society,b=s.civic
+    const a=firm(to,2),r=b.regions[to],source=b.regions[from],cash=firm(to,4)
+    for(const k of [a,office(to),firm(to,0)])transfer(b,k,cash,b.cash[k],'存入')
+    if(good)transfer(b,cash,good==='工具'?firm(to,0):office(to),3,'转账')
+    s.counts[from].stores=160;s.counts[to].stores=good==='工具'?100:0
+    r.stock.鱼=r.stock.果蔬=0
+    if(good==='工具')r.stock.工具=0
+    const fuel=source.stock.燃料
+    transportHour(w,net)
+    const line=b.lines.find(l=>l.from===from&&l.to===to)
+    if(!good){
+      assert.equal(line,undefined)
+      assert.equal(source.stock.燃料,fuel)
+      continue
+    }
+    assert.equal(line.cargo[good],1)
+    assert.equal(stock(s,to,good),0)
+    assert.ok(api.parseWorld(JSON.stringify(w)))
+    const contract=b.contracts.find(c=>c.id===line.contract)
+    assert.equal(contract.sum,3)
+    for(let h=0;h<100&&b.lines.includes(line);h++){
+      w.time+=3600000
+      transportHour(w,net)
+    }
+    assert.equal(contract.state,'履行')
+    assert.ok(stock(s,to,good)>=1)
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),b.supply)
+  }
+})
+test('持续断粮才会举家迁居，封路等待，抵达才移籍并废弃旧村',()=>{
+  const {api}=setup(),{transportHour}=deps['./worldTransit'],{provisions}=deps['./worldLedger']
+  const net=civ.civilization(23),hour=3600000
+  let time=new Date(2026,1,16,5).getTime()
+  while(calendar({time}).day%7!==0)time+=dayLength
+  const w=createWorld(23,time,mind),s=w.society,b=s.civic,from=0,to=1
+  const c=s.counts[from],r=b.regions[from],rows=s.registry.rows
+  const family=rows.filter(a=>a[3]===from).slice(0,2)
+  family[1][1]=s.day-365*5;family[1][4]=family[0][0]
+  for(const [slot,a] of rows.entries()){
+    if(a[3]!==from||family.includes(a))continue
+    a[3]=4;c.people--;s.counts[4].people++
+    if(slot<s.homes.length)s.homes[slot]=4
+  }
+  const ids=family.map(a=>a[0]),origins=family.map(a=>a[2]),old=s.counts[to].people
+  c.stores=0;r.stock.燃料=0;s.counts[to].stores=160
+  provisions(r).pressure=climate.rules.food.evacuate-1
+  transportHour(w,net)
+  assert.ok(!b.lines.some(l=>l.from===from))
+  r.food.pressure++
+  transportHour(w,net)
+  const line=b.lines.find(l=>l.from===from&&l.to===to)
+  assert.ok(line?.foot)
+  assert.deepEqual(line.riders,ids)
+  assert.equal(c.people,2)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  const overnight=structuredClone(s)
+  overnight.day++
+  population.vitalDay(net,overnight)
+  assert.equal(overnight.counts[from].people,2)
+  assert.equal(overnight.registry.rows.find(a=>a[0]===ids[1])[3],from)
+  w.events.active.push({kind:'closure',phase:1,p:net.links[line.link].route[2]})
+  w.time+=hour;transportHour(w,net)
+  w.time+=hour;transportHour(w,net)
+  assert.equal(line.held,true)
+  assert.equal(line.elapsed,0)
+  w.events.active.pop()
+  for(let h=0;h<300&&b.lines.includes(line);h++){
+    w.time+=hour;transportHour(w,net)
+  }
+  assert.equal(c.people,0)
+  assert.equal(s.counts[to].people,old+2)
+  assert.deepEqual(family.map(a=>a[2]),origins)
+  assert.ok(r.companies.every(co=>!co.staff&&co.closed))
+  assert.equal(r.food.abandoned,s.day)
+  assert.equal(society.validSociety(s,net),true)
+  assert.equal(deps['./worldCivicSave'].validCivic(w,net),true)
 })
 test('三十个月重载，城镇保留生产能力，设施维修后继续生产，现金总额守恒',()=>{
   const {api}=setup()

@@ -119,7 +119,7 @@ export function boarding(w:World,from:number){
   const map=civilization(w.seed),b=w.society.civic!,origin=nearTown(map,from)
   if(origin<0||w.energy<32||noise(w.seed,Math.floor(w.time/60000))>.35)return
   const route=b.lines.find(l=>{
-    if(l.from!==origin||l.depart<=w.time+60000||l.held||l.riders.length>=l.seats)return false
+    if(l.foot||l.from!==origin||l.depart<=w.time+60000||l.held||l.riders.length>=l.seats)return false
     const p=map.towns[l.to].p
     return unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&
       (w.wish==='wander'||b.knowledge.roads.includes(l.link))

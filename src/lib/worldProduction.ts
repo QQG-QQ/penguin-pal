@@ -1,13 +1,16 @@
 import type {Society} from './worldSociety'
-import type {Network} from './worldCivilization'
+import {locality,type Network} from './worldCivilization'
 import {rules} from './worldClimate'
-import {noise,xOf,yOf} from './worldMap'
+import {noise,xOf,yOf,cols,rows} from './worldMap'
+import {suitable} from './worldEcology'
+import {inhabitants} from './worldSpecies'
 import {environment} from './worldNature'
 import {basinAt,basins} from './worldBiosphere'
 import {file} from './worldLaw'
 import {service} from './worldTown'
+import {employment,industry,research,specialist,toolmaking,trades} from './worldTrades'
 import {profile} from './worldPopulation'
-import {adjust,contract,firm,office,person,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
+import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
 
 type Crop={name:string;group:string;good:Good;days:number;warm:number;wet:number;months:number[]}
 export const varieties:Crop[]=[
@@ -109,6 +112,7 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
   const vacancy=r.companies.some((co,j)=>co.owner>=0&&b.workers[co.owner]?.[0]!==j)
   if(monthly||vacancy||!r.companies.some(f=>f.staff))hiring(map,s,i,available.filter(key=>!absent.has(key)))
   const labor=r.companies.map(co=>{co.staff=0;return 0})
+  const onDuty=new Set<number>()
   for(const key of available){
     const worker=b.workers[key],j=worker[0],co=r.companies[j]
     if(!co||co.closed||!open[j]||absent.has(key))continue
@@ -123,9 +127,16 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
       if(wage>2)transfer(b,person(key),office(i),1,'纳税')
     }
     co.staff++
+    onDuty.add(key)
     labor[j]+=worker[1]
   }
-  return labor
+  if(monthly)employment(map,s,i,[...onDuty])
+  if(r.industry)for(const [j,key] of r.industry.staff.entries()){
+    const sector=trades[j].sector
+    if(key>=0&&(b.workers[key]?.[0]!==sector||r.companies[sector].closed||!open[sector]||
+      !onDuty.has(key)&&!absent.has(key)))r.industry.staff[j]=-1
+  }
+  return {labor,onDuty}
 }
 function agriculture(map:Network,s:Society,i:number,hands:number,season:number){
   const c=s.counts[i],t=map.towns[i],b=s.civic!,r=b.regions[i]
@@ -135,16 +146,18 @@ function agriculture(map:Network,s:Society,i:number,hands:number,season:number){
   const temp=climate.temperature+[1,7,-1,-7][season]+(basin?Math.max(-4,Math.min(4,(basin.temperature-climate.temperature)/3)):0)
   if(r.crop<0){
     const suit=varieties.map((v,k)=>({k,v})).filter(({v})=>v.months.includes(season)&&temp+r.tech>=v.warm&&t.water+.15>=v.wet)
-    const pick=suit.sort((a,d)=>need(d.v.good)-need(a.v.good))[0]
-    const area=Math.min(c.farms,hands,stock(s,i,'种子'),stock(s,i,'水'))
-    if(!pick||!area||!adjust(s,i,{种子:-area,水:-area,工具:-1}))return
-    if(r.companies[1].staff)transfer(b,firm(i,0),firm(i,1),Math.min(12,area*2),'采购')
+    const short=availableFood(s,i)<foodReserve(s,i)
+    const pick=suit.sort((a,d)=>need(d.v.good)-need(a.v.good)||(short?a.v.days-d.v.days:0))[0]
+    const tool=stock(s,i,'工具')>0
+    const area=Math.min(c.farms,tool?hands:Math.min(4,Math.ceil(hands/3)),stock(s,i,'种子'),stock(s,i,'水'))
+    if(!pick||!area||!adjust(s,i,{种子:-area,水:-area,工具:tool?-1:0}))return
+    if(!tool)record(b,i,'农具不足，农户手播'+pick.v.name+' '+area+' 块地')
     r.crop=pick.k;r.area=area;r.health=100;r.growth=0
     r.fertile=Number(adjust(s,i,{肥料:-1}))
     return
   }
   const v=varieties[r.crop]
-  const watered=adjust(s,i,{水:-Math.ceil(r.area/3)})
+  const watered=adjust(s,i,{水:-Math.ceil(r.area/(r.tech>=3?5:3))})
   const pests=noise(t.p,s.day)<.02+(basin?.pests??15)/1000
   if(c.event==='洪水'||pests&&!adjust(s,i,{药材:-1}))r.health=Math.max(15,r.health-18)
   const rate=(watered?1:.3)*(temp>=v.warm?1:.55)*(1+r.tech*.06)*Math.min(1,hands/r.area)
@@ -154,17 +167,20 @@ function agriculture(map:Network,s:Society,i:number,hands:number,season:number){
   const yieldPer=(4+t.soils*6+r.fertile*2+Number(pollinated)*2+(basin?.humus??40)/40)*r.health/100
   const units=Math.min(v.good==='粮食'?200-c.stores:10000-stock(s,i,v.good),Math.max(1,Math.floor(r.area*yieldPer)))
   if(!units)return
-  const harvest:Lot={[v.good]:units,种子:r.area+1,废料:Math.ceil(r.area/2)}
+  const residue=Math.ceil(r.area/2),stored=Math.min(residue,capacity('废料')-stock(s,i,'废料'))
+  const harvest:Lot={[v.good]:units,种子:Math.min(r.area+1,capacity('种子')-stock(s,i,'种子')),废料:stored}
   if(!adjust(s,i,harvest))return
-  if(basin)basin.humus=Math.max(0,basin.humus-Math.ceil(r.area/3))
+  if(basin)basin.humus=Math.min(100,Math.max(0,basin.humus-Math.ceil(r.area/3)+residue-stored))
   record(b,i,v.name+' 收获 '+units+' 份')
   r.crop=-1;r.area=0;r.growth=0
   function need(g:Good){return g==='粮食'?Math.max(0,155-c.stores):Math.max(0,36-stock(s,i,g))}
 }
 function recovery(s:Society,i:number,labor:number[],p:number){
   const b=s.civic!,r=b.regions[i],basin=basinAt(s,p),g=r.upkeep!
-  if(!labor[1]&&!labor[3])return
+  if(!labor[0]&&!labor[1]&&!labor[3])return
   if(basin&&!r.protected&&stock(s,i,'木材')<5&&basin.reserves[2]>=3&&adjust(s,i,{木材:2}))basin.reserves[2]-=3
+  if(labor[0]&&stock(s,i,'肥料')<5&&stock(s,i,'废料')>=4)adjust(s,i,{废料:-4,肥料:1})
+  if(!labor[1]&&!labor[3])return
   if(labor[1]&&stock(s,i,'燃料')<5&&adjust(s,i,{废料:-2,燃料:1}))r.pollution++
   if(labor[1]&&g.fleet>=45&&!stock(s,i,'零件')&&stock(s,i,'废料')>=4)
     adjust(s,i,{废料:-4,燃料:-1,零件:1})
@@ -179,28 +195,35 @@ function recovery(s:Society,i:number,labor:number[],p:number){
     transfer(b,office(i),firm(i,1),6,'服务')
   }
 }
-function services(map:Network,s:Society,i:number,labor:number[]){
+function services(map:Network,s:Society,i:number,crew:ReturnType<typeof workforce>){
+  const {labor,onDuty}=crew
   const b=s.civic!,c=s.counts[i],r=b.regions[i],t=map.towns[i],plan=map.layout.districts[i]
   const level=(k:string)=>service(plan,c,k)
   const source=Math.ceil(t.water*(4+level('水井')*5+level('水塔')*3))
   const basin=basinAt(s,t.p),grid=r.upkeep!
-  const supply=Math.min(source,basin?.water??source)
+  const surface=Math.min(source,Math.floor(t.fresh*(onDuty.has(specialist(r,'水利员'))?8:6)))
+  const supply=Math.min(source,surface+(basin?.water??0))
   r.water=c.event==='干旱'?Math.floor(supply/3):grid.houses>=80?Math.floor(supply/2):supply
   const pumped=Math.min(r.water,Math.max(0,80-stock(s,i,'水')))
-  if((labor[0]||labor[3])&&pumped&&adjust(s,i,{水:pumped})&&basin)basin.water-=pumped
+  if((labor[0]||labor[3])&&pumped&&adjust(s,i,{水:pumped})&&basin)basin.water-=Math.max(0,pumped-surface)
   recovery(s,i,labor,t.p)
   if(labor[1]&&stock(s,i,'电力')<8){
-    if(adjust(s,i,{燃料:-1,电力:4+level('电力站')*4,废料:1}))r.pollution++
+    if(adjust(s,i,{燃料:-1,电力:4+level('电力站')*4+Number(onDuty.has(specialist(r,'电工')))*2,废料:1}))r.pollution++
   }
   if(labor[1]&&stock(s,i,'燃料')<10&&adjust(s,i,{木材:-2,燃料:3,废料:1}))r.pollution++
   if(labor[1]&&r.trees>=3&&stock(s,i,'木材')<30&&r.protected===0&&adjust(s,i,{木材:3}))r.trees-=3
-  if(labor[1]&&stock(s,i,'工具')<2&&stock(s,i,'木材')>=3&&
-    (adjust(s,i,{木材:-2,废料:-1,工具:1})||adjust(s,i,{木材:-2,矿砂:-1,工具:1})))
-    record(b,i,'工匠用回收材料制成农具')
+  toolmaking(s,i,onDuty)
+  if((labor[1]||labor[0])&&stock(s,i,'工具')<2&&c.event!=='洪水'&&
+    (adjust(s,i,{木材:-2,废料:-1,工具:1})||adjust(s,i,{木材:-2,矿砂:-1,工具:1}))){
+    industry(r).tools++
+    record(b,i,'用木材和余料制成农具')
+  }
+  if(onDuty.has(specialist(r,'回收技师'))&&stock(s,i,'零件')<4)adjust(s,i,{废料:-4,电力:-1,零件:1})
   if(labor[3]&&level('排水站')&&adjust(s,i,{电力:-1,废料:-1}))r.pollution=Math.max(0,r.pollution-3)
-  if(level('科研站')&&labor[3]&&s.day%30===0&&adjust(s,i,{电力:-2,成品:-1}))r.tech=Math.min(10,r.tech+1)
-  if(labor[0]&&t.harbor&&basin&&s.day%7===0&&basin.reserves[0]>=3&&stock(s,i,'鱼')<10&&
-    !r.protected&&c.event!=='洪水'&&adjust(s,i,{燃料:-1,鱼:3}))basin.reserves[0]-=3
+  if(labor[0]&&t.harbor&&basin&&s.day%7===0&&basin.reserves[0]>=6&&stock(s,i,'鱼')<10&&
+    !r.protected&&c.event!=='洪水'&&adjust(s,i,{燃料:-1,鱼:3})){
+    basin.reserves[0]-=3;provisions(r).fished+=3
+  }
   if(s.day%30===0)grid.houses=Math.min(100,grid.houses+1+Number(!!r.outages))
   maintain(s,i,labor)
   grid.power=!!stock(s,i,'电力')&&grid.houses<95
@@ -272,44 +295,94 @@ function factory(map:Network,s:Society,i:number,hands:number){
   if(r.work<recipe.days*4)return
   if(adjust(s,i,recipe.lot)){
     if(r.order===0)r.ore-=6
+    if(recipe.lot.工具){
+      industry(r).tools+=recipe.lot.工具
+      transfer(s.civic!,firm(i,0),firm(i,1),recipe.lot.工具*3,'采购')
+    }
     r.pollution+=Number((recipe.lot.废料??0)>0)
     r.wear++;r.orders++
   }
   r.work=0;r.order=-1
 }
+function subsistence(map:Network,s:Society,i:number,season:number){
+  const b=s.civic!,r=b.regions[i],t=map.towns[i],c=s.counts[i],basin=basinAt(s,t.p)
+  if(!basin||r.protected||c.event==='洪水'||availableFood(s,i)>=foodReserve(s,i))return
+  const f=provisions(r),res=basin.reserves
+  if((t.harbor||t.fresh)&&res[0]>=6&&s.day%2===i%2&&adjust(s,i,{鱼:2})){
+    res[0]-=2;f.fished+=2
+  }
+  if(season!==3&&res[3]>4&&basin.soil>=20&&adjust(s,i,{果蔬:1})){
+    res[3]--;f.gathered++
+  }
+  if(season<2||s.day%7!==i%7||!stock(s,i,'工具')||!basin.game||basin.game<=rules.food.breedingStock)return
+  for(let j=0;j<6;j++){
+    const angle=noise(t.p+j,s.day)*Math.PI*2
+    const x=xOf(t.p)+Math.round(Math.cos(angle)*21),y=yOf(t.p)+Math.round(Math.sin(angle)*21)
+    if(x<0||x>=cols||y<0||y>=rows)continue
+    const cell=environment(map.seed,x,y),site=locality(map,s.counts,cell)
+    if(site.zone!==2||site.farm||site.lot||basinAt(s,y*cols+x)!==basin)continue
+    const prey=inhabitants.get(cell.habitat)?.find(a=>(a.sprite==='deer'||a.sprite==='boar')&&suitable(a,cell,season))
+    if(!prey||!adjust(s,i,{工具:-1,粮食:6}))continue
+    basin.game--;f.hunted+=6
+    record(b,i,'限猎一头'+prey.name+'，制成 6 份干粮')
+    break
+  }
+}
+function serve(s:Society,i:number,key:number){
+  const b=s.civic!,r=b.regions[i],stall=b.stall,buyer=person(key),shop=firm(i,2)
+  const open=shopOpen(r),pay=open&&b.cash[buyer]>=r.price
+  if(pay&&stall?.town===i&&stall.units&&noise(s.day,key)<.55&&transfer(b,buyer,'pet',r.price,'零售')){
+    stall.units--;stall.sold++;stall.revenue+=r.price
+    return true
+  }
+  const good=stock(s,i,'鱼')?'鱼':stock(s,i,'果蔬')?'果蔬':'粮食'
+  if(!stock(s,i,good))return false
+  const cost=pay?r.price:Math.min(3,r.price)
+  const paid=transfer(b,pay?buyer:office(i),shop,cost,pay?'零售':'救济')
+  adjust(s,i,{[good]:-1})
+  if(paid)transfer(b,shop,firm(i,0),Math.max(1,Math.floor(cost*.6)),'采购')
+  if(!pay)provisions(r).aid++
+  return true
+}
 function retail(s:Society,i:number){
-  const b=s.civic!,r=b.regions[i],c=s.counts[i]
+  const b=s.civic!,r=b.regions[i],c=s.counts[i],f=provisions(r)
   const cost=2+r.outages+Math.floor(r.companies[0].wage/3)
   const demand=Math.ceil(c.people/10)
   const freight=Number(b.lines.some(l=>l.to===i&&l.cargo.粮食&&(l.delay||l.mode!==0)))
   const competition=Number(!!b.stall?.units&&b.stall.town===i)
-  const affordability=Number(r.demand>demand/2&&c.stores>2*demand)
-  const price=cost+Math.ceil(demand*8/(c.stores+1))+Number(r.companies[2].staff<3)-Number(c.stores>130)
+  const supply=availableFood(s,i)
+  const affordability=Number(r.demand>demand/2&&supply>2*demand)
+  const price=cost+Math.ceil(demand*8/(supply+1))+Number(r.companies[2].staff<3)-Number(supply>130)
     +freight-competition-affordability
   r.price=Math.max(2,Math.min(14,price))
-  if(!shopOpen(r)){r.demand=demand;return}
-  let sold=0
+  f.due=0;r.demand=0
   for(const [key,,,town,,ill] of s.registry!.rows){
     if(town!==i||ill<0||key%10!==s.day%10||b.lines.some(l=>l.riders.includes(key)))continue
-    const budget=b.cash[person(key)],stall=b.stall
-    if(stall?.town===i&&stall.units&&budget>=r.price&&noise(s.day,key)<.55&&transfer(b,person(key),'pet',r.price,'零售')){
-      stall.units--;stall.sold++;stall.revenue+=r.price;sold++
-      continue
-    }
-    if(!c.stores)continue
-    if(budget<r.price||!transfer(b,person(key),firm(i,2),r.price,'零售'))continue
-    adjust(s,i,{粮食:-1});sold++
-    transfer(b,firm(i,2),firm(i,0),Math.max(1,Math.floor(r.price*.6)),'采购')
+    f.due++
+    if(!serve(s,i,key))r.demand++
   }
-  r.demand=Math.max(0,demand-sold)
+  if(!f.due)return
+  const before=f.pressure
+  const change=r.demand?Math.max(1,Math.round(r.demand*10/c.people)):-Math.max(1,Math.round(f.due*10/c.people))
+  f.pressure=Math.max(0,Math.min(rules.food.maxPressure,before+change))
+  if(before<rules.food.evacuate&&f.pressure>=rules.food.evacuate)record(b,i,'长期缺粮，居民开始寻找安置地')
+  if(before&&f.pressure===0)record(b,i,'居民口粮供应恢复')
 }
 export function produceDay(map:Network,s:Society,i:number,season:number,monthly:boolean){
   if(!s.civic!.regions[i].upkeep)initializeServices(map,s)
-  const labor=workforce(map,s,i,monthly)
-  const storage=services(map,s,i,labor)
+  if(!s.counts[i].people){
+    abandon(s,i)
+    preserve(s,i,false)
+    return
+  }
+  const crew=workforce(map,s,i,monthly),{labor,onDuty}=crew
+  const storage=services(map,s,i,crew)
+  if(monthly)research(map,s,i,onDuty)
+  if(onDuty.has(specialist(s.civic!.regions[i],'农艺师')))labor[0]+=3
   agriculture(map,s,i,labor[0],season)
   factory(map,s,i,labor[1])
   preserve(s,i,storage)
+  if(labor[0]||labor[3])subsistence(map,s,i,season)
   sanitation(map,s,i)
   retail(s,i)
 }

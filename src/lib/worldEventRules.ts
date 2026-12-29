@@ -84,7 +84,7 @@ function localEvent(w:World,town:number,kind:Kind,cl:ReturnType<typeof calendar>
     case 'opening':case 'research':{
       const shop=kind==='opening'?'杂货铺':'科研站'
       if(!service(plan,c,shop)||c.stores<40)return
-      const worker=locals(w,town).find(a=>a.role===(kind==='opening'?'商人':'科研员')&&!a.sick)
+      const worker=locals(w,town).find(a=>(kind==='opening'?a.role==='商人':['科研员','研究员'].includes(a.role))&&!a.sick)
       if(worker)return {...base,p:plan.parcels.find(a=>a.kind===shop)!.p,people:[worker.key]}
       return
     }

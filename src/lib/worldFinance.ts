@@ -4,6 +4,7 @@ import type {World} from './companionWorld'
 import {account,bank,contract,firm,office,person,petPay,record,title,transfer,type Civic,type Contract,type ContractKind} from './worldLedger'
 import {file} from './worldLaw'
 import {service} from './worldTown'
+import {staffed} from './worldTrades'
 
 function sign(b:Civic,terms:Omit<Contract,'state'|'signed'|'id'>,memo:string){
   const {a,b:recipient,sum}=terms
@@ -70,7 +71,8 @@ export function financeDay(s:Society){
     if(transfer(b,c.b,c.a,Math.min(40,c.sum*4),'赔付'))c.state='履行'
   }
 }
-function offer(b:Civic,i:number,j:number){
+function offer(s:Society,i:number,j:number){
+  const b=s.civic!
   const r=b.regions[i],company=r.companies[j],borrower=firm(i,j),owner=person(company.owner)
   const open=(kind:ContractKind)=>b.contracts.some(c=>c.kind===kind&&c.b===borrower&&c.state==='有效')
   const lender=bank(i),reserve=b.cash[lender]
@@ -78,7 +80,8 @@ function offer(b:Civic,i:number,j:number){
     const asset='equipment'+i+'_'+j
     const property=b.titles[asset]??=title(borrower)
     if(property.owner!==borrower||property.pledge)return
-    const loan=sign(b,{town:i,kind:'借贷',a:lender,b:borrower,sum:80,rate:5,due:b.day+90,asset},'贷款')
+    const rate=r.upkeep?.signal&&b.workers[company.owner][4]>=60&&staffed(s,i,'信贷分析师')?3:5
+    const loan=sign(b,{town:i,kind:'借贷',a:lender,b:borrower,sum:80,rate,due:b.day+90,asset},'贷款')
     if(loan){property.pledge=loan.id;b.issued+=80}
   }
   if(b.cash[owner]>company.value+40&&!open('股权')&&company.profit>0)
@@ -131,7 +134,7 @@ export function financeMonth(map:Network,s:Society,i:number){
     const tax=Math.floor(co.profit*.1)
     if(tax>0&&!transfer(b,key,office(i),tax,'纳税')&&c.event!=='洪水')
       file(b,{town:i,law:9,actor:key,claimant:office(i),amount:tax,proof:['月度纳税申报']})
-    if(licensed&&co.owner>=0)offer(b,i,j)
+    if(licensed&&co.owner>=0)offer(s,i,j)
   }
   if(!licensed)return
   equityMarket(s,i)

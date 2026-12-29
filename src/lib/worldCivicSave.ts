@@ -9,6 +9,8 @@ import {recipes,varieties} from './worldProduction'
 import {cols,rows} from './worldMap'
 import {validBasins} from './worldBiosphere'
 import {validLives} from './worldCommunity'
+import {rules} from './worldClimate'
+import {trades} from './worldTrades'
 
 const int=(n:number)=>Number.isSafeInteger(n)&&n>=0
 const list=<T>(a:T[],max:number)=>Array.isArray(a)&&a.length<=max
@@ -55,12 +57,16 @@ function transit(b:Civic,w:World,map:Network){
   for(const l of b.lines){
     if(!l||!link(l.link)||!int(l.mode)||!modes[l.mode]||ids.has(l.id)||!inventory(l.cargo))return false
     const edge=map.links[l.link]
+    if(l.foot!==undefined&&(l.foot!==true||l.mode!==0||edge.sea||w.job.ride===l.id||l.letters||l.contract!==undefined))return false
     if(l.fresh!==undefined&&(!l.cargo.果蔬||!numbers(l.fresh,2)||l.fresh.length!==2||
       l.fresh[0]>=15||l.fresh[1]>=b.regions.length))return false
     if(!(edge.a===l.from&&edge.b===l.to||edge.b===l.from&&edge.a===l.to)||l.duration<=0||l.elapsed>l.duration||
       ![l.id,l.depart,l.duration,l.elapsed,l.delay,l.letters].every(int)||typeof l.held!=='boolean'||!list(l.mail,4)||!l.mail.every(r=>mail(r,l.from,l.to))||
       l.seats!==modes[l.mode].seats||l.capacity!==modes[l.mode].capacity||!numbers(l.riders,l.seats))return false
     ids.add(l.id)
+    // Old hosts could retire a passenger while the vehicle was in transit.
+    if(l.riders.length)l.riders=l.riders.filter(k=>w.society.registry!.rows.some(a=>a[0]===k&&a[5]>=0&&a[3]===l.from))
+    if(l.foot&&(!l.riders.length||l.mail.length))return false
     for(const key of l.riders){
       if(riders.has(key))return false
       riders.add(key)
@@ -78,6 +84,15 @@ function transit(b:Civic,w:World,map:Network){
     list(b.post,48)&&b.post.every(a=>list(a,3)&&int(a[0])&&int(a[1])&&mail(a[2],a[0],a[1]))
 }
 function facilities(r:Region,count:number){
+  const aWork=r.industry
+  if(aWork!==undefined&&(!aWork||!numbers(aWork.demand,trades.length)||aWork.demand.length!==trades.length||
+    !aWork.demand.every(n=>n<=4)||!list(aWork.staff,trades.length)||aWork.staff.length!==trades.length||
+    !aWork.staff.every(n=>n===-1||int(n))||!list(aWork.last,6)||!aWork.last.every(text)||
+    !numbers(aWork.sites,32)||!aWork.sites.every(p=>p<cols*rows)||aWork.study>24||
+    ![aWork.study,aWork.surveys,aWork.lastField,aWork.lastReport,aWork.tools,aWork.bought,aWork.previousOrders,aWork.previousImports].every(int)))return false
+  const f=r.food
+  if(f!==undefined&&(!f||![f.pressure,f.due,f.aid,f.hunted,f.gathered,f.fished,f.imports,f.departed].every(int)||
+    f.pressure>rules.food.maxPressure||f.due>rules.population.limit||f.abandoned!==undefined&&!int(f.abandoned)))return false
   const g=r.upkeep,a=r.batches
   if(g!==undefined&&(!g||typeof g.power!=='boolean'||typeof g.signal!=='boolean'||
     ![g.road,g.houses,g.fleet,g.sewage].every(n=>int(n)&&n<=100)))return false
@@ -115,7 +130,7 @@ export function validCivic(w:World,map:Network){
   if(!list(b.settlements,8)||!b.settlements.every(v=>v&&int(v.town)&&v.town<map.towns.length&&int(v.p)&&v.p<cols*rows&&int(v.homes)&&v.homes<=4&&numbers(v.spur,18)&&v.spur[v.spur.length-1]===v.p&&
     (v.yards===undefined||numbers(v.yards,4)&&v.yards.length===v.homes&&v.yards[0]===v.p&&new Set(v.yards).size===v.homes&&
       v.yards.every(p=>[0,4,8].includes(Math.abs(p-v.p))&&p<cols*rows))))return false
-  return b.regions.every(r=>r&&inventory(r.stock)&&inventory(r.depot)&&facilities(r,b.regions.length)&&list(r.companies,6)&&r.companies.length===sectors.length&&
+  return b.regions.every(r=>r&&r.tech<=10&&inventory(r.stock)&&inventory(r.depot)&&facilities(r,b.regions.length)&&list(r.companies,6)&&r.companies.length===sectors.length&&
     r.companies.every(c=>c&&typeof c.closed==='boolean'&&[c.staff,c.value,c.revenue,c.expense,c.wage].every(int)&&Number.isSafeInteger(c.owner)&&Number.isSafeInteger(c.profit))&&
     (r.order===-1||int(r.order)&&!!recipes[r.order])&&(r.crop===-1||int(r.crop)&&!!varieties[r.crop])&&
     [r.price,r.pollution,r.tech,r.wear,r.ore,r.trees,r.area,r.growth,r.health,r.fertile,r.work,r.stress,r.vacant,r.green,r.works,

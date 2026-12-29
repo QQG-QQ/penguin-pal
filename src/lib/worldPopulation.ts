@@ -1,4 +1,5 @@
 import {sectorRole} from './worldLedger'
+import {trades as specialties} from './worldTrades'
 import {rules} from './worldClimate'
 import {noise} from './worldMap'
 import {neighbors,trades} from './worldRegions'
@@ -41,7 +42,12 @@ export function profile(s:Society,slot:number){
     trades[key<named?key:Math.floor(noise(origin+353,key)*trades.length)]
   const profession=role==='草药师'&&key>=named&&key%2?'医生':role
   const job=s.civic?.workers[key]
-  const current=job&&age>=cfg.adult&&age<cfg.retire?sectorRole(job[0],key,profession):profession
+  const district=s.civic?.regions[row[3]],specialty=specialties[district?.industry?.staff.indexOf(key)??-1]
+  let current=profession
+  if(job&&age>=cfg.adult&&age<cfg.retire){
+    current=specialty?.sector===job[0]?specialty.name:sectorRole(job[0],key,profession)
+    if(!specialty&&district?.industry&&['木匠','铁匠'].includes(current))current=job[0]===2?'商人':'工人'
+  }
   return {key,age,origin,parent,role:current,name:personName(key),alive:until>=0,sick:until>s.day}
 }
 export function censusByAge(s:Society){
@@ -77,7 +83,9 @@ function health(map:Network,s:Society,row:Life){
   const [id,,,i,,until]=row,age=ageAt(row,s.day),town=s.counts[i],plan=map.layout.districts[i]
   const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
   const life=s.civic?.lives?.[id],outages=s.civic?.regions[i].outages??0
-  const hazard=(town.event==='洪水'?2:1)*(town.stores<15?1.8:1)*(1+outages*.15+(life&&life.comfort<35?.35:0))
+  const shortage=s.civic?.regions[i].food?.pressure
+  const hunger=shortage===undefined?(town.stores<15?1.8:1):1+Math.min(4,shortage/30)
+  const hazard=(town.event==='洪水'?2:1)*hunger*(1+outages*.15+(life&&life.comfort<35?.35:0))
   const sick=until>s.day
   const risk=(.0015+.008*Math.exp((age-60)/10)+(sick?.13:0))*hazard/(cfg.yearDays*(1+care*.09))
   if(age>=111||noise(map.seed+id*457,s.day)<risk)return '去世'
@@ -112,9 +120,10 @@ function fillHouseholds(s:Society){
 }
 export function vitalDay(map:Network,s:Society,visits?:number[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
+  const away=new Set(s.civic?.lines.flatMap(l=>l.riders))
   for(let i=book.rows.length-1;i>=0;i--){
     const row=book.rows[i],town=row[3]
-    if(row[5]<0)continue
+    if(row[5]<0||away.has(row[0]))continue
     const event=health(map,s,row)
     if(event&&(event==='去世'||i<named))news.push(map.towns[town].name+'的'+personName(row[0])+event)
     if(event==='去世'){retireIdentity(s,i,visits);continue}
@@ -124,6 +133,8 @@ export function vitalDay(map:Network,s:Society,visits?:number[]){
   for(const [i,adults] of parents.entries()){
     const c=s.counts[i],t=map.towns[i]
     if(adults.length<2||book.rows.length>=cfg.limit||c.stores<15)continue
+    const incoming=s.civic?.lines.reduce((n,l)=>n+(l.to===i?l.riders.length:0),0)??0
+    if(incoming&&c.people+incoming>=t.capacity)continue
     const chance=cfg.annualBirths*adults.length*3/cfg.yearDays*Math.min(1,c.stores/60)*Math.max(.05,1.8-c.people/t.capacity)
     if(noise(t.p+map.seed,s.day+31)>=chance)continue
     const parent=adults[Math.floor(noise(t.p,s.day)*adults.length)][0],key=book.next++

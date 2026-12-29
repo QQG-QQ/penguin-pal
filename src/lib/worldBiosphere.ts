@@ -8,7 +8,7 @@ import type {EventBook} from './worldEventData'
 
 export const flora=['乔木','灌木','藤蔓','苔藓','花卉','菌类'] as const
 export type Basin={water:number;soil:number;snow:number;litter:number;humus:number;bees:number;ants:number;
-  pests:number;plants:number[];reserves:number[];temperature:number}
+  pests:number;plants:number[];reserves:number[];temperature:number;game?:number}
 const pct=(v:number)=>Math.max(0,Math.min(100,Math.round(v)))
 // JSON stores both signed zeroes as 0. Keep fresh and restored climates identical.
 const degrees=(v:number)=>Math.round(v)+0
@@ -71,7 +71,13 @@ export function basinDay(map:Network,s:Society,season:number,events?:EventBook,w
     const seep=Math.round(Math.max(0,input-44)*geology(seed,c).seep)
     b.soil=pct(input-seep-Math.max(1,b.temperature/7)*(1-b.plants[0]/180))
     b.water=pct(b.water+seep+Math.round(3*c.groundwater)-Number(b.water>65))
-    if(s.day%7===0)succession(b,events?.habitat[i]??0,damage[i].loss/Math.max(1,damage[i].density),seed+i+s.day)
+    if(s.day%7===0){
+      const loss=events?.habitat[i]??0
+      succession(b,loss,damage[i].loss/Math.max(1,damage[i].density),seed+i+s.day)
+      const limit=Math.max(0,Math.floor((b.plants[0]+b.plants[1]+b.soil)*(100-loss)/800))
+      const herd=b.game??Math.min(12,limit)
+      b.game=Math.max(0,herd+(herd>limit?-1:Number(herd<limit&&season!==3&&b.water>5)))
+    }
     const gains=[b.water>15?3:1,0,b.plants[0]>=20?2:1,b.soil>=32?5:2]
     b.reserves=b.reserves.map((n,j)=>Math.min(reserves[j],n+gains[j]))
   }
@@ -81,7 +87,7 @@ export function validBasins(data:Basin[]){
   const valid=(n:number,max=100)=>Number.isSafeInteger(n)&&n>=0&&n<=max
   return Array.isArray(data)&&data.length===regions.length&&data.every(b=>b&&
     [b.water,b.soil,b.snow,b.litter,b.humus,b.bees,b.ants,b.pests].every(n=>valid(n))&&
-    Number.isSafeInteger(b.temperature)&&Math.abs(b.temperature)<=150&&
+    Number.isSafeInteger(b.temperature)&&Math.abs(b.temperature)<=150&&(b.game===undefined||valid(b.game,38))&&
     Array.isArray(b.plants)&&b.plants.length===flora.length&&b.plants.every(n=>valid(n))&&
     Array.isArray(b.reserves)&&b.reserves.length===reserves.length&&b.reserves.every((n,i)=>valid(n,reserves[i])))
 }

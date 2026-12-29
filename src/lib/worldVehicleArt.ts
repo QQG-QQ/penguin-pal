@@ -97,6 +97,7 @@ function model(v:Vehicle,trailer:boolean){
 export function fleet(r:Brush,w:World,map:Network,view:{t:number;night:boolean;visible:(p:number)=>boolean}){
   const {t,night,visible}=view
   for(const line of w.society.civic!.lines){
+    if(line.foot)continue
     for(const gap of line.mode===2?[4,2,0]:[0]){
       const {p,q,fraction,dx,dy,progress}=position(w,map,line,gap)
       if(!visible(p)||gap&&!progress)continue

@@ -4,7 +4,9 @@ import type {Network} from './worldCivilization'
 import type {Report} from './worldEventData'
 import type {Basin} from './worldBiosphere'
 import type {DailyLife} from './worldCommunity'
+import type {Industry} from './worldTrades'
 import {noise} from './worldMap'
+import {rules} from './worldClimate'
 
 export const products=['粮食','种子','水','肥料','工具','矿砂','钢材','零件','燃料','电力','废料','药材','果蔬','鱼','饲料','纤维','木材','成品'] as const
 export type Good=typeof products[number]
@@ -13,6 +15,8 @@ export const sectors=['农场','工厂','商行','公署','银行','运输社'] 
 export type Company={owner:number;wage:number;staff:number;revenue:number;expense:number;profit:number;value:number;closed:boolean}
 export type Worker=[sector:number,skill:number,education:number,reputation:number,credit:number,opinion:number,hired:number,wage:number,values:number]
 export type Region={
+  industry?:Industry
+  food?:{pressure:number;due:number;aid:number;hunted:number;gathered:number;fished:number;imports:number;departed:number;abandoned?:number}
   upkeep?:{houses:number;road:number;fleet:number;sewage:number;signal:boolean;power:boolean}
   batches?:[good:'鱼'|'果蔬',quantity:number,age:number,source:number][]
   stock:Lot;depot:Lot;companies:Company[];price:number;pollution:number;tech:number;wear:number;ore:number;trees:number
@@ -27,6 +31,7 @@ export type Title={owner:string;user:string;tenant:string;manager:string;pledge?
 export type Docket={id:number;law:number;revision:number;town:number;filed:number;due:number;actor:string;claimant:string;
   stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
+  foot?:true
   fresh?:[age:number,origin:number]
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
@@ -81,6 +86,20 @@ export function petPay(w:World,other:string,amount:number,why:string){
 }
 export function stock(s:Society,i:number,k:Good){
   return k==='粮食'?s.counts[i].stores:s.civic!.regions[i].stock[k]??0
+}
+export function provisions(r:Region){
+  return r.food??={pressure:0,due:0,aid:0,hunted:0,gathered:0,fished:0,imports:0,departed:0}
+}
+export const availableFood=(s:Society,i:number)=>s.counts[i].stores+stock(s,i,'鱼')+stock(s,i,'果蔬')
+export const foodReserve=(s:Society,i:number)=>Math.ceil(s.counts[i].people*rules.food.reserveDays/10)
+export function abandon(s:Society,i:number){
+  const b=s.civic!,r=b.regions[i],c=s.counts[i],f=provisions(r)
+  if(c.people||f.abandoned!==undefined||b.lines.some(l=>l.to===i&&l.riders.length))return
+  f.abandoned=b.day;f.due=r.demand=c.farms=r.area=r.growth=r.work=0
+  r.crop=r.order=-1
+  for(const co of r.companies){co.staff=0;co.closed=true}
+  r.industry?.staff.fill(-1);r.industry?.demand.fill(0)
+  record(b,i,'最后一位居民离开，聚落废弃，房屋逐渐荒芜')
 }
 export const capacity=(k:Good)=>k==='粮食'?200:10000
 export function fits(s:Society,i:number,lot:Lot){

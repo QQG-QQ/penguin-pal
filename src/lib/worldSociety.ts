@@ -1,6 +1,7 @@
 import {civilDay} from './worldDevelopment'
+import {specialist,trades} from './worldTrades'
 import {interests,localFestival} from './worldCommunity'
-import {civilJobs,civilSites,type Civic} from './worldLedger'
+import {availableFood,civilJobs,civilSites,foodReserve,type Civic} from './worldLedger'
 import {position} from './worldTransit'
 import {closures,disaster,dutyAt,hourMs,type EventBook} from './worldEventData'
 import {calendar,dayLength} from './worldCalendar'
@@ -67,7 +68,9 @@ function seasonDay(map:Network,s:Society,i:number,book?:EventBook){
   const loss=c.event==='洪水'?16-4*service(plan,c,'排水站'):c.event==='干旱'?Math.max(1,12-2*waterworks):0
   if(s.civic){
     c.stores=Math.max(0,c.stores-Math.ceil(loss/3))
-    c.farms=Math.max(c.people?1:0,Math.min(14,Math.ceil(t.soils*c.people/9)))
+    const r=s.civic.regions[i],short=availableFood(s,i)<foodReserve(s,i)
+    const need=Math.ceil(t.soils*c.people/9)+(short?Math.ceil(c.people/20):0)
+    c.farms=c.people?Math.max(r.area,Math.min(Math.floor(plan.arable.size/4),Math.max(1,need))):0
     return
   }
   const yieldToday=c.people?t.resource*(6+growing*9)+c.farms*.27+(c.event==='丰收'?6:0):0
@@ -160,6 +163,12 @@ export function landUse(w:SocietyWorld,x:number,y:number){
 }
 type Journey={out:number[];start:number;end?:number;purpose:string;move:boolean;indoors?:boolean}
 const schedules=new WeakMap<Society,Map<string,Journey>>()
+function plansFor(s:Society){
+  let plans=schedules.get(s)
+  if(!plans)schedules.set(s,plans=new Map())
+  if(plans.size>=96)plans.delete(plans.keys().next().value!)
+  return plans
+}
 function append(a:number[],b:number[]){
   return a.length&&b.length&&a[a.length-1]===b[0]?[...a,...b.slice(1)]:[]
 }
@@ -238,7 +247,9 @@ function assignment(map:Network,s:Society,town:number,role:string,key:number){
     const p=facility(plan,c,site)
     if(p!==undefined)return {kind:site,p}
   }
-  const kind=role==='工人'?plan.parcels[7]?.kind:role==='商人'?companyKind(map.towns[town]):workplace[role]
+  const specialistId=s.civic?.regions[town].industry?.staff.indexOf(key)??-1
+  const place=trades[specialistId]?.place??workplace[role]
+  const kind=role==='工人'||place==='工坊'?plan.parcels[7]?.kind:role==='商人'?companyKind(map.towns[town]):place
   const p=facility(plan,c,kind)
   if(p!==undefined)return {kind,p}
   const other=role==='商人'?'杂货铺':role==='科研员'?'图书馆':''
@@ -252,7 +263,22 @@ function shift(day:number,key:number,kind:string){
   const start=Math.max(open,(classDay?7:office?8:6)+offset*(classDay||office?1:4))
   return {start,end:Math.min(close,(classDay?16:office?17:16)+noise(day,key+7)*2)}
 }
-export type LocalPerson={p:number;q:number;fraction:number;key:number;age:number;sick:boolean;role:string;inside?:number;elapsed:number}
+export type LocalPerson={p:number;q:number;fraction:number;key:number;age:number;sick:boolean;role:string;inside?:number;elapsed:number;survey?:number}
+export function fieldDay(s:Society,town:number){
+  const r=s.civic?.regions[town]
+  return !!r&&s.day%30===town&&s.counts[town].event==='平年'&&specialist(r,'测绘员')>=0
+}
+function surveyTrip(w:SocietyWorld,map:Network,home:number,key:number,hour:number){
+  const s=w.society,plans=plansFor(s),id='survey/'+s.day+'/'+key+'/'+home
+  if(!plans.has(id))plans.set(id,{out:fieldVisit(map,home,key,s.day,'测绘员'),start:8,end:19,purpose:'野外考察',move:false})
+  const route=plans.get(id)!.out
+  if(!route.length||hour<8||hour>19)return
+  const closed=closures(w.events)
+  const elapsed=Math.min(hour-8,19-hour)*3600,stop=closed.length?route.findIndex(p=>closed.some(e=>e.p===p)):-1
+  const end=stop<0?route.length-1:Math.max(0,stop-1)
+  const u=Math.min(end,elapsed/travel.stepSeconds),j=Math.floor(u)
+  return {p:route[j],q:route[Math.min(j+1,end)],fraction:u-j,elapsed:elapsed-end*travel.stepSeconds,survey:route[route.length-1]}
+}
 function commute(a:number[],b:number[],duration:number){
   const common=sharedStreet(a,b),turn=a.length-1-common
   const last=turn+b.length-1-common,step=Math.max(0,duration)*3600/travel.stepSeconds
@@ -296,6 +322,10 @@ export function localTravelers(w:SocietyWorld,town:number,interiors=false){
       continue
     }
     const job=sick?{kind:'医院',p:facility(plan,count,'医院')??facility(plan,count,'诊所')}:assignment(map,s,town,role,key)
+    if(role==='测绘员'&&!sick&&fieldDay(s,town)){
+      const trip=surveyTrip(w,map,home,key,hour)
+      if(trip){walkers.push({...trip,key,age,sick,role});continue}
+    }
     const hours=shift(s.day,key,job.kind)
     const duration=hours?Math.min(hour-hours.start,hours.end-hour):-1
     if(age<6||role==='待业居民'||count.event==='洪水'||duration<0||festival&&!sick||job.p===undefined&&(sick||role==='学生'||role==='教师')){
@@ -351,7 +381,8 @@ function schedule(w:SocietyWorld,id:number,festival:boolean):Journey{
         purpose:'爱好 · '+pref.hobby,move:false,indoors:true}
     }
   }
-  if(visitors.includes(role)&&draw<travel.remoteChance){
+  const tech=s.civic?.regions[from].tech??0
+  if((visitors.includes(role)||role==='测绘员')&&draw<travel.remoteChance+tech*.025){
     const out=fieldVisit(map,home,id,s.day,role)
     if(out.length)return {out,start,purpose:staff.includes(role)?'生态巡护':'野外考察',move:false,indoors:sightAt.has(out[out.length-1])}
   }
@@ -382,17 +413,23 @@ export function resident(w:SocietyWorld,id:number){
   const map=civilization(w.seed),{hour,festival}=calendar(w),s=w.society
   const person=profile(s,id)
   const ride=s.civic?.lines.find(line=>line.riders.includes(person.key))
-  if(ride)return {id,...person,town:s.homes[id],home:residence(map,s.homes[id],id),...position(w,map,ride),inside:undefined,elapsed:0,task:'乘车迁居',out:[] as number[]}
+  const arrival=s.civic?.arrivals[person.key]
+  if(ride||arrival!==undefined&&w.time-arrival<hourMs){
+    const town=s.homes[id],home=residence(map,town,id),stop=[map.towns[town].p]
+    const road=map.layout.districts[town].paths.get(home)??walk(map,stop[0],home)
+    const base={id,...person,town,home,inside:undefined,elapsed:0,out:[] as number[]}
+    if(ride&&ride.depart<=w.time)return {...base,...position(w,map,ride),task:ride.foot?'结伴徒步迁居':'乘车迁居'}
+    if(road.length&&ride)return {...base,...commute(road,stop,1-(ride.depart-w.time)/hourMs),task:'前往集结点'}
+    if(road.length&&arrival!==undefined)return {...base,...commute(stop,road,(w.time-arrival)/hourMs),task:'前往新家'}
+  }
   const duty=dutyAt(w.events,person.key,w.time)
   if(duty&&person.alive&&!person.sick)return {id,...person,town:s.homes[id],home:residence(map,s.homes[id],id),...duty}
   const friend=profile(s,(id+1)%neighbors.length)
   const key=[w.seed,s.day,w.events?.revision,closures(w.events).map(e=>e.start+'-'+e.p),id,person.key,person.role,person.alive,person.sick,friend.key,friend.alive,friend.sick,
     s.counts[s.homes[id]].city?.levels.length,s.homes[id],s.homes[(id+1)%neighbors.length],s.moving?.to,s.moving?.id,
     s.counts[s.homes[id]].event,!!festival,s.bonds[id]>=8].join('/')
-  let plans=schedules.get(s)
-  if(!plans)schedules.set(s,plans=new Map())
+  const plans=plansFor(s)
   if(!plans.has(key)){
-    if(plans.size>=96)plans.delete(plans.keys().next().value!)
     plans.set(key,schedule(w,id,!!festival))
   }
   const {out,start,end=20.5,purpose,move,indoors}=plans.get(key)!

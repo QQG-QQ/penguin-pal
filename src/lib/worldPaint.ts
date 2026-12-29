@@ -9,7 +9,7 @@ import {fleet,infrastructure} from './worldVehicleArt'
 import {eventPoint,eventRegion,marin,type Kind} from './worldEventData'
 import {inMarin} from './worldEarth'
 import {civilization,locality,projectSite} from './worldCivilization'
-import {localTravelers,resident} from './worldSociety'
+import {fieldDay,localTravelers,resident} from './worldSociety'
 import {cityTile,offsets,type District} from './worldTown'
 import {rules} from './worldClimate'
 import {buildings,overgrown,projectModel} from './worldBuildings'
@@ -547,9 +547,11 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   const map=civilization(w.seed)
   const walkers:ReturnType<typeof localTravelers>=[]
   const colors=new Map<number,string>()
-  for(let i=0;i<map.towns.length;i++)if(visible(map.towns[i].p)){
-    settlement(r,w,i,t,ctx)
-    const locals=localTravelers(w,i)
+  for(let i=0;i<map.towns.length;i++){
+    const inView=visible(map.towns[i].p)
+    if(!inView&&!fieldDay(w.society,i)&&!w.society.civic?.lines.some(l=>l.foot&&l.from===i))continue
+    if(inView)settlement(r,w,i,t,ctx)
+    const locals=localTravelers(w,i).filter(a=>inView||visible(a.p))
     for(const a of locals)colors.set(a.key,culture(map,i).tint)
     walkers.push(...locals)
   }
@@ -571,7 +573,7 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
     colors.set(a.key,culture(map,a.town).tint)
     if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
   }
-  const aboard=new Set(w.society.civic?.lines.filter(l=>l.depart<=w.time).flatMap(l=>l.riders))
+  const aboard=new Set(w.society.civic?.lines.filter(l=>!l.foot&&l.depart<=w.time).flatMap(l=>l.riders))
   const standing=new Map<number,number>()
   for(const {p,q,fraction,age,key,sick,role} of walkers){
     if(aboard.has(key))continue

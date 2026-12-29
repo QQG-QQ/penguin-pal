@@ -48,7 +48,7 @@ function identities(s:Society,map:Network){
 function buildings(map:Network,s:Society,i:number){
   const b=s.civic!,r=b.regions[i],c=s.counts[i],plan=map.layout.districts[i]
   r.budget=Math.floor(b.cash[office(i)]*.15)
-  const adverse=Number(c.stores<20)+Number(c.event==='洪水'||c.event==='干旱')+Number(r.demand>3)+Number(r.outages>=2)
+  const adverse=Number((r.food?.pressure??0)>=15)+Number(c.event==='洪水'||c.event==='干旱')+Number(r.demand>3)+Number(r.outages>=2)
   r.stress=Math.max(0,Math.min(24,r.stress+(adverse?adverse:-1)))
   const n=c.city!.levels.length
   const limit=c.people?Math.max(0,n-8):n
@@ -130,12 +130,17 @@ function expandOutpost(map:Network,s:Society,site:Civic['settlements'][number]){
 }
 function settle(map:Network,s:Society,i:number,year:number){
   const b=s.civic!,c=s.counts[i],r=b.regions[i]
-  if(c.people<map.towns[i].capacity*.85||c.stores<65||r.stress||b.settlements.some(v=>v.town===i))return
+  const surveyed=r.tech>=4&&!!r.industry?.surveys
+  if(c.people<map.towns[i].capacity*(surveyed?.75:.85)||c.stores<65||r.stress||b.settlements.some(v=>v.town===i))return
   const road=b.roads.map(j=>map.links[j]).find(l=>l.a===i||l.b===i)
-  const branch=road?.route.find(q=>{
+  const branch=road?.route.slice().sort((a,d)=>{
+    if(!surveyed)return 0
+    const sites=r.industry!.sites
+    return Math.min(...sites.map(p=>distance(p,a)))-Math.min(...sites.map(p=>distance(p,d)))
+  }).find(q=>{
     if(terrain(map.seed,q)!=='grass'||!openLand(map.seed,q)||map.towns.some(t=>distance(q,t.p)<26))return false
     const cell=environment(map.seed,xOf(q),yOf(q))
-    return cell.groundwater>.35&&cell.height<8&&!b.settlements.some(v=>distance(q,v.p)<20)
+    return cell.groundwater>(surveyed?.3:.35)&&cell.height<8&&!b.settlements.some(v=>distance(q,v.p)<20)
   })
   if(branch===undefined||b.cash[office(i)]<30)return
   const plot=[-6*cols,7,-7,6*cols].map(d=>branch+d).find(p=>distance(p,branch)<=7&&yard(map,p,[]))
@@ -173,7 +178,8 @@ export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weathe
   const season=Math.floor(((date.getUTCMonth()+10)%12)/3)
   basinDay(map,s,season,events,weather)
   financeDay(s)
-  for(const i of s.counts.keys()){
+  for(let j=0;j<s.counts.length;j++){
+    const i=(s.day+j)%s.counts.length
     produceDay(map,s,i,season,monthly)
     governance(map,s,i)
     if(monthly){

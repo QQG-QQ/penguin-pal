@@ -46,7 +46,7 @@ function potential(c:Cell,seed:number){
   const wildlife=(inhabitants.get(c.habitat)??[]).some(a=>suitable(a,c,1))?grazers:0
   const resource=unitInterval(.55*soils+.22*c.cover+.18*ore+.16*wildlife)
   const score=.25*water+.21*access+.18*climate+.23*resource+.13*coast-.004*runoff
-  return {p,score,harbor:coast>.15,water,resource,soils,ore}
+  return {p,score,harbor:coast>.15,water,fresh,resource,soils,ore}
 }
 type Site=NonNullable<ReturnType<typeof potential>>
 export type Town=Site&{name:string;lots:number[];capacity:number;market:number}
@@ -258,7 +258,8 @@ export function livingHabitat(seed:number,read:Sample){
         const gain=(zone===1?recovery:0)+green*.35-damage/150-pollution
         const patch=w.society.civic?.basins?.[regionOf(tile(x,y))]
         const canopy=farm?.74:c.cover*(1-.75*density)+green*.25+(patch?(patch.plants[0]-35)/240:0)
-        return {...c,flowers:!!patch&&patch.plants[4]>=25&&c.cover>.25,...food,human:density*(1-green),farm,recovery:Math.max(-.9,gain),cover:unitInterval(canopy*root)}
+        const depleted=patch?.game===undefined?0:Math.max(0,1-patch.game/12)*.45
+        return {...c,flowers:!!patch&&patch.plants[4]>=25&&c.cover>.25,...food,human:density*(1-green),farm,recovery:Math.max(-.9,gain-depleted),cover:unitInterval(canopy*root)}
       })
     }
     return animals(w,bounds)

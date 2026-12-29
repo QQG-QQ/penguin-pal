@@ -30,8 +30,8 @@ export function pair(w:World,people:LocalPerson[],marry:boolean){
 }
 const roles:Partial<Record<Kind,string[]>>={
   rescue:['医生','草药师','护林员','救援员','警察'],care:['医生','草药师'],repair:['木匠','铁匠','矿工','工人'],
-  fire:['护林员','救援员','环保员'],birds:['护林员','科研员'],research:['科研员','摄影师'],dispute:['调解员','律师','商人','教师'],
-  build:['木匠','铁匠','工人'],shortage:['商人','船长'],flood:['摆渡人','护林员'],drought:['农户','牧场主']
+  fire:['护林员','救援员','环保员'],birds:['护林员','科研员'],research:['科研员','研究员','测绘员','摄影师'],dispute:['调解员','律师','商人','教师'],
+  build:['木匠','铁匠','工人'],shortage:['商人','船长','采购员'],flood:['摆渡人','护林员','水利员'],drought:['农户','牧场主','农艺师','水利员']
 }
 function response(e:Incident,a:LocalPerson){
   if(e.people.includes(a.key))return e.kind==='opening'?'开门迎客':e.kind==='wedding'?'参加婚礼':'赴约'

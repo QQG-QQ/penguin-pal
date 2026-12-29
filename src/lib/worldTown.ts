@@ -293,6 +293,14 @@ function planDistrict(t:Town,id:number,layout:Layout,land:Set<number>,seed:numbe
   }
   const plan={...core,parcels,homes,projects,paths:net.routes,arable:farmland(t,plots,net,seed)}
   const annexes=extensions(net,plan,plots,t,seed)
+  // Fit smaller plots around existing streets without displacing saved buildings.
+  for(const p of land){
+    if(plan.arable.size>=56)break
+    if(distance(t.p,p)<6)continue
+    const field=[p,p+1,p+cols,p+cols+1]
+    if(field.some(q=>!land.has(q)||net.grid.has(q)||plan.arable.has(q)||!buildable(q)||terrain(seed,q)!=='grass'||!connected(p,q)))continue
+    for(const q of field)plan.arable.set(q,Math.floor(plan.arable.size/4))
+  }
   const blocks=homes.length+annexes.filter(a=>a.kind==='民居').length
   if(id)t.capacity=Math.min(t.capacity,Math.max(12,blocks*planning.peoplePerBlock))
   return {...plan,annexes}
@@ -346,6 +354,7 @@ export function validCity(city:City,plan:District){
     city.site<=city.levels.length&&(city.levels[city.site]??0)<3
 }
 function operatingSite(plan:District,c:Census,kind:string){
+  if(!c.people)return
   const n=(c.city?.levels.length??0)-(c.vacant??0)
   const i=plan.parcels.findIndex(a=>a.kind===kind)
   if(i>=0)return i<n?{p:plan.parcels[i].p,index:i}:undefined

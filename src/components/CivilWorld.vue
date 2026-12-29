@@ -3,7 +3,9 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import type {Feedback} from '../lib/worldLife'
 import {civilization} from '../lib/worldCivilization'
-import {firm,office,products,sectors,stock} from '../lib/worldLedger'
+import {availableFood,firm,foodReserve,office,products,sectors,stock} from '../lib/worldLedger'
+import {researchCost,trades} from '../lib/worldTrades'
+import {rules} from '../lib/worldClimate'
 import {regimes,laws,stages} from '../lib/worldLaw'
 import {modes,position} from '../lib/worldTransit'
 import {varieties,recipes} from '../lib/worldProduction'
@@ -17,6 +19,14 @@ const map=computed(()=>civilization(props.world.seed))
 const b=computed(()=>props.world.society.civic)
 const area=ref(0)
 const region=computed(()=>b.value?.regions[area.value])
+const food=computed(()=>region.value?.food)
+const industry=computed(()=>region.value?.industry)
+const count=computed(()=>props.world.society.counts[area.value])
+const jobs=computed(()=>trades.flatMap((t,j)=>{
+  const a=industry.value
+  if(!a||a.demand[j]<2)return []
+  return [{name:t.name,worker:a.staff[j],shrinking:a.demand[j]<4}]
+}))
 const tradition=computed(()=>culture(map.value,area.value))
 const debug=import.meta.env.DEV
 const accounts=(key:string)=>{
@@ -47,6 +57,31 @@ function change(i:number){
       <span>财政<b>{{b.cash[office(area)]}}</b></span>
       <span>在途<b>{{b.lines.filter(l=>l.to===area).length}} 班</b></span>
     </div>
+    <details open>
+      <summary>口粮与人口 · {{count.people}} 人</summary>
+      <p v-if="!count.people">聚落已废弃，原址和旧屋保留。</p>
+      <template v-else>
+        <p>可食用 {{availableFood(world.society,area)}} 份 · {{rules.food.reserveDays}} 日储备目标 {{foodReserve(world.society,area)}} 份</p>
+        <p v-if="food">本轮应供 {{food.due}} 份 · 缺 {{region.demand}} 份 · {{food.pressure>=rules.food.evacuate?'持续缺粮，寻找迁居地':food.pressure?'供应紧张':'供给稳定'}}</p>
+      </template>
+      <small v-if="food">累计采集 {{food.gathered}} · 捕鱼 {{food.fished}} · 狩猎 {{food.hunted}} · 运入粮食 {{food.imports}} · 救济 {{food.aid}} 份 · 迁出 {{food.departed}} 人</small>
+    </details>
+    <details>
+      <summary>技术与分工 · {{region.tech}} 级</summary>
+      <template v-if="industry">
+        <p>{{region.tech===10?'已达当前技术上限':'研究积累 '+industry.study+' / '+researchCost(region.tech)}} · 野外考察 {{industry.surveys}} 次</p>
+        <small v-if="region.tech>=7&&region.tech<10">下一级需要研究人员或科研站，累计考察至少 {{(region.tech-6)*3}} 处。</small>
+        <p>累计制具 {{industry.tools}} 件 · 外购到站 {{industry.bought}} 件</p>
+        <button v-if="industry.sites.length" @click="emit('look',industry.sites[industry.sites.length-1])">查看最近考察地 ↗</button>
+        <p v-if="!jobs.length">目前由各行业兼任，尚无稳定的专业岗位。</p>
+        <div v-for="job in jobs" :key="job.name" class="line">
+          <b>{{job.name}} · {{job.worker<0?'待招聘':personName(job.worker)}}</b>
+          <small v-if="job.shrinking">当地需求正在减少</small>
+        </div>
+        <small v-for="(entry,j) in industry.last" :key="j">{{entry}}</small>
+      </template>
+      <p v-else>首轮行业统计尚未完成。</p>
+    </details>
     <details>
       <summary>风土与生活 · {{tradition.dialect}}</summary>
       <p>「{{tradition.greeting}}」 · {{tradition.cloth}}衣物 · {{tradition.dish}}</p>
@@ -79,8 +114,8 @@ function change(i:number){
       <p v-if="!b.lines.some(l=>l.from===area||l.to===area)">目前没有在途班次。</p>
       <button v-for="line in b.lines.filter(l=>l.from===area||l.to===area)" :key="line.id"
         @click="emit('look',position(world,map,line).p)">
-        <b>{{modes[line.mode].name}} · {{map.towns[line.from].name}} → {{map.towns[line.to].name}} ↗</b>
-        <small>{{timeLabel(line.depart)}} 发车 · {{line.held?'暂停':line.depart>world.time?'候车中':Math.floor(line.elapsed*100/line.duration)+'%'}}
+        <b>{{line.foot?'徒步迁居':modes[line.mode].name}} · {{map.towns[line.from].name}} → {{map.towns[line.to].name}} ↗</b>
+        <small>{{timeLabel(line.depart)}} 出发 · {{line.held?'暂停':line.depart>world.time?'集结中':Math.floor(line.elapsed*100/line.duration)+'%'}}
           · {{line.riders.length+Number(world.job.ride===line.id)}} / {{line.seats}} 人</small>
         <small>{{Object.entries(line.cargo).map(([k,n])=>k+' '+n).join('、')||'无货'}} · 邮件 {{line.mail.length+line.letters}}</small>
       </button>

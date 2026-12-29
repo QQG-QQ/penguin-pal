@@ -3,6 +3,7 @@ export const rules={
   climate:{windX:1,windY:.26,rainShadow:.54,lapse:1.14,stream:89,lake:145},
   settlement:{minimumScore:.56,separation:42,limit:8,well:.62,urban:.68,town:.32,rural:.065},
   economy:{moveRate:.028,history:180,catchup:730,conservation:.32},
+  food:{reserveDays:7,evacuate:60,maxPressure:180,breedingStock:5},
   planning:{radius:25,maxRadius:39,peoplePerBlock:8,limit:48,reserve:6,dailyCost:1,dailyWork:12,minimumStores:34,upgradeStores:96},
   population:{yearDays:365.2425,adult:18,retire:65,annualBirths:.025,illness:.002,limit:1800,memorials:80},
   travel:{stepSeconds:36,remoteChance:.16,tradeChance:.55,campMinutes:14,flightMinutes:2,encounterRadius:3}

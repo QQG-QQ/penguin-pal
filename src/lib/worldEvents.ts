@@ -12,8 +12,9 @@ import {arrived,disband,dispatch,rememberCrew} from './worldEventPeople'
 import {candidates,coolKey,intensity,type Candidate} from './worldEventRules'
 import {distance,noise,path,terrain,wet} from './worldMap'
 import {relay,spread} from './worldNews'
-import {progressSociety,resident} from './worldSociety'
+import {fieldDay,localTravelers,progressSociety,resident} from './worldSociety'
 import {experience} from './worldCommunity'
+import {discovery} from './worldTrades'
 import {service} from './worldTown'
 
 function nextHour(at:number){
@@ -96,7 +97,6 @@ function start(w:World,e:Incident){
   if(grid&&grid.houses>=95)grid.power=grid.signal=false
   if(loss)b.habitat[i]=Math.min(95,b.habitat[i]+loss*strength)
   if(loss||kind==='closure'||kind==='birds'||kind==='bloom')b.revision++
-  if(kind==='shortage')stores(w,town,-9*strength)
   dispatch(w,e)
   if(kind==='opening'&&e.crew.some(d=>d.key===e.people[0]))b.cool[coolKey(kind,e.p,town)]=Number.MAX_SAFE_INTEGER
 }
@@ -131,7 +131,9 @@ function relief(w:World,e:Incident,power:number){
   const b=w.society.civic
   if(!power||!b)return '物资仍然紧张'
   const stock=b.lines.filter(l=>l.to===e.town).reduce((n,l)=>n+(l.cargo.粮食??0),0)
-  return stock?'运输途中还有 '+stock+' 份粮食':'货道未通，等待补给'
+  const r=b.regions[e.town]
+  if(r?.food&&!r.demand&&r.food.due)return '本轮口粮已配齐'
+  return stock?'运输途中还有 '+stock+' 份粮食':'当地筹粮，等待补给'
 }
 function outcome(w:World,e:Incident){
   const b=w.events!,s=w.society,c=s.counts[e.town],power=rememberCrew(w,e)
@@ -200,7 +202,11 @@ function outcome(w:World,e:Incident){
       if(!arrived(w,e).some(d=>d.key===e.people[0]))return '经营者未能到店'
       return '开门营业'
     case 'market':return '摊主收市，库存按成交结算'
-    case 'research':return power?'研究站留下了样本记录':'调查延期'
+    case 'research':{
+      const scientist=arrived(w,e).find(d=>d.role==='科研员'||d.role==='研究员')
+      if(!scientist||!s.civic)return '调查延期'
+      return discovery(s,town,e.p,scientist.key)?'研究站留下了样本记录':'已有记录，完成复核'
+    }
     default:return e.detail
   }
 }
@@ -267,6 +273,17 @@ function recover(w:World){
   })
   for(const k of Object.keys(b.cool))if(b.cool[k]<=w.time)delete b.cool[k]
 }
+function surveys(w:World,people:ReturnType<typeof resident>[]){
+  for(const a of people){
+    if(a.alive&&!a.sick&&(a.task==='生态巡护'||a.task==='野外考察')&&a.p===a.out[a.out.length-1])
+      discovery(w.society,a.town,a.p,a.key)
+  }
+  for(const i of w.society.counts.keys()){
+    if(!fieldDay(w.society,i))continue
+    const a=localTravelers(w,i).find(a=>a.survey===a.p)
+    if(a)discovery(w.society,i,a.p,a.key)
+  }
+}
 function hourly(w:World,personal:boolean){
   const b=w.events!,{hour}=calendar(w)
   b.next=nextHour(w.time)
@@ -281,6 +298,7 @@ function hourly(w:World,personal:boolean){
     transportHour(w,civilization(w.seed))
     if(hour%6===0||hour===15||hour===21){
       const people=w.society.homes.map((_,id)=>resident(w,id))
+      if(hour===15)surveys(w,people)
       if(hour%6===0)localNews(w,people)
       if(hour===12||hour===15||hour===21)experience(w,people)
     }
