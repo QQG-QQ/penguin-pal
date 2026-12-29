@@ -267,7 +267,9 @@ pub fn chat(
     automatic: bool,
     more: bool,
 ) -> Result<(Value, Inference), String> {
-    if automatic && background_blocked() {
+    if automatic && (if action == "biliImpression" {
+        memory_pressure() || PAUSED.load(Ordering::Acquire)
+    } else { background_blocked() }) {
         return Err("后台任务已暂停".into());
     }
     let guard = take(&INFERENCE)?;

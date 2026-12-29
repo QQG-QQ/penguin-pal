@@ -12,6 +12,14 @@ pub(super) fn check(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn model_block(root: &Path, llm: &crate::companion_llm::LlmConfig) -> &'static str {
+    if llm.provider == "ollama" {
+        if llm.local_model.starts_with("strata:") { return "当前本地引擎暂不支持观影"; }
+        return "";
+    }
+    if root.join("bili-cloud").is_file() { "" } else { "请先允许云端观影，或选择本机 Ollama" }
+}
+
 async fn get(root: &Path, client: &Client, url: Url, limit: usize) -> Result<Vec<u8>, String> {
     check(root)?;
     let mut response = client
@@ -57,19 +65,22 @@ pub async fn handle(
     data: Value,
     login: &auth::Login,
 ) -> Result<Value, String> {
-    let marker = root.join("bili-enabled");
+    let cloud = matches!(action, "biliCloud" | "biliCloudSet");
+    let marker = root.join(if cloud { "bili-cloud" } else { "bili-enabled" });
     match action {
         "biliBlock" => {
             check(root)?;
             return Ok(json!(if crate::local_ai::memory_pressure() {
                 "可用内存不足，暂停观影"
-            } else {
+            } else if data == false {
                 ""
+            } else {
+                model_block(root, &crate::companion_llm::load(root))
             }));
         }
         "biliReady" => return check(root).map(|_| json!(true)),
-        "biliStatus" => return Ok(json!(marker.is_file())),
-        "biliSet" => {
+        "biliStatus" | "biliCloud" => return Ok(json!(marker.is_file())),
+        "biliSet" | "biliCloudSet" => {
             if data.as_bool().ok_or("浏览开关无效")? {
                 fs::write(marker, b"1").map_err(|_| "无法开启浏览")?;
             } else if marker.try_exists().map_err(|_| "无法读取开关")? {
@@ -115,6 +126,28 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cloud_viewing_requires_separate_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let login = auth::Login::default();
+        let mut llm = crate::companion_llm::LlmConfig::default();
+        tauri::async_runtime::block_on(async {
+            handle(root, "biliSet", json!(true), &login).await.unwrap();
+            for provider in ["codex", "deepseek"] {
+                llm.provider = provider.into();
+                assert!(!model_block(root, &llm).is_empty());
+                handle(root, "biliCloudSet", json!(true), &login).await.unwrap();
+                assert_eq!(model_block(root, &llm), "");
+                handle(root, "biliCloudSet", json!(false), &login).await.unwrap();
+                assert!(!model_block(root, &llm).is_empty());
+            }
+            llm.provider = "ollama".into();
+            assert_eq!(model_block(root, &llm), "");
+            assert!(root.join("bili-enabled").is_file());
+        });
+    }
+
     #[test]
     #[ignore = "requires anonymous public Bilibili access"]
     fn public_clip() {

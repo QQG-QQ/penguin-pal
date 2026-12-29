@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
-import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,foregroundChat,continuing,restoreWatch} from './lib/companionBili'
+import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,viewingBlock,continuing,restoreWatch} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
@@ -57,24 +57,11 @@ async function browseTick(){
   browseClock.value=Date.now()
   if(!view||previewGreeting.value||!browsing.value)return
   restoreWatch(view.document.petId)
-  function reason(){
-    const gate=chatGate(),latest=syncView.value
-    if(disposed||!latest||latest.document.petId!==view?.document.petId)return '桌宠状态已变化'
-    if(continuing.value?.pet===latest.document.petId){
-      if(latest.document.brain?.config?.moodEnabled===false)return '心情已关闭'
-      if(chatOpen.value||gate.busy||gate.working)return '等待前台任务结束后续看'
-      if(safeMode.value||gate.fullscreen)return '安全模式或全屏结束后续看'
-      return ''
-    }
-    if(paused(latest.document,new Date().getHours()))return '当前不在观影时段或心情已关闭'
-    if(!gate.visible||gate.fullscreen)return '桌宠隐藏或全屏中'
-    if(safeMode.value||state.value.preferences.quiet)return '安全模式或安静陪伴中'
-    if(menu.value||chatOpen.value)return '关闭面板后可自动观看'
-    if(gate.busy||gate.working||gate.scene!=='idle'||musicScene.value.showing||context.value==='video')return '等待桌面空闲'
-    return ''
-  }
-  blockReason.value=await checkBlock()||reason()
-  if(!blockReason.value)await browse(view,()=>!reason())
+  const samePet=()=>!disposed&&syncView.value?.document.petId===view.document.petId
+  const resume=continuing.value?.pet===view.document.petId
+  const scheduleBlock=!resume&&paused(view.document,new Date().getHours())?'当前不在观影时段或心情已关闭':''
+  blockReason.value=viewingBlock.value||scheduleBlock||await checkBlock()
+  if(!blockReason.value&&samePet())await browse(view,samePet)
 }
 async function chatTick(){if(!native||disposed||previewGreeting.value)return;try{receiveChat(await invoke<ChatView>('companion_chat',{action:'tick',payload:chatGate()}))}catch{/* Manual chat shows connection errors. */}}
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
@@ -597,7 +584,9 @@ async function frame(){
 async function tick(){await frame();if(!disposed)tickTimer=window.setTimeout(()=>{void tick()},frameDelay(!visible.value||hiddenForFullscreen.value||dockHidden.value,dragging.value||airborne.value||activity.value==='walk'||!!attached||musicScene.value.showing,activity.value!=='idle'||busy.value))}
 async function pollTick(){await poll();if(!disposed)pollTimer=window.setTimeout(()=>{void pollTick()},visible.value?1000:2500)}
 function motionChanged(e:MediaQueryListEvent){reduce.value=e.matches}
-watch(chatOpen,open=>{foregroundChat.value=open})
+watch([fullscreen,visible],([full,shown])=>{
+  viewingBlock.value=full?'全屏应用中，暂停观影':!shown?'桌宠已隐藏，暂停观影':''
+},{immediate:true})
 onMounted(async()=>{
   motionQuery=window.matchMedia('(prefers-reduced-motion: reduce)');motionQuery.addEventListener('change',motionChanged)
   try{

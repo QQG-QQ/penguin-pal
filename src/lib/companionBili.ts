@@ -27,7 +27,7 @@ export async function setBrowsing(value?:boolean){
     const enabled=await call<boolean>(value===undefined?'biliStatus':'biliSet',value)
     if(token!==session)return
     browsing.value=enabled
-    browseNote.value=enabled?'等空闲时挑一段视频':'已关闭'
+    browseNote.value=enabled?'按计划挑选视频':'已关闭'
   }catch(e){browseNote.value=String(e)}
   finally{savingBrowse.value=false}
 }
@@ -71,7 +71,6 @@ export function saveSettings(){
   localStorage.setItem(settingsKey,JSON.stringify(preferences.value))
   hours.value=readHours(hours.value)
   localStorage.setItem(hoursKey,JSON.stringify(hours.value))
-  session++
 }
 export function gapMinutes(start:number,end:number,perDay:number){
   const awake=(start-end+24)%24||24
@@ -93,8 +92,8 @@ function readHours(raw?:{from?:number;to?:number}){
 export const hours=ref(readHours())
 type Entry={at:number;status:'播放失败'|'已分析'|'已看分镜'|'中断'|'浏览';note:string;clip?:Picked;frames?:number;summary?:string;thought?:string;learned?:string}
 type Progress={end:number;total:number;decoded:number;frames:number;parts:number;captions:number;speech:number;story:string;notes:string[]}
-type Picked=Clip&{topic:string;at:number;progress?:Progress;manual?:boolean;after?:number}
-export const progress=ref(''),foregroundChat=ref(false),watchPaused=ref(false)
+type Picked=Clip&{topic:string;at:number;progress?:Progress;manual?:boolean;autoResume?:boolean;after?:number}
+export const progress=ref(''),viewingBlock=ref(''),watchPaused=ref(false)
 export function pauseWatch(){
   watchPaused.value=!watchPaused.value
   localStorage.setItem('penguin-bili-paused',watchPaused.value?'1':'0')
@@ -200,7 +199,7 @@ export function schedule(doc:SyncView['document'],now=clock.value){
   if(doc.brain?.config?.moodEnabled===false)return '心情已关闭'
   if(continuing.value?.pet===doc.petId){
     if(continuing.value.after>now)return '等待重试 · '+new Date(continuing.value.after).toLocaleTimeString()
-    return blockReason.value||'前台空闲后自动续看，约每 15 秒检查一次'
+    return blockReason.value||'条件恢复后自动续看，约每 15 秒检查一次'
   }
   const {perDay,videos}=preferences.value
   if(!perDay)return '每日浏览次数为 0，自动浏览已暂停'
@@ -215,12 +214,12 @@ export function schedule(doc:SyncView['document'],now=clock.value){
     if(next.getHours()>=hours.value.from)next.setDate(next.getDate()+1)
     next.setHours(hours.value.from,0,0,0)
   }
-  const when=next.getTime()===now?'空闲即可开始':next.toLocaleString()
+  const when=next.getTime()===now?'现在可开始':next.toLocaleString()
   return [blockReason.value,limit?'今日额度已用完':'',videos?'自动观影':'仅浏览列表','下次机会 · '+when].filter(Boolean).join(' · ')
 }
 
 export async function checkBlock(){
-  try{return await call<string>('biliBlock')||''}catch(e){return String(e)}
+  try{return await call<string>('biliBlock',preferences.value.videos?null:false)||''}catch(e){return String(e)}
 }
 
 // Keep titles and model prose out of synced conversation history, tool plans and cloud requests.
@@ -237,8 +236,18 @@ export function recall(id:string,input:string){
   const pending=state.queue.find(v=>v.progress)
   const prefix=pending?.progress&&!/昨天|今天/.test(q)?'《'+pending.title+'》还没看完，'+label(pending.progress)+'。\n':''
   if(!rows.length)return prefix|| '这段时间没有可核实的 B 站观影记录。'+(state.queue.length?'目前有 '+state.queue.length+' 条候选，还没看完。':'')
-  return prefix+'我根据关键帧和可用的文字分析。旧版抽样记录不代表看完。最近的记录有\n'+rows.slice(0,5).map(e=>
+  return prefix+'我根据可用的画面、字幕或听写分析。旧版抽样记录不代表看完。最近的记录有\n'+rows.slice(0,5).map(e=>
     [new Date(e.at).toLocaleString()+' 《'+e.clip!.title+'》',e.clip!.creator,e.clip!.id,e.note,e.summary,e.thought,e.learned].filter(Boolean).join(' · ')).join('\n')
+}
+
+async function analyzeSegment(active:()=>boolean,payload:object){
+  while(active()){
+    const result=await call<Impression|{deferred:true;reason?:string;busy?:boolean}|null>('biliImpression',payload)
+    if(!result||!('deferred' in result))return result
+    if(!result.busy)throw Error(result.reason||'观影暂停，等待模型空闲')
+    browseNote.value='等待当前模型任务结束'
+  }
+  throw Error('已暂停，下次从最近完成的分段续看')
 }
 
 async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,manual:boolean,save:()=>void){
@@ -274,16 +283,16 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
     const block=await checkBlock()
     if(block)throw Error(block)
     guard()
-    browseNote.value='本机视觉分析 · '+span+' · '+source
+    browseNote.value='分析视频 · '+span+' · '+source
     const last=video.end===video.total
-    const opinion=await call<Impression|{deferred:true;reason?:string}|null>('biliImpression',{
-      subtitles,manual,title:clip.title,story:p.story,last,
+    const opinion=await analyzeSegment(active,{
+      subtitles,manual,model:doc.brain?.config?.model,title:clip.title,story:p.story,last,
       previous:previous?previous.stance+' '+localThought(doc,previous.reason):'',
       image,personality:doc.pet.personality,topic:clip.topic+'，画面节奏'+pace
     })
-    if(opinion&&'deferred' in opinion)throw Error(opinion.reason||'观影暂停，等待模型空闲')
-    if(!opinion?.vision)throw Error('完整观影需要本机 Ollama 视觉模型')
-    if(!opinion.summary?.trim())throw Error('未取得有依据的分段摘要，稍后重试')
+    guard()
+    if(!opinion?.vision&&!subtitles.trim())throw Error('当前模型需要字幕或清晰语音，本段未计入进度')
+    if(!opinion?.summary?.trim())throw Error('未取得有依据的分段摘要，稍后重试')
     await call('biliReady')
     guard()
     const next:Progress={end:video.end,total:video.total,decoded:p.decoded+decoded,frames:p.frames+frames,
@@ -296,7 +305,7 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
     const feeling=opinion.feeling
     const change=reflect(previous,opinion,clip.id)
     const reason=['B站片段',clip.topic,pace,feeling,change].filter(Boolean).join(' · ')
-    const note='当前分 P 全程分析 · '+label(next)+' · 解码 '+next.decoded+' 帧 · 提取 '+next.frames+' 个关键帧 · '+feeling
+    const note='当前分 P 全程分析 · ' + (opinion.vision?'末段含画面':'末段依据文字')+' · '+label(next)+' · 解码 '+next.decoded+' 帧 · 提取 '+next.frames+' 个关键帧 · '+feeling
     const entry:Entry={at:Date.now(),clip,status:'已分析',frames:next.frames,note,
       summary:opinion.story||next.story,thought:opinion.thought,learned:opinion.learned}
     return {entry,reason,change,feeling}
@@ -305,9 +314,10 @@ async function watchOne(clip:Picked,doc:SyncView['document'],active:()=>boolean,
 
 export async function browse(view:SyncView,available:()=>boolean,manual=false){
   if(!browsing.value||watchPaused.value||watching.value||!available())return
+  if(viewingBlock.value){browseNote.value=viewingBlock.value;return}
   if(!manual)restoreWatch(view.document.petId)
   const doc=view.document,token=session,key='penguin-bili-'+doc.petId
-  const active=()=>token===session&&browsing.value&&!foregroundChat.value&&available()
+  const active=()=>token===session&&browsing.value&&!viewingBlock.value&&available()
   const pref=settings(preferences.value)
   watching.value=true
   try{
@@ -328,7 +338,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       const index=state.queue.findIndex(v=>v.id===resume.id)
       if(index<0||!pref.videos){continuing.value=undefined;return}
       if(index>0)state.queue.unshift(...state.queue.splice(index,1))
-      if(now<resume.after||foregroundChat.value)return
+      if(now<resume.after)return
     }
     if(manual||resume){
       if(!pref.videos){browseNote.value='每日观看设为 0，仅浏览列表';return}
@@ -412,7 +422,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
       if(!active())throw Error('暂停观看')
       state.queue.shift()
       state.seen=[clip.id,...state.seen].slice(0,40)
-      if(!manual&&!resume)state.count++
+      if(!manual&&(!resume||clip.autoResume))state.count++
       continuing.value=undefined
       state.retry=0
       save(entry)
@@ -422,10 +432,12 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
         await invoke('companion_sync',{action:'mood',payload:{delta:feeling&&feeling!=='喜欢'?0:0.5,reason}})
       }catch{browseNote.value+=' · 本机记录已保存，心情更新失败'}
     }catch(e){
+      if(viewingBlock.value)e=Error(viewingBlock.value)
       if(!manual&&!clip&&token===session)state.last=0
-      const waiting=!!clip&&(manual||!!resume)&&browsing.value&&
+      const waiting=!!clip&&browsing.value&&
         (watchPaused.value||/前台任务|内存不足|暂停|中断观影/.test(String(e)))
       if(waiting&&clip){
+        if(!manual&&!resume)clip.autoResume=true
         clip.manual=true
         clip.after=Date.now()+10000
         continuing.value={pet:doc.petId,id:clip.id,after:clip.after}
@@ -435,7 +447,7 @@ export async function browse(view:SyncView,available:()=>boolean,manual=false){
         else clip.manual=false
       }
       if(!waiting&&clip&&state.queue.length>1&&(!clip.progress||String(e).includes('时间轴')))state.queue.push(state.queue.shift()!)
-      if(!manual&&!resume)state.retry=Date.now()+120000
+      if(!waiting&&!manual&&!resume)state.retry=Date.now()+120000
       const prior=state.entries[0]
       const repeated=waiting&&prior?.status==='中断'&&prior.clip?.id===clip?.id&&prior.note===String(e)
       save(repeated?undefined:{at:Date.now(),status:'中断',clip:clip?{...clip,progress:undefined}:undefined,note:String(e)})

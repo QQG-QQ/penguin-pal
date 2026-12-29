@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import ts from 'typescript'
-import {contextFor,metered} from '../src-tauri/resources/companion/chat-engine.mjs'
+import {contextFor,metered,run} from '../src-tauri/resources/companion/chat-engine.mjs'
 
 function load(invoke=()=>{},dom={}){
   const code=readFileSync(new URL('../src/lib/companionBili.ts',import.meta.url),'utf8')
@@ -108,10 +108,10 @@ test('automatic local vision, explicit text and no cloud fallback',async t=>{
   assert.deepEqual(calls[0].messages[0].images,['test-frame'])
   assert.equal(totals.calls,1)
   provider.model='small:1b'
+  await assert.rejects(metered(request,totals),/字幕/)
+  request.subtitles='它在河边筑巢'
   assert.equal((await metered(request,totals)).vision,false)
   assert.equal(calls[1].messages[0].images,undefined)
-  assert.equal((await metered(request,totals)).summary,undefined)
-  request.subtitles='它在河边筑巢'
   request.previous='主动探索'
   assert.equal((await metered(request,totals)).stance,'静心观察')
   assert.match(calls.at(-1).messages[0].content,/主动探索/)
@@ -121,7 +121,7 @@ test('automatic local vision, explicit text and no cloud fallback',async t=>{
   await assert.rejects(metered(request,totals))
   provider.kind='deepseek'
   await assert.rejects(metered(request,totals))
-  assert.equal(calls.length,6)
+  assert.equal(calls.length,5)
 })
 
 test('opinions require new evidence, support revision and stay out of user facts',()=>{
@@ -158,7 +158,8 @@ test('preempted analysis keeps the clip queued and does not change mood or quota
   await api.browse({document:doc},()=>true)
   const journal=JSON.parse(store.get('penguin-bili-pet'))
   assert.deepEqual(calls,['biliSet','biliClip','biliBlock','biliImpression','biliEnd'])
-  assert.deepEqual(journal.queue,[clip])
+  assert.equal(journal.queue[0].id,clip.id)
+  assert.equal(journal.queue[0].autoResume,true)
   assert.deepEqual(journal.seen,[])
   assert.equal(journal.count,0)
 })
@@ -290,10 +291,10 @@ test('manual preemption resumes on a timer tick without clicks or another list r
   await api.browse({document:doc},()=>true,true)
   assert.equal(api.continuing.value.id,list[0].id)
   api.continuing.value.after=Date.now()-1
-  api.foregroundChat.value=true
+  api.viewingBlock.value='全屏应用中，暂停观影'
   await api.browse({document:doc},()=>true)
   assert.equal(attempts,1)
-  api.foregroundChat.value=false
+  api.viewingBlock.value=''
   await api.browse({document:doc},()=>true)
   assert.equal(attempts,2)
   assert.equal(lists,1)
@@ -401,4 +402,108 @@ test('show the actual blocking task and release the viewing slot after interrupt
   assert.equal(api.continuing.value.id,list[0].id)
   assert.equal(calls.at(-1),'biliEnd')
   assert.equal(api.journal('pet').count,0)
+})
+
+const videoInput={action:'biliImpression',image:'test-frame',title:'自然',subtitles:'河边筑巢',personality:'好奇'}
+const observed={feeling:'喜欢',quote:'河边筑巢',summary:'小鸟在河边筑巢'}
+test('DeepSeek receives text only, requires evidence and never invents a silent segment',async t=>{
+  const request={...videoInput,provider:{kind:'deepSeek',model:'fixture',apiKey:'fixture'}}
+  let sent=0
+  t.mock.method(globalThis,'fetch',async(_,opts)=>{
+    assert.doesNotMatch(opts.body,/test-frame|data:image/)
+    assert.match(opts.body,/河边筑巢/)
+    const content=JSON.stringify(sent++?{...observed,quote:'无依据'}:observed)
+    return Response.json({choices:[{message:{content}}]})
+  })
+  await assert.rejects(run({...request,subtitles:''}),/字幕/)
+  const result=await run(request)
+  assert.equal(result.vision,false)
+  assert.equal(result.summary,observed.summary)
+  assert.equal((await run(request)).summary,undefined)
+  assert.equal(sent,2)
+})
+
+test('Codex uses the chosen model, an isolated thread and only supported inputs',async()=>{
+  for(const vision of [false,true]){
+    const rpc={listeners:new Set(),notify(){},close(){},async request(method,p){
+      if(method==='config/read')return {config:{model:'other'}}
+      if(method==='model/list')return {data:[{model:'selected',inputModalities:vision?['text','image']:['text']}]}
+      if(method==='thread/start'){
+        assert.equal(p.model,'selected')
+        assert.equal(p.ephemeral,true)
+        assert.equal(p.sandbox,'read-only')
+        return {thread:{id:'t'}}
+      }
+      if(method==='turn/start'){
+        assert.equal(p.input.length,vision?2:1)
+        if(vision)assert.equal(p.input[1].url,'data:image/jpeg;base64,test-frame')
+        assert.ok(p.outputSchema.required.includes('summary'))
+        for(const cb of rpc.listeners){
+          cb({method:'item/completed',params:{item:{type:'agentMessage',text:JSON.stringify(observed)}}})
+          cb({method:'turn/completed',params:{turn:{status:'completed'}}})
+        }
+      }
+    }}
+    const result=await run({...videoInput,document:{brain:{config:{model:'selected'}}}},{factory:()=>rpc})
+    assert.equal(result.vision,vision)
+    assert.equal(result.summary,observed.summary)
+  }
+})
+
+test('a busy model keeps the decoded segment and text-only viewing can finish',async()=>{
+  let clips=0,attempts=0
+  const {api}=load(async(_,req)=>{
+    if(req.action==='biliList')return [list[0]]
+    if(req.action==='biliClip'){
+      clips++
+      return {video:{start:0,end:30000,total:30000},subtitles:['河边筑巢'],subtitleStatus:'字幕'}
+    }
+    if(req.action==='biliImpression'){
+      api.saveSettings()
+      return ++attempts===1?{deferred:true,busy:true}:{...observed,vision:false}
+    }
+    return req.payload
+  })
+  await api.setBrowsing(true)
+  api.viewingBlock.value='桌宠已隐藏，暂停观影'
+  await api.browse({document:doc},()=>true,true)
+  assert.equal(clips,0)
+  api.viewingBlock.value=''
+  await api.browse({document:doc},()=>true,true)
+  assert.equal(clips,1)
+  assert.equal(attempts,2)
+  const entries=api.journal('pet').entries
+  assert.equal(entries[0].status,'已分析')
+  assert.ok(!entries.some(e=>e.status==='中断'))
+})
+
+test('automatic viewing resumes the same clip after fullscreen, hiding or low memory and counts once',async()=>{
+  for(const reason of ['全屏应用中，暂停观影','桌宠已隐藏，暂停观影','可用内存不足']){
+    const offsets=[]
+    let blocked=true
+    const {api,store}=load(async(_,req)=>{
+      if(req.action==='biliClip'){
+        const start=req.payload.from
+        offsets.push(start)
+        if(start&&blocked&&!reason.includes('内存'))api.viewingBlock.value=reason
+        return {video:{start,end:start+30000,total:60000},subtitles:['河边筑巢'],subtitleStatus:'字幕'}
+      }
+      if(req.action==='biliBlock'&&blocked&&offsets.length===2)return reason
+      if(req.action==='biliImpression')return {...observed,vision:false}
+      return req.payload
+    })
+    await api.setBrowsing(true)
+    store.set('penguin-bili-pet',JSON.stringify({day:new Date().toDateString(),count:0,last:Date.now(),rounds:1,queue:[{...list[0],topic:'自然',at:Date.now()}]}))
+    const play=()=>api.browse({document:doc},()=>true)
+    await play()
+    assert.equal(api.journal('pet').queue[0].progress.end,30000)
+    assert.ok(api.journal('pet').entries[0].note.includes(reason))
+    api.viewingBlock.value=''
+    blocked=false
+    api.continuing.value.after=0
+    await play()
+    assert.deepEqual(offsets,[0,30000,30000])
+    assert.equal(api.journal('pet').count,1)
+    assert.equal(api.journal('pet').entries[0].status,'已分析')
+  }
 })

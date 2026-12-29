@@ -12,6 +12,12 @@ const busy=ref(false),error=ref(''),info=ref(''),dirty=ref(false)
 const diary=computed(()=>props.view?diaryFor(props.view.document.petId):null)
 const pendingVideo=computed(()=>diary.value?.queue.find(v=>v.manual)??diary.value?.queue.find(v=>v.progress))
 const failedVideo=computed(()=>diary.value?.entries.find(e=>e.status==='播放失败'))
+const cloudViewing=ref(false)
+async function toggleCloud(event:Event){
+  const input=event.target as HTMLInputElement
+  try{cloudViewing.value=await call('biliCloudSet',input.checked)}
+  finally{input.checked=cloudViewing.value}
+}
 function watchNow(){
   const view=props.view
   if(view)void browse(view,()=>props.view?.document.petId===view.document.petId&&props.view?.document.brain?.config?.moodEnabled!==false,true)
@@ -50,7 +56,7 @@ const activeTask=computed(()=>runtime.value?.activeLabel||(runtime.value?.active
 const progress=computed(()=>runtime.value?.cancelling?'已取消，等待当前生成收尾':runtime.value?.queuedManual?`${activeTask.value||'等待调度'}中，手动搭话已排队`:runtime.value?.active?`正在${activeTask.value}…`:manualPending.value?'手动搭话已提交，等待调度':'')
 let runtimeTimer:ReturnType<typeof setInterval>|undefined,runtimeBusy=false,mounted=false
 async function refreshRuntime(){if(!props.native||runtimeBusy)return;runtimeBusy=true;try{const value=await call('runtime');if(mounted)runtime.value=value}catch{/* The action itself reports errors. */}finally{runtimeBusy=false}}
-onMounted(()=>{mounted=true;if(props.native)void loadLlm();runtimeTimer=setInterval(()=>{if(tab.value==='outreach')void refreshRuntime()},500)})
+onMounted(()=>{mounted=true;if(props.native){void loadLlm();void call('biliCloud').then(v=>cloudViewing.value=v).catch(()=>{})}runtimeTimer=setInterval(()=>{if(tab.value==='outreach')void refreshRuntime()},500)})
 onBeforeUnmount(()=>{mounted=false;clearInterval(runtimeTimer);if(manualPending.value)void call('cancelOutreach').catch(()=>{})})
 const memories=computed(()=>[...(props.view?.document.memories??[])].filter(m=>!m.deleted&&(!query.value||m.text.includes(query.value))&&(filter.value==='all'||(brain.value?.memories[m.id]?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference'))===filter.value)).sort((a,b)=>order.value==='old'?a.at-b.at:b.at-a.at))
 const selected=ref<string>(),edit=ref({key:'',importance:.5,emotion:0,tags:'',kind:'recent'}),expected=ref('')
@@ -189,9 +195,11 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
     </div>
     <div v-if="tab==='outreach'">
-      <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>空闲时自己逛 B 站</label>
+      <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>按计划自己逛 B 站</label>
       <BiliLogin v-if="browsing&&native&&tab==='outreach'"/>
       <template v-if="view&&browsing">
+        <label><input type="checkbox" :checked="cloudViewing" :disabled="busy||!native" @change="event=>run(()=>toggleCloud(event))"/>允许云端观影</label>
+        <small>开启后按已保存的聊天模型发送标题、字幕或转写、前情与桌宠感想。Codex 还可接收关键帧，DeepSeek 仅接收文字。自动观影也会消耗模型额度。使用本机 Ollama 无需开启。</small>
         <p><small>{{schedule(view.document)}}</small></p>
         <button :disabled="watchPaused||watching||!native||savingBrowse||!bili.videos" @click="watchNow">{{watching?'观影处理中…':'立即观看一次'}}</button>
         <button @click="pauseWatch">{{watchPaused?'恢复观影':'暂停观影'}}</button>
@@ -225,7 +233,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
           {{({perDay:'每天刷几次',topN:'每次挑几条',videos:'每天最多看几条画面',frames:'每段关键帧上限'})[key]}}
           <input type="number" :min="bounds[0]" :max="bounds[1]" v-model.number="bili[key]" @change="saveSettings"/>
         </label>
-        <small>刷到只加入候选。看过后，类别、节奏与感受会随心情记录同步。需要本机 Ollama 视觉模型。看法原文只存本机，类别、倾向、修订状态及视频编号随心情记录同步。每天观看设为 0 只浏览列表。</small>
+        <small>刷到只加入候选。看过后，类别、节奏与感受会随心情记录同步。纯文字模型需要字幕或本机听写。类别、倾向、修订状态及视频编号随心情记录同步。每天观看设为 0 只浏览列表。</small>
       </details>
       <details v-if="viewing.length">
         <summary>观影成长 · 近期 {{viewing.length}} 条</summary>

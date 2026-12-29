@@ -195,6 +195,7 @@ impl Scheduler {
     pub fn interactive_waiting(&self) -> bool {
         self.0.state.lock().is_ok_and(|state| {
             let active = state.active.as_ref().map(|e| e.task);
+            if matches!(active, Some(Task::ManualVideo | Task::AutoVideo)) { return false; }
             let background = matches!(active, Some(Task::Learning | Task::Automatic));
             (background && state.viewing()) || state.waiting.iter().any(|entry| {
                 !entry.cancelled.load(Ordering::Acquire)
@@ -297,7 +298,7 @@ mod tests {
         }
     }
     #[test]
-    fn viewing_preempts_history_across_segments_but_chat_still_wins() {
+    fn reply_waits_for_active_segment_then_precedes_next_video() {
         let scheduler = Scheduler::default();
         let learning = scheduler.try_learning("历史聊天整理").unwrap();
         scheduler.video_session(true);
@@ -310,7 +311,7 @@ mod tests {
         let video = manual.wait(Duration::from_secs(1)).unwrap();
         assert!(!scheduler.interactive_waiting());
         let reply = scheduler.reserve(Task::Reply).unwrap();
-        assert!(scheduler.interactive_waiting());
+        assert!(!scheduler.interactive_waiting());
         assert_eq!(scheduler.blocker(), Some("回复聊天"));
         drop(video);
         drop(reply.wait(Duration::from_secs(1)).unwrap());

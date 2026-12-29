@@ -293,9 +293,8 @@ fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnM
         let llm = crate::companion_llm::load(&service.chat_root()?);
         if request["action"] == "biliImpression" {
             bili::check(&service.chat_root()?)?;
-            if llm.provider != "ollama" || llm.local_model.starts_with("strata:") {
-                return Ok(Value::Null);
-            }
+            let reason = bili::model_block(&service.chat_root()?, &llm);
+            if !reason.is_empty() { return Err(reason.into()); }
         }
         if (request["action"]=="agentPlan"||!request["binding"].is_null()) && request["binding"]!=agent_runtime::binding(&llm){return Err("模型配置变化，已暂停".into())}
         if matches!(request["action"].as_str(),Some("reply"|"opener"|"analysis")){
@@ -952,15 +951,16 @@ pub async fn companion_chat(
                 };
                 json!({"deferred":true,"reason":reason})
             };
-            if data["manual"] != true && chat.started.elapsed() < STARTUP_GRACE {
-                return Ok(json!({"deferred":true,"reason":"启动后两分钟内暂停自动分析"}));
-            }
             if crate::local_ai::memory_pressure() { return Ok(json!({"deferred":true,"reason":"可用内存不足"})); }
             chat.scheduler.video_session(true);
             let task = if data["manual"] == true { Task::ManualVideo } else { Task::AutoVideo };
-            let Ok(_slot) = chat.scheduler.acquire(task, Duration::from_secs(8)) else { return Ok(deferred()) };
+            let slot = chat.scheduler.reserve(task)?;
+            let Ok(_slot) = slot.wait(Duration::from_secs(8)) else {
+                return Ok(json!({"deferred":true,"busy":true}));
+            };
             let image = data["image"].as_str().filter(|v| v.len() <= 32 * 1024 * 1024).ok_or("画面无效")?;
             match bridge_progress(&service, json!({"action":"biliImpression","background":true,"image":image,
+                "document":{"brain":{"config":{"model":scrub(data["model"].as_str().unwrap_or_default(),200)}}},
                 "subtitles":scrub(data["subtitles"].as_str().unwrap_or(""),4000),
                 "title":scrub(data["title"].as_str().unwrap_or(""),160),
                 "story":scrub(data["story"].as_str().unwrap_or(""),1200),"last":data["last"]==true,
