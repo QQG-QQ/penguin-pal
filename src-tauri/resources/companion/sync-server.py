@@ -1037,9 +1037,18 @@ def validate_world(data, previous):
         raise ValueError("invalid map width")
     if (not {"job", "bag", "beds", "journal", "seed", "time", "stamp"} <= data.keys()
             or {"weather", "city", "provider"} & data.keys() or type(data["stamp"]) is not int
-            or type(data["time"]) is not int or data["time"] != data["stamp"] or not 0 <= data["stamp"] < 2**53
+            or type(data["time"]) is not int or data["time"] != data["stamp"] or not 0 <= data["stamp"] < 8640000000000000
             or (previous and (data["stamp"] < previous["stamp"] or data["version"] < previous["version"]))):
         raise ValueError("invalid world snapshot")
+    if "clock" in data or previous and "clock" in previous:
+        clock = data.get("clock")
+        rates = ("rate", "foreground", "background", "offline")
+        if (not isinstance(clock, dict) or len(clock) != 7 or type(clock.get("paused")) is not bool
+                or type(clock.get("dayStart")) is not int or abs(clock["dayStart"]) > 100000000
+                or type(clock.get("realAt")) is not int or not 0 <= clock["realAt"] < 8640000000000000
+                or previous and clock["realAt"] < previous.get("clock", {}).get("realAt", previous["stamp"])
+                or any(type(clock.get(k)) is not int or clock[k] not in (1, 12, 24, 60, 120, 360) for k in rates)):
+            raise ValueError("invalid world clock")
     validate_society(data, previous)
     if modern:
         if not isinstance(data["job"], dict) or not all(isinstance(data.get(key), list)

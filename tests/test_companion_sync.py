@@ -451,6 +451,24 @@ class IncrementalSyncScenarios(unittest.TestCase):
         return {"token": "a1", "data": {"version": 2, "time": NOW, "stamp": NOW, "seed": 1,
                 "job": {}, "bag": {"fish": 3}, "beds": [], "journal": []}}
 
+    def test_world_clock_migration_pause_and_rollback(self):
+        update = self.start_world()
+        self.world("A", update=update)
+        clock = dict(realAt=NOW+1000, dayStart=NOW//86400000, paused=False, foreground=60, background=12, offline=1, rate=60)
+        with self.assertRaises(ValueError):
+            server.validate_world(dict(update["data"], clock=dict(clock, realAt=NOW-1)), update["data"])
+        data = dict(update["data"], time=NOW+60000, stamp=NOW+60000, clock=clock)
+        self.world("A", 1, "a1", {"token": "a2", "data": data}, 1000)
+        self.assertEqual(self.world("B", offset=1000)["world"]["data"]["clock"], clock)
+        for changes in (dict(realAt=NOW), dict(foreground=0), dict(offline=True), dict(city="private")):
+            with self.assertRaises(ValueError):
+                server.validate_world(dict(data, clock=dict(clock, **changes)), data)
+        with self.assertRaises(ValueError):
+            server.validate_world(dict(update["data"], time=data["time"], stamp=data["stamp"]), data)
+        paused = dict(data, clock=dict(clock, paused=True, realAt=NOW+2000))
+        self.world("A", 2, "a2", {"token": "a3", "data": paused}, 2000)
+        self.assertEqual(self.world("B", offset=2000)["world"]["data"], paused)
+
     def test_world_follows_one_owner_and_retries_without_repeating_a_harvest(self):
         update = self.start_world()
         first = self.world("A", update=update)

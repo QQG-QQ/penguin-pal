@@ -356,6 +356,17 @@ fn valid_events(data: &Value) -> bool {
         }))
 }
 
+fn valid_clock(data: &Value) -> bool {
+    let Some(clock) = data.get("clock") else { return true };
+    clock.as_object().is_some_and(|fields| fields.len() == 7)
+        && clock["dayStart"].as_i64().is_some_and(|day| day.unsigned_abs() <= 100_000_000)
+        && clock["realAt"].as_u64().is_some_and(|at| at < 8_640_000_000_000_000)
+        && clock["paused"].is_boolean()
+        && ["rate", "foreground", "background", "offline"].iter().all(|field| {
+            matches!(clock[*field].as_u64(), Some(1 | 12 | 24 | 60 | 120 | 360))
+        })
+}
+
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
@@ -367,7 +378,8 @@ fn validate(data: &Value) -> Result<(), String> {
         || !valid_events(data)
         || !valid_civic(data)
         || data["time"] != stamp
-        || stamp >= (1 << 53)
+        || stamp >= 8_640_000_000_000_000
+        || !valid_clock(data)
         || ["weather", "city", "provider"]
             .iter()
             .any(|key| fields.contains_key(*key))
@@ -508,6 +520,9 @@ impl Disk {
         if self.server.is_some()
             && current.is_some_and(|w| {
                 w.data["stamp"].as_u64() > data["stamp"].as_u64()
+                    || (w.data.get("clock").is_some() || data.get("clock").is_some())
+                        && w.data["clock"]["realAt"].as_u64().or_else(|| w.data["stamp"].as_u64())
+                            > data["clock"]["realAt"].as_u64()
                     || w.data["version"] == 3 && data["version"] == 2
                     || w.data["mapWidth"] == 512 && data["mapWidth"] != 512
                     || w.data["society"]["civic"]["supply"].as_u64()
@@ -662,6 +677,20 @@ mod tests {
             "bag":{"fish":2},"affinity":{},"friends":[0,0],"built":[],"decor":[],"collection":[],
             "beds":vec![json!({"kind":0,"watered":0,"planted":0});12],"journal":[],
             "job":{"act":"rest","thought":"歇一会儿","start":at,"end":at+30000,"route":[249]}})
+    }
+
+    #[test]
+    fn world_clock_accepts_legacy_and_rejects_invalid_rates_and_private_fields() {
+        let mut data = snapshot(1000);
+        validate(&data).unwrap();
+        data["clock"] = json!({"realAt":99,"dayStart":0,"paused":false,"rate":60,"foreground":60,"background":12,"offline":1});
+        validate(&data).unwrap();
+        for (key, value) in [("rate", json!(0)), ("paused", json!(1)), ("offline", json!(3)),
+            ("realAt", json!(-1)), ("city", json!("private"))] {
+            let mut broken = data.clone();
+            broken["clock"][key] = value;
+            assert!(validate(&broken).is_err());
+        }
     }
 
     fn exchange(path: &std::path::Path, request: Value) -> super::super::delta::Response {
