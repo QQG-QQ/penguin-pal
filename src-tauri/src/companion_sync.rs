@@ -16,6 +16,7 @@ use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 mod delta;
+mod world;
 
 const MAX_AUXILIARY_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const BATCH_TARGET_BYTES: usize = 7 * 1024 * 1024;
@@ -220,6 +221,8 @@ struct Disk {
     pending: Vec<Operation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world: Option<world::Replica>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -263,6 +266,7 @@ impl Disk {
 }
 struct Runtime {
     disk: Disk,
+    serial: u64,
     status: String,
     last_sync: u64,
     active: bool,
@@ -273,6 +277,7 @@ struct Runtime {
 
 struct BackupImport {
     document: Option<Document>,
+    world: Option<Value>,
     ai_tools: Option<crate::ai_tools::SettingsArchive>,
 }
 struct Running(Arc<AtomicBool>);
@@ -327,9 +332,9 @@ fn backup(document: &Document) -> Value {
 }
 #[cfg(test)]
 fn decode_backup(bytes: &[u8]) -> Result<Document, String> {
-    decode_backup_with_ai_tools(bytes).map(|(document, _)| document)
+    decode_backup_with_ai_tools(bytes).map(|(document, _, _)| document)
 }
-fn decode_backup_with_ai_tools(bytes: &[u8]) -> Result<(Document, Option<String>), String> {
+fn decode_backup_with_ai_tools(bytes: &[u8]) -> Result<(Document, Option<String>, Option<Value>), String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| "备份不是有效的 JSON。")?;
     if value["format"] != "penguinpal-companion" || value["version"] != 1 {
         return Err("不是支持的企鹅备份格式。".into());
@@ -343,7 +348,8 @@ fn decode_backup_with_ai_tools(bytes: &[u8]) -> Result<(Document, Option<String>
     let ai_tools = value.get("aiToolsDpapi").map(|block| {
         block.as_str().map(str::to_owned).ok_or("AI 工具备份字段无效。")
     }).transpose()?;
-    Ok((document, ai_tools))
+    let world = value.get("world").map(|block| world::decode(block, &document.pet_id)).transpose()?;
+    Ok((document, ai_tools, world))
 }
 impl Service {
     pub fn new(root: &Path, seed: Value) -> Result<Self, String> {
@@ -360,7 +366,11 @@ impl Service {
         let path = folder.join("local.json");
         let disk: Disk = if path.exists() {
             let parse = |p: &Path| -> Result<Disk, String> {
-                serde_json::from_slice(&read(p, None)?).map_err(|_| "同步存档损坏。".into())
+                let disk: Disk = serde_json::from_slice(&read(p, None)?).map_err(|_| "同步存档损坏。")?;
+                if let Some(world) = &disk.world {
+                    world.check()?;
+                }
+                Ok(disk)
             };
             parse(&path).or_else(|_| parse(&folder.join("local.bak.json")))?
         } else {
@@ -371,6 +381,7 @@ impl Service {
                 capture: true,
                 pending: vec![],
                 checkpoint: None,
+                world: None,
                 document: Document {
                     schema: 1,
                     pet_id: id(),
@@ -424,6 +435,7 @@ impl Service {
             inbox: Arc::new(Mutex::new(())),
             inner: Arc::new(Mutex::new(Runtime {
                 disk,
+                serial: 0,
                 status: String::new(),
                 last_sync: 0,
                 active: false,
@@ -443,7 +455,7 @@ impl Service {
         if target.exists() {
             let previous = read(&target, None)?;
             if serde_json::from_slice::<Disk>(&previous)
-                .is_ok_and(|d| d.document.validate().is_ok())
+                .is_ok_and(|d| d.document.validate().is_ok() && d.world.as_ref().is_none_or(|w| w.check().is_ok()))
             {
                 write(&self.root.join("local.bak.json"), &previous)?;
             }
@@ -452,7 +464,8 @@ impl Service {
     }
     pub fn status(&self) -> Result<Value, String> {
         self.ingest()?;
-        let state = self.inner.lock().map_err(|_| "同步状态忙。")?;
+        let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
+        state.serial += 1;
         self.archive_document(&state.disk.document)?;
         let mut visible = serde_json::to_value(&state.disk.document).map_err(|_| "陪伴状态不可用。")?;
         let mut tendency = Value::Null;
@@ -471,8 +484,10 @@ impl Service {
         }
         Ok(
             json!({"mode":if state.disk.server.is_some() {"server"}else{"local"}, "server":state.disk.server,
+            "serial":state.serial,"world":state.disk.world,"worldPending":state.disk.world_pending(),
+            "worldConflict":self.root.join("world-conflict.json").is_file(),
             "capture":state.disk.capture, "document":visible, "tendency":tendency, "habits":habits, "reflections":reflections, "pending":state.disk.pending.len(), "history":self.history.status()?,
-            "message":state.status, "lastSync":state.last_sync, "captureWarning":self.root.parent().is_some_and(|p|p.join("conversation-overflow.json").exists()), "active":state.active&&now().saturating_sub(state.last_sync)<45000, "running":self.running.load(Ordering::Relaxed)}),
+            "message":state.status, "lastSync":state.last_sync, "captureWarning":self.root.parent().is_some_and(|p|p.join("conversation-overflow.json").exists()), "active":state.disk.server.is_some()&&state.owns_world(), "running":self.running.load(Ordering::Relaxed)}),
         )
     }
     pub fn local_pet(&self, state: &Value) -> Result<(), String> {
@@ -528,6 +543,10 @@ impl Service {
         self.history.store(messages, &[])
     }
     pub fn record(&self, kind: &str, data: Value) -> Result<(), String> {
+        self.record_with_world(kind, data, None)
+    }
+    fn record_with_world(&self, kind: &str, data: Value, world: Option<Value>) -> Result<(), String> {
+        let _restore = (kind == "restore").then(|| acquire_sync(&self.running, Duration::from_secs(30))).transpose()?;
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         let mut next = state.disk.clone();
         if next.server.is_none() {
@@ -564,6 +583,15 @@ impl Service {
                     .map_err(|_| "导入数据无效。")?;
                 source.validate()?;
                 source.sanitize();
+                if next.document.pet_id != source.pet_id && next.server.is_none() {
+                    next.world = None;
+                }
+                if let Some(data) = world {
+                    if !state.owns_world() || next.server.is_some() && next.document.pet_id != source.pet_id {
+                        return Err("共享世界仅允许当前主设备恢复同一只宠物的进度。可切换本地保存后导入。".into());
+                    }
+                    next.set_world(data)?;
+                }
                 op.data = json!({"document":source});
             }
             "social" | "brain" => sanitize_value(&mut op.data),
@@ -678,7 +706,7 @@ impl Service {
             server,
             None,
             &json!({"protocol":2,"namespace":server.namespace,"base":disk.sync_base(),
-            "device":disk.device,"claim":true,"seed":null,"operations":operations}),
+            "device":disk.device,"claim":true,"seed":null,"operations":operations,"world":disk.world_request(true)}),
         );
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         match response {
@@ -698,6 +726,7 @@ impl Service {
                 }
                 let ack: HashSet<_> = ack.into_iter().collect();
                 let mut next = state.disk.clone();
+                self.accept_world(&mut next, disk.world.as_ref(), response.world, response.active)?;
                 next.pending.retain(|op| !ack.contains(&op.id));
                 self.archive_document(&document)?;
                 next.adopt(document, response.cursor)?;
@@ -727,12 +756,12 @@ impl Service {
         server.fingerprint = fingerprint;
         let disk = self.inner.lock().map_err(|_| "同步状态忙。")?.disk.clone();
         let same_server = disk.server.as_ref() == Some(&server);
-        if !disk.pending.is_empty() && !same_server {
+        if (!disk.pending.is_empty() || disk.world_pending()) && !same_server {
             return Err("旧服务器仍有待同步数据，请先完成同步或切换本地并导出。".into());
         }
         let base = if same_server { disk.sync_base() } else { Value::Null };
         let mut request = json!({"protocol":2,"namespace":server.namespace,"device":disk.device,
-            "claim":true,"seed":null,"base":base,"operations":[]});
+            "claim":true,"seed":null,"base":base,"operations":[],"world":disk.world_request(same_server)});
         let mut response = transport::exchange(&server, Some(password), &request)?;
         if !same_server && response["needsSeed"] == true {
             request["seed"] = serde_json::to_value(&disk.document).map_err(|_| "初始化数据无法编码。")?;
@@ -753,8 +782,14 @@ impl Service {
         let mut state = self.inner.lock().map_err(|_| "同步状态忙。")?;
         let mut next = state.disk.clone();
         if !same_server {
+            next.detach_world();
+            if next.document.pet_id != remote.pet_id && next.world.is_some() {
+                self.keep_world_backup(&next)?;
+                next.world = None;
+            }
             merge_local_document(&mut next, &remote);
         }
+        self.accept_world(&mut next, disk.world.as_ref().filter(|_| same_server), response.world, response.active)?;
         next.adopt(remote, response.cursor)?;
         next.server = Some(server);
         self.save(&next)?;
@@ -1119,6 +1154,12 @@ pub async fn companion_sync(
         }
         match action.as_str(){
             "status"=>return service.status(),
+            "world"=>{
+                let token = service.store_world(&data)?;
+                let mut status = service.status()?;
+                status["savedToken"] = json!(token);
+                return Ok(status);
+            }
             "probe"=>{
                 let server:Server=serde_json::from_value(data).map_err(|_|"服务器配置无效。")?;
                 let (_,fingerprint,known)=transport::session(&server)?;
@@ -1137,6 +1178,7 @@ pub async fn companion_sync(
                 if service.running.swap(true,Ordering::AcqRel){return Err("正在同步，请稍后切换。".into());}
                 let _running=Running(service.running.clone());
                 let mut state=service.inner.lock().map_err(|_|"同步状态忙。")?;let mut next=state.disk.clone();
+                next.detach_world();
                 next.server=None;next.pending.clear();next.checkpoint=None;service.save(&next)?;state.disk=next;state.active=false;state.status="本地保存；当前缓存及待同步变化已保留为本地状态".into();
             }
             "sync"|"configure"=>{
@@ -1151,8 +1193,7 @@ pub async fn companion_sync(
             }
             "export"=>{
                 service.ingest()?;
-                let document=service.inner.lock().map_err(|_|"同步状态忙。")?.disk.document.clone();
-                let mut bundle=backup(&document);
+                let mut bundle=service.inner.lock().map_err(|_|"同步状态忙。")?.disk.backup();
                 if let Some(block) = ai_tools.backup_block(&app)? {
                     bundle["aiToolsDpapi"] = json!(block);
                 }
@@ -1168,16 +1209,16 @@ pub async fn companion_sync(
                 let path = file.into_path().map_err(|_| "导入路径无效。")?;
                 let ai_tools_only = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ppai"));
                 let bytes = read(&path, ai_tools_only.then_some(MAX_AUXILIARY_FILE_BYTES))?;
-                let (document, archive, locked) = if ai_tools_only {
+                let (document, archive, locked, world) = if ai_tools_only {
                     let archive = crate::ai_tools::SettingsArchive::decode_encrypted(&bytes)?
                         .ok_or("请使用导出时的 Windows 用户恢复这份 AI 工具档案。")?;
-                    (None, Some(archive), false)
+                    (None, Some(archive), false, None)
                 } else {
-                    let (document, block) = decode_backup_with_ai_tools(&bytes)?;
+                    let (document, block, world) = decode_backup_with_ai_tools(&bytes)?;
                     let archive = block.as_deref().map(crate::ai_tools::SettingsArchive::decode_block)
                         .transpose()?.flatten();
                     let locked = block.is_some() && archive.is_none();
-                    (Some(document), archive, locked)
+                    (Some(document), archive, locked, world)
                 };
                 let summary = json!({
                     "memories":document.as_ref().map(|data| data.memories.iter().filter(|m| !m.deleted).count()),
@@ -1185,15 +1226,16 @@ pub async fn companion_sync(
                     "mood":document.as_ref().map(|data| data.pet.mood),
                     "aiTools":archive.is_some(),
                     "aiToolsLocked":locked,
+                    "world":world,
                 });
-                service.inner.lock().map_err(|_|"同步状态忙。")?.import = Some(BackupImport { document, ai_tools: archive });
+                service.inner.lock().map_err(|_|"同步状态忙。")?.import = Some(BackupImport { document, ai_tools: archive, world });
                 return Ok(summary);
             }
             "import"=>{
                 let restore = service.inner.lock().map_err(|_|"同步状态忙。")?.import.take().ok_or("请先选择并预览备份。")?;
                 let has_document = restore.document.is_some();
                 if let Some(document) = restore.document {
-                    service.record("restore",json!({"document":document}))?;
+                    service.record_with_world("restore",json!({"document":document}),restore.world)?;
                 }
                 if let Some(archive) = restore.ai_tools {
                     if let Err(error) = ai_tools.restore_block(archive) {

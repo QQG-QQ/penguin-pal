@@ -1,18 +1,26 @@
 <script setup lang="ts">
-import {onBeforeUnmount,onMounted,ref} from 'vue'
+import {inject,onBeforeUnmount,onMounted,ref} from 'vue'
 import {invoke} from '@tauri-apps/api/core'
 import type {SyncDocument,SyncServer,SyncView} from '../lib/companionSync'
+import {parseWorld} from '../lib/worldLife'
+const flushWorld=inject<()=>Promise<void>>('flushWorld')
 const emit=defineEmits<{changed:[SyncView,boolean]}>()
 const view=ref<SyncView>(),host=ref(''),port=ref(22),username=ref(''),password=ref(''),namespace=ref('my-penguin')
 const fingerprint=ref(''),known=ref(false),trusted=ref(false),busy=ref(false),error=ref(''),info=ref('')
-const preview=ref<{memories:number|null;conversations:number|null;mood:number|null;aiTools:boolean;aiToolsLocked:boolean}>()
+const preview=ref<{memories:number|null;conversations:number|null;mood:number|null;aiTools:boolean;aiToolsLocked:boolean;world?:{built:string[];stamp:number}}>()
 const archiveQuery=ref(''),archiveMessages=ref<SyncDocument['conversations']>([]),archiveOpen=ref(false)
 async function searchArchive(){await run(async()=>{archiveOpen.value=true;archiveMessages.value=(await call('history',{query:archiveQuery.value})).messages;if(!archiveMessages.value.length)info.value='没有找到匹配的已收录对话。'})}
 let timer:number|undefined,disposed=false
 const server=():SyncServer=>({host:host.value.trim(),port:Number(port.value),username:username.value.trim(),namespace:namespace.value.trim(),fingerprint:fingerprint.value})
 function clearPin(){fingerprint.value='';known.value=false;trusted.value=false}
-async function call(action:string,payload:unknown=null){return invoke<any>('companion_sync',{action,payload})}
-function receive(value:SyncView,apply=false){if(disposed)return;view.value=value;emit('changed',value,apply)}
+async function call(action:string,payload:unknown=null){
+  if(['export','import','sync','configure','local'].includes(action))await flushWorld?.()
+  return invoke<any>('companion_sync',{action,payload})
+}
+function receive(value:SyncView,apply=false){
+  if(disposed||(value.serial??0)<(view.value?.serial??0))return
+  view.value=value;emit('changed',value,apply)
+}
 async function run(work:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';info.value='';try{await work()}catch(e){error.value=String(e)}finally{busy.value=false}}
 async function refresh(){try{receive(await call('status'))}catch(e){error.value=String(e)}}
 async function probe(){const result=await call('probe',server());fingerprint.value=result.fingerprint;known.value=result.known;trusted.value=result.known}
@@ -26,7 +34,13 @@ async function action(name:string,payload:unknown=null,apply=false){await run(as
 async function install(){await run(async()=>{info.value=await invoke<string>('companion_install_hooks')})}
 async function backfill(){await run(async()=>{const result=await call('backfill');receive(result.status);info.value='已执行一轮扫描；其余历史将在后台分批继续，不受 7 天或单文件大小限制。'})}
 async function exportData(){await run(async()=>{const result=await call('export');if(!result.cancelled)info.value='已导出：'+result.path})}
-async function previewImport(){await run(async()=>{preview.value=undefined;const result=await call('previewImport');if(!result.cancelled)preview.value=result})}
+async function previewImport(){await run(async()=>{
+  preview.value=undefined
+  const result=await call('previewImport')
+  if(result.cancelled)return
+  if(result.world&&!parseWorld(JSON.stringify(result.world)))throw Error('小世界存档无效，未导入。')
+  preview.value=result
+})}
 async function importData(){
   await run(async()=>{
     const result=await call('import')
@@ -38,6 +52,7 @@ async function importData(){
 }
 onMounted(async()=>{
   await refresh()
+  if(disposed)return
   if(view.value?.server){const s=view.value.server;host.value=s.host;port.value=s.port;username.value=s.username;namespace.value=s.namespace;fingerprint.value=s.fingerprint;trusted.value=true}
   timer=window.setInterval(()=>{if(!busy.value)void refresh()},3000)
 })
@@ -57,8 +72,12 @@ onBeforeUnmount(()=>{disposed=true;password.value='';window.clearInterval(timer)
       <div v-if="fingerprint" class="pin"><code>{{fingerprint}}</code><label><input v-model="trusted" type="checkbox"/>已核对服务器主机指纹<template v-if="known">（匹配已知主机）</template></label></div>
       <div class="buttons"><button type="button" :disabled="busy||!host||!username" @click="run(probe)">检查连接与指纹</button><button :disabled="busy" class="primary">连接并自动同步</button></div>
     </form>
-    <p v-if="view" class="status">{{view.message||'尚未连接服务器'}}<br/>待同步 {{view.pending}} 条 · 最近同步 {{view.lastSync?new Date(view.lastSync).toLocaleString():'尚无'}}<br/>宠物 {{view.document.petId.slice(0,8)}} · 版本 {{view.document.revision}}<template v-if="view.mode==='server'"> · {{view.active?'本机负责主动陪伴':'另一台设备负责主动陪伴'}}</template></p>
+    <p v-if="view" class="status">{{view.message||'尚未连接服务器'}}<br/>待同步 {{view.pending+(view.worldPending?1:0)}} 条 · 最近同步 {{view.lastSync?new Date(view.lastSync).toLocaleString():'尚无'}}<br/>宠物 {{view.document.petId.slice(0,8)}} · 版本 {{view.document.revision}}<template v-if="view.mode==='server'"> · {{view.active?'本机负责主动陪伴':'本机未持有主设备权限'}}</template>
+      <br/>小世界 · {{view.mode==='local'?'本机保存':view.active?'本机推进':'只读旁观'}}
+      <template v-if="view.mode==='server'"> · {{view.world?.revision?'版本 '+view.world.revision:'尚无共享存档'}}{{view.worldPending?' · 待同步':''}}</template>
+    </p>
     <button :disabled="busy||view?.mode!=='server'" @click="action('sync')">立即同步</button>
+    <small v-if="view?.worldConflict">应用数据目录的 sync/world-conflict.json 保留了最近一次未合并的小世界，可切换本地保存后导入。</small>
     <h3>近期对话</h3>
     <label class="check"><input :checked="view?.capture" type="checkbox" :disabled="busy" @change="action('capture',{enabled:($event.target as HTMLInputElement).checked})"/>采集全部本机 Codex 会话，包含项目内外</label>
     <small>开启后自动扫描全部可读取的本机历史与归档，持续收录新增对话，不必逐个选择。原文脱敏片段与整理进度独立保存在本机；近期最多 500 条随服务器同步，长期记忆与依据一起同步。不采集工具输出和推理。网页、云端及远程主机上的聊天须先成为本机可读文件。</small>
@@ -70,10 +89,11 @@ onBeforeUnmount(()=>{disposed=true;password.value='';window.clearInterval(timer)
     <details><summary>已保存 {{view?.document.conversations.length??0}} 条 · 查看最近对话</summary><div class="history"><p v-for="m in view?.document.conversations.slice(-20)" :key="m.id"><b>{{m.role==='user'?'你':'助手'}} · {{new Date(m.at).toLocaleString()}}</b>{{m.text}}</p></div></details>
     <details :open="archiveOpen"><summary>查找已收录的历史原文</summary><input v-model="archiveQuery" maxlength="100" placeholder="关键词；留空查看最新 30 条" @keydown.enter.prevent="searchArchive()"/><button :disabled="busy" @click="searchArchive()">查找</button><div class="history"><p v-for="m in archiveMessages" :key="m.id"><b>{{m.role==='user'?'你':'助手'}} · {{m.at?new Date(m.at).toLocaleString():'时间未知'}} · {{m.session.slice(0,8)}}</b>{{m.text}}</p></div></details>
     <h3>导入与导出</h3>
-    <small>备份包含宠物状态、记忆、心情、近期对话和桌宠管理的 AI 工具配置。AI 工具配置经 Windows 加密，可由导出时的 Windows 用户恢复。导入会合并记录并恢复养成数值。</small>
+    <small>备份包含宠物状态、小世界、记忆、心情、近期对话和桌宠管理的 AI 工具配置。AI 工具配置经 Windows 加密，可由导出时的 Windows 用户恢复。导入会合并记录并恢复养成数值。</small>
     <div class="buttons"><button :disabled="busy" @click="exportData">导出备份</button><button :disabled="busy" @click="previewImport">选择备份导入</button></div>
     <div v-if="preview" class="status">
       <div v-if="preview.mood != null">将导入 {{preview.memories}} 条记忆、{{preview.conversations}} 条对话，恢复心情 {{Math.round(preview.mood)}}。</div>
+      <div v-if="preview.world">恢复小世界至 {{new Date(preview.world.stamp).toLocaleString()}}，已有 {{preview.world.built.length}} 座建筑。共享模式下不能用旧档覆盖新进度。</div>
       <div v-if="preview.aiTools">将合并 AI 工具供应商、项目快照和模型单价。</div>
       <div v-if="preview.aiToolsLocked">请使用导出时的 Windows 用户恢复 AI 工具配置。本次可导入宠物数据。</div>
       <div class="buttons"><button :disabled="busy" @click="importData">确认导入</button><button @click="preview=undefined">取消</button></div>

@@ -24,6 +24,7 @@ type Entries = BTreeMap<String, Vec<Value>>;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Response {
     pub cursor: Cursor,
+    pub world: Option<super::world::Reply>,
     document: Option<Document>,
     changes: Option<BTreeMap<String, Entries>>,
     pub acknowledged: Vec<String>,

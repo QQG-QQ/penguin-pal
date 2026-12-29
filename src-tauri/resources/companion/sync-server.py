@@ -798,12 +798,48 @@ def delta_response(conn, base, old_body, previous, doc, body):
     return response
 
 
+def sync_world(conn, pet, request, owned):
+    if not isinstance(request, dict) or set(request) != {"revision", "base", "update"}:
+        raise ValueError("invalid world request")
+    conn.execute("CREATE TABLE IF NOT EXISTS pet_world(pet TEXT PRIMARY KEY, revision INTEGER, token TEXT, body TEXT)")
+    row = conn.execute("SELECT revision,token,body FROM pet_world WHERE pet=?", (pet,)).fetchone()
+    revision, token, body = row or (0, "", None)
+    known, base, update = request["revision"], request["base"], request["update"]
+    if type(known) is not int or not 0 <= known <= revision or (known == revision and base != token):
+        raise ValueError("world identity or revision moved backwards")
+    if (known == 0 and base != "") or (known > 0 and ident(base) == token and known != revision):
+        raise ValueError("invalid world base")
+    if update is not None:
+        if not isinstance(update, dict) or set(update) != {"token", "data"} or ident(update["token"]) == base:
+            raise ValueError("invalid world update")
+        if update["token"] == token and json.loads(body) != update["data"]:
+            raise ValueError("world write identity conflict")
+    # A device taking over an expired lease first sees the current snapshot.
+    if owned and update is not None and known == revision:
+        data = update["data"]
+        encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if (len(encoded.encode()) > 65536 or not isinstance(data, dict) or data.get("version") != 2
+                or not {"job", "bag", "beds", "journal", "seed", "time", "stamp"} <= data.keys()
+                or {"weather", "city", "provider"} & data.keys() or type(data["stamp"]) is not int
+                or data["time"] != data["stamp"] or not 0 <= data["stamp"] < 2**53
+                or (body and data["stamp"] < json.loads(body)["stamp"])):
+            raise ValueError("invalid world snapshot")
+        revision, token, body = revision + 1, update["token"], encoded
+        conn.execute("INSERT OR REPLACE INTO pet_world VALUES(?,?,?,?)", (pet, revision, token, body))
+    result = {"revision": revision, "token": token}
+    if body and (token != base or update) and (not update or token != update.get("token")):
+        result["data"] = json.loads(body)
+    return result
+
+
 def sync(root, request, now=None):
     now = int(time.time() * 1000) if now is None else now
     protocol = request.get("protocol")
     fields = {"protocol", "namespace", "device", "claim", "seed", "operations"}
     if protocol == 2:
         fields.add("base")
+        if "world" in request:
+            fields.add("world")
     if protocol not in {1, 2} or set(request) != fields:
         raise ValueError("unsupported protocol")
     base = request.get("base")
@@ -839,6 +875,7 @@ def sync(root, request, now=None):
         doc, holder, lease = (validate(json.loads(row[0])), row[1], row[2]) if row else (initial(request["seed"], now), "", 0)
         if base is not None and (doc["petId"] != base["petId"] or doc["revision"] < base["revision"]):
             raise ValueError("shared identity or revision moved backwards")
+        owned = holder == device and lease > now
         previous = copy.deepcopy(doc) if protocol == 2 and row else None
         advance(doc, now)
         interacted = False
@@ -863,6 +900,8 @@ def sync(root, request, now=None):
         validate(doc)
         body = json.dumps(doc, ensure_ascii=False)
         response = delta_response(conn, base, row[0] if row else None, previous, doc, body) if protocol == 2 else {"document": doc}
+        if "world" in request:
+            response["world"] = sync_world(conn, doc["petId"], request["world"], owned and base is not None)
         if protocol == 2 and row:
             conn.execute("UPDATE state SET body=?,holder=?,lease=? WHERE id=1", (body, holder, lease))
         else:

@@ -907,6 +907,40 @@ fn save_pc_turn(service: &Service, data: &Value, id: &str, at: i64) -> Result<Va
     Ok(response)
 }
 
+fn world_prompt(data: &Value) -> Result<String, String> {
+    let personality = match data["personality"].as_str() {
+        Some("quiet") => "安静",
+        Some("playful") => "活泼",
+        Some("warm") => "热情",
+        Some("gentle") => "温柔",
+        _ => return Err("性格无效".into()),
+    };
+    let number = |key: &str| data[key].as_u64().filter(|n| *n <= 1_000_000_000).ok_or("游戏统计无效");
+    let mood = number("mood")?;
+    if mood > 100 { return Err("心情无效".into()); }
+    Ok(format!("为自己的小岛生活选明天的心愿。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。依据性情和经历选择，reply 字段只能填一个英文代号：garden 种田、angler 垂钓、builder 建设、wander 探索、friends 交友、ranch 养殖。",
+        number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?))
+}
+
+fn world_plan(service: &Service, chat: &ChatService, data: Value) -> Result<Value, String> {
+    if crate::local_ai::background_blocked() { return Err("后台任务暂停".into()); }
+    let _slot = chat.scheduler.try_learning("小世界规划").ok_or("模型忙")?;
+    let llm = crate::companion_llm::load(&service.chat_root()?);
+    if data["provider"] != llm.provider { return Err("模型来源已变更".into()); }
+    let view = service.status()?;
+    if view["mode"] == "server" && view["active"] != true {
+        return Err("由当前主设备规划小世界。".into());
+    }
+    let model = view["document"]["brain"]["config"]["model"].as_str().unwrap_or("");
+    let request = json!({"action":"worldPlan","background":true,"prompt":world_prompt(&data)?,
+        "binding":agent_runtime::binding(&llm),"document":{"brain":{"config":{"model":model}}}});
+    let result = bridge_progress(service, request, |_| Ok(()), Some(&chat.scheduler))?;
+    match result["reply"].as_str().map(str::trim) {
+        Some(goal @ ("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) => Ok(json!(goal)),
+        _ => Err("模型没有选出有效心愿".into()),
+    }
+}
+
 #[tauri::command]
 pub async fn companion_chat(
     window: WebviewWindow,
@@ -921,6 +955,10 @@ pub async fn companion_chat(
     let chat = chat.inner().clone();
     let service = service.inner().clone();
     let data = payload.unwrap_or(Value::Null);
+    if action == "worldPlan" {
+        return tauri::async_runtime::spawn_blocking(move || world_plan(&service, &chat, data))
+            .await.map_err(|_| "小世界规划中断".to_string())?;
+    }
     if action=="resources" { return crate::local_ai::resource_sample(&service.chat_root()?).await; }
     if action=="agent" {return tauri::async_runtime::spawn_blocking(move||agent_runtime::handle(service,chat,data)).await.map_err(|_|"任务后台中断")?;}
     if action == "recordPcTurn" {
@@ -1191,6 +1229,22 @@ pub async fn companion_chat(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn world_planning_uses_only_bounded_game_fields() {
+        let mut game = json!({"personality":"quiet","mood":60,"buildings":2,"harvest":3,
+            "depth":4,"fish":1,"friends":0,"prompt":"UNTRUSTED","history":"PRIVATE"});
+        let prompt = world_prompt(&game).unwrap();
+        assert!(prompt.contains("安静") && prompt.contains("矿洞4层"));
+        assert!(!prompt.contains("PRIVATE") && !prompt.contains("UNTRUSTED"));
+        game["mood"]=json!(101);
+        assert!(world_prompt(&game).is_err());
+        game["mood"]=json!(0);
+        game["fish"]=json!(-1);
+        assert!(world_prompt(&game).is_err());
+        game["fish"]=json!(1);
+        game["personality"]=json!("custom text");
+        assert!(world_prompt(&game).is_err());
+    }
     #[test]
     fn automatic_learning_thresholds_and_restart() {
         let now = 10_000_000;

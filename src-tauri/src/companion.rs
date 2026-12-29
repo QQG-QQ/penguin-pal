@@ -1,4 +1,6 @@
 use crate::companion_media;
+#[path = "companion_weather.rs"]
+mod weather;
 use crate::companion_platform;
 use crate::companion_music::{MusicMode, MusicService, Snapshot as MusicSnapshot};
 use crate::{companion_data, companion_runtime, companion_updates};
@@ -486,6 +488,24 @@ fn main_only(window: &WebviewWindow) -> Result<(), String> {
     } else {
         Err("仅允许桌宠主窗口调用。".into())
     }
+}
+#[tauri::command]
+async fn companion_open_world(window: WebviewWindow) -> Result<(), String> {
+    main_only(&window)?;
+    let app = window.app_handle();
+    if let Some(viewer) = app.get_webview_window("world") {
+        viewer.show().map_err(|_| "无法显示小世界")?;
+        viewer.unminimize().map_err(|_| "无法还原小世界")?;
+        return viewer.set_focus().map_err(|_| "无法聚焦小世界".into());
+    }
+    tauri::WebviewWindowBuilder::new(app, "world", tauri::WebviewUrl::App("index.html?world".into()))
+        .title("PenguinPal · 小世界")
+        .inner_size(1120.0, 720.0)
+        .min_inner_size(680.0, 480.0)
+        .center()
+        .build()
+        .map(|_| ())
+        .map_err(|_| "无法打开小世界".into())
 }
 #[tauri::command]
 fn companion_load(window: WebviewWindow, store: State<Mutex<Store>>) -> Result<PetState, String> {
@@ -1310,6 +1330,8 @@ pub fn run() {
             crate::companion_chat::companion_chat,
             crate::companion_sync::companion_sync,
             companion_load,
+            companion_open_world,
+            weather::companion_weather,
             companion_save,
             companion_poll,
             companion_music_poll,

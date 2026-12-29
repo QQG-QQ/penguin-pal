@@ -439,6 +439,61 @@ class IncrementalSyncScenarios(unittest.TestCase):
             request["base"] = base
         return server.sync(self.folder.name, request, NOW)
 
+    def world(self, device, version=0, token="", update=None, offset=0, operations=()):
+        request = {"protocol": 2, "namespace": "pet", "device": device, "base": self.base,
+                   "claim": True, "seed": None, "operations": list(operations),
+                   "world": {"revision": version, "base": token, "update": update}}
+        return server.sync(self.folder.name, request, NOW + offset)
+
+    def start_world(self):
+        first = self.sync(seed={})
+        self.base = {"petId": first["document"]["petId"], "revision": 0, "cursor": first["cursor"]}
+        return {"token": "a1", "data": {"version": 2, "time": NOW, "stamp": NOW, "seed": 1,
+                "job": {}, "bag": {"fish": 3}, "beds": [], "journal": []}}
+
+    def test_world_follows_one_owner_and_retries_without_repeating_a_harvest(self):
+        update = self.start_world()
+        first = self.world("A", update=update)
+        self.assertEqual(first["world"], {"revision": 1, "token": "a1"})
+        self.assertEqual(first["changes"], {})
+        self.assertEqual(self.world("A", update=update)["world"], first["world"])
+        with self.assertRaises(ValueError):
+            self.world("A", update=dict(update, data=dict(update["data"], bag={"fish": 42})))
+        self.assertNotIn("world", self.sync(device="old", protocol=1))
+        self.assertNotIn("world", self.sync(device="old")["document"])
+        read = self.world("B")
+        self.assertFalse(read["active"])
+        self.assertEqual(read["world"]["data"], update["data"])
+        self.assertNotIn("data", self.world("B", 1, "a1")["world"])
+        second = {"token": "b2", "data": dict(update["data"], bag={"fish": 4})}
+        blocked = self.world("B", 1, "a1", second, 1000)
+        self.assertEqual(blocked["world"], read["world"])
+        takeover = self.world("B", 1, "a1", second, 46000)
+        self.assertTrue(takeover["active"])
+        self.assertEqual(takeover["world"], read["world"])
+        self.assertEqual(self.world("B", 1, "a1", second, 47000)["world"]["revision"], 2)
+        late = self.world("A", 1, "a1", dict(update, token="late"), 48000, [op("tap", "care", action="pat")])
+        self.assertTrue(late["active"])
+        self.assertEqual(late["world"]["data"], second["data"])
+        self.assertEqual(self.world("A", 1, "a1", dict(update, token="late"), 49000)["world"], late["world"])
+        with self.assertRaises(ValueError):
+            self.world("A", 1, "a1", update, 49000)
+
+    def test_world_validation_and_rollback_are_atomic_with_pet_operations(self):
+        update = self.start_world()
+        for patch in [{"weather": {"city": "private"}}, {"journal": ["x" * 65536]}, {"version": 3}]:
+            with self.assertRaises(ValueError):
+                self.world("A", update=dict(update, data=dict(update["data"], **patch)),
+                           operations=[op("m", "memory", id="m", text="rollback", deleted=False)])
+        self.assertEqual(self.sync()["document"]["memories"], [])
+        self.world("A", update=update)
+        for revision, token in [(2, "future"), (1, "wrong")]:
+            with self.assertRaises(ValueError):
+                self.world("A", revision, token)
+        with self.assertRaises(ValueError):
+            self.world("A", 1, "a1", {"token": "older", "data": dict(update["data"], time=1, stamp=1)})
+        self.assertEqual(self.world("B")["world"]["data"], update["data"])
+
     def test_large_archive_returns_only_changed_records_and_retries_from_the_same_cursor(self):
         seed = server.initial({}, NOW)
         seed["memories"] = [{"id": f"m-{n}", "text": "鱼" * 1900, "at": NOW, "deleted": False}

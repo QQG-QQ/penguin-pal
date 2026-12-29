@@ -2,6 +2,7 @@
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,currentTitle,pauseWatch,watchPaused,progress as watchProgress,label,hours,browse,diaryFor,schedule} from '../lib/companionBili'
 import BiliLogin from './BiliLogin.vue'
+import {planner,setPlanner,setWeather,weatherEnabled} from '../lib/worldLife'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
 import {mindConfig,emotionLabels,moodFace,type MindConfig} from '../lib/companionMind'
@@ -13,6 +14,25 @@ const diary=computed(()=>props.view?diaryFor(props.view.document.petId):null)
 const pendingVideo=computed(()=>diary.value?.queue.find(v=>v.manual)??diary.value?.queue.find(v=>v.progress))
 const failedVideo=computed(()=>diary.value?.entries.find(e=>e.status==='播放失败'))
 const cloudViewing=ref(false)
+const worldProvider=ref('')
+const liveWeather=ref(false)
+function toggleWeather(event:Event){
+  const input=event.target as HTMLInputElement
+  try{setWeather(input.checked);liveWeather.value=input.checked}
+  catch{input.checked=liveWeather.value;error.value='无法保存天气设置。'}
+}
+watch(()=>props.view?.document.petId,id=>{
+  try{worldProvider.value=id?planner(id):'';liveWeather.value=weatherEnabled()}catch{error.value='无法读取本机小世界设置。'}
+},{immediate:true})
+function togglePlanning(event:Event){
+  if(!props.view)return
+  const input=event.target as HTMLInputElement
+  try{
+    const provider=input.checked?llm.value.provider:''
+    setPlanner(props.view.document.petId,provider)
+    worldProvider.value=provider
+  }catch{input.checked=!input.checked;error.value='无法保存小世界设置。'}
+}
 async function toggleCloud(event:Event){
   const input=event.target as HTMLInputElement
   try{cloudViewing.value=await call('biliCloudSet',input.checked)}
@@ -193,6 +213,10 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <small>聊天、记忆整理和主动搭话使用这里保存的模型。</small>
       <WebSettings v-if="native"/>
       <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
+      <label><input type="checkbox" :disabled="busy||!native||!view" :checked="worldProvider===llm.provider" @change="togglePlanning"/>允许小世界使用 {{llm.provider}} 规划明日心愿</label>
+      <small>默认仅本地自主决策。开启后每小时最多发起一轮规划，模型可能重试。仅提供性格、心情分值和游戏统计，云端会消耗额度。仅匹配已保存的服务商时生效。</small>
+      <label><input type="checkbox" :disabled="!native" :checked="liveWeather" @change="toggleWeather"/>小世界跟随现实天气</label>
+      <small>每半小时向 wttr.in 查询天气，城市由公网出口 IP 估算。代理可能影响定位。离线模式下暂停查询。</small>
     </div>
     <div v-if="tab==='outreach'">
       <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>按计划自己逛 B 站</label>

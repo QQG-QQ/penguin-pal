@@ -11,6 +11,7 @@ async function dictateScreen(){
   finally{busy.value=false}
 }
 import {recall} from '../lib/companionBili'
+import {worldRecall} from '../lib/worldLife'
 import InferenceResources from './InferenceResources.vue'
 import {computed,nextTick,ref,watch} from 'vue'
 import {convertFileSrc,invoke} from '@tauri-apps/api/core'
@@ -112,7 +113,7 @@ function send(queue=false){
   if(!input||!props.active||!props.native||!props.session||busy.value)return
   permissionOpen.value=false
   return run(async()=>{
-    const answer=!queue&&props.view&&recall(props.view.document.petId,input)
+    const answer=!queue&&props.view&&(worldRecall(props.view.document.petId,input,props.view)??recall(props.view.document.petId,input))
     viewingReply.value=answer?{input,answer}:undefined
     if(!answer)await agent(queue?'queue':activeJob.value?'append':'start',{input})
     if(text.value.trim()===input)text.value=''

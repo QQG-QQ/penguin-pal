@@ -8,7 +8,7 @@ import type { Activity, CareAction, CompanionState, Preferences } from '../lib/c
 const props = defineProps<{ state: CompanionState; status: string; connection: string; expanded: boolean; packs:MediaPack[]; native:boolean; importing:boolean; systemReduced:boolean; musicStatus:string; codexEnabled:boolean; petName?:string }>()
 const emit = defineEmits<{
   care: [CareAction]; action: [Activity]; performance: [string]; codex: []; chat: []; close: []; hide: []; quit: []; install: []
-  preference: [Partial<Preferences>]; expand: [boolean]; snap: []; tools: []; importPack:[]; refreshPacks:[]; packFolder:[]
+  preference: [Partial<Preferences>]; expand: [boolean]; snap: []; tools: []; world: []; importPack:[]; refreshPacks:[]; packFolder:[]
 }>()
 const privacy = ref(false),tab=ref<'home'|'actions'|'media'>('home'),category=ref('互动')
 interface QuickProvider { id: string; name: string; model?: string; inUse?: boolean }
@@ -79,6 +79,7 @@ const toggles: { key: keyof Preferences; label: string }[] = [
       <button @click="emit('care', 'feed')">投喂</button><button @click="emit('chat')">聊聊</button>
       <button @click="emit('action', 'happy')">开心</button><button @click="emit('care', 'rest')">休息</button>
     </div>
+    <button class="install" @click="emit('world')">小世界 · 看看{{petName||'企鹅'}}在做什么 ↗</button>
     <div class="rule"></div><label class="caption">移动</label>
     <div class="choices">
       <button v-for="(label, mode) in { wander: '散步', follow: '跟随', still: '静止' }" :key="mode"

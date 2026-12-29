@@ -164,7 +164,13 @@ function viewingResult(request,vision,output){
 function requireTranscript(request){
   if(!request.subtitles?.trim())throw Error('当前模型需要字幕或清晰语音，本段未计入进度')
 }
+function worldInput(request){
+  return {system:'只选择一项心愿。仅返回含 reply 的 JSON 对象，不使用任何工具。',input:request.prompt,
+    schema:object({reply:{...string,enum:['garden','angler','builder','wander','friends','ranch']}})}
+}
 export async function run(request,{factory}={}){
+  const world=request.action==='worldPlan'?worldInput(request):null
+  if(world&&request.provider?.kind==='deepSeek')return deepseek(request,world.system,JSON.stringify(world.schema),world.input)
   const viewing=request.action==='biliImpression'
   if(viewing&&request.provider?.kind==='ollama')return ollama(request,'','')
   if(viewing&&request.provider?.kind==='deepSeek'){
@@ -243,7 +249,7 @@ let extra='\n图片表达：根据 context.visual、当前 mood/personality 和�
     const activeConfig=configResult.config??{}
     const followsCli=Boolean(activeConfig.model||(activeConfig.model_provider&&activeConfig.model_provider!=='openai'))
     const model=request.document?.brain?.config?.model?.trim()||(followsCli?'':'gpt-6.1-sol')
-    let view
+    let view=world
     if(viewing){
       const catalog=await rpc.request('model/list',{})
       const selected=model||activeConfig.model
@@ -274,6 +280,7 @@ let extra='\n图片表达：根据 context.visual、当前 mood/personality 和�
       await rpc.request('turn/start',{threadId:thread.id,approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false},outputSchema:view?.schema||planning?.schema||resultSchema,input:[{type:'text',text:input},...(view?.vision?[{type:'image',url:'data:image/jpeg;base64,'+request.image}]:[])]})
       await completed
       let output;try{output=JSON.parse(replies.at(-1)??'')}catch{throw Error('模型没有返回有效的陪伴数据')}
+      if(world)return {reply:output.reply}
       if(view)return viewingResult(request,view.vision,output)
       if(agent)return adapter.normalize(output,planning.choices,model)
       const validated=validateResult(output,sources,request.action==='reply'&&request.learnExperiences===true)
@@ -339,6 +346,7 @@ async function deepseek(request,instruction,extra,transcript){
     last=choice?.message?.content??''
     if(!last.trim()){lastError='返回内容为空（finish_reason='+(choice?.finish_reason??'unknown')+'，可能被截断）';if(choice?.finish_reason==='length')budget=6144;continue}
     try{
+      if(request.action==='worldPlan')return {reply:JSON.parse(last).reply}
       if(transcript)return viewingResult(request,false,JSON.parse(last))
       const validated=validateResult(JSON.parse(last),sources,request.action==='reply'&&request.learnExperiences===true)
       if(request.action==='analysis'&&(validated.analyses.length!==sources.length||sources.some(x=>!validated.analyses.some(a=>a.sourceId===x.id))))throw Error('这批对话未完整整理，已保留待重试')
@@ -384,6 +392,18 @@ async function ollama(request,instruction,extra){
     && (!policy.models?.[preferred]?.caps?.length || policy.models[preferred].caps.includes('completion'))
   const seconds=request.provider.keepSeconds
   const keepAlive=Number.isInteger(seconds)&&seconds>=0&&seconds<=7200?(seconds===0?0:seconds+'s'):'5m'
+  if(request.action==='worldPlan'){
+    const model=selectModel(choice,available,'',false,undefined,policy,{background:true})
+    const {localRequest}=await import('./agent-plan.mjs')
+    const {system,input,schema}=worldInput(request)
+    const messages=[{role:'user',content:system+'\n'+input}]
+    const res=await localRequest(baseUrl+'/api/chat',{model,messages,stream:false,think:false,
+      format:schema,keep_alive:keepAlive,options:{num_predict:96,num_ctx:Math.min(policy.models?.[model]?.window||4096,4096)}},60000,request.provider)
+    if(!res.ok)throw Error('本机模型规划不可用')
+    const result=await res.json()
+    request.meter?.(result)
+    return {reply:JSON.parse(result.message.content).reply}
+  }
   if(request.action==='biliImpression'){
     if(strata)throw Error('观影只允许本机 Ollama')
     const visual=available.filter(id=>policy.models?.[id]?.caps?.includes('vision')&&

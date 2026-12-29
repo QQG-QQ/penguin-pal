@@ -21,4 +21,7 @@ export interface Reflection {
   evidence:string
   previous:string|null
 }
-export interface SyncView {reflections?:Reflection[];mode:'local'|'server';server:SyncServer|null;capture:boolean;captureWarning?:boolean;document:SyncDocument;tendency?:{label:string;name:string;warmth:number;stress:number;proactive:number;brief:number}|null;habits?:Partial<Record<CompanionScene,HabitAction>>;pending:number;message:string;lastSync:number;active:boolean;running:boolean;history?:HistoryStatus}
+export interface SyncView {
+  serial?:number;world?:{revision:number;token:string;data:unknown}|null;worldPending?:boolean;worldConflict?:boolean
+  reflections?:Reflection[];mode:'local'|'server';server:SyncServer|null;capture:boolean;captureWarning?:boolean;document:SyncDocument;tendency?:{label:string;name:string;warmth:number;stress:number;proactive:number;brief:number}|null;habits?:Partial<Record<CompanionScene,HabitAction>>;pending:number;message:string;lastSync:number;active:boolean;running:boolean;history?:HistoryStatus
+}

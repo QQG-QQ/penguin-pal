@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {autoConnect,petMode,petTick,speak} from "./lib/holo"
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { cursorPosition, currentMonitor, primaryMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window'
 import {browse,paused,setBrowsing,browsing,blockReason,checkBlock,clock as browseClock,viewingBlock,continuing,restoreWatch} from './lib/companionBili'
 import CompanionPanel from './components/CompanionPanel.vue'
+import {worldLife} from './lib/worldLife'
 import CompanionSprite from './components/CompanionSprite.vue'
 import CompanionDJ from './components/CompanionDJ.vue'
 import CompanionBoot from './components/CompanionBoot.vue'
@@ -67,6 +68,7 @@ async function chatTick(){if(!native||disposed||previewGreeting.value)return;try
 async function openChat(){chatOpen.value=true;tools.value=false;await toggleMenu(true);if(native){try{receiveChat(await invoke<ChatView>('companion_chat',{action:'status',payload:null}))}catch(e){error.value=String(e)}}}
 let syncTimer:number|undefined,syncBusy=false
 function receiveSync(value:SyncView,apply=false){
+  if((value.serial??0)<(syncView.value?.serial??0))return
   const previous=syncView.value?.document.brain?.event?.id
   const event=value.document.brain?.event
   if(syncView.value&&event&&previous!==event.id&&event.confidence>=(value.document.brain?.config.confidence??60)&&Date.now()-event.at<60000&&(value.document.brain?.config.animations??true)&&activity.value==='idle'&&!busy.value&&!pressed&&!menu.value&&!airborne.value&&!musicScene.value.showing&&!still.value&&Date.now()>=manualUntil){
@@ -578,11 +580,39 @@ async function frame(){
       const rhythm=state.value.preferences.rhythm==='calm'?2:state.value.preferences.rhythm==='lively'?.65:1
       nextActivity=Date.now()+(25000+Math.random()*30000)*rhythm
     }
-    if(habit!=='wait'&&!syncView.value?.document.social?.proactive&&Date.now()>nextLine&&!busy.value&&!pressed&&!menu.value&&!dockHidden.value&&!fullscreen.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){talk(state.value.hunger>75?'小鱼可以留一点给我吗？':localLine(state.value.preferences.personality,context.value,Math.random()));nextLine=Date.now()+300000+Math.random()*600000}
+    if(habit!=='wait'&&!syncView.value?.document.social?.proactive&&Date.now()>nextLine&&!busy.value&&!pressed&&!menu.value&&!dockHidden.value&&!fullscreen.value&&(syncView.value?.mode!=='server'||(syncView.value.active&&Date.now()-syncView.value.lastSync<45000))){
+      const news=state.value.hunger<=75&&!state.value.preferences.quiet&&!safeMode.value&&world.takeNews()
+      talk(state.value.hunger>75?'小鱼可以留一点给我吗？':news||localLine(state.value.preferences.personality,context.value,Math.random()))
+      nextLine=Date.now()+300000+Math.random()*600000
+    }
   }catch{cancelDrag();attached=undefined;updateActivity('idle');nextActivity=Date.now()+60000;error.value=deepSeek.value?'移动已暂停，稍后会自动恢复。':'移动已暂停，仍可打开 Codex。'}finally{inFrame=false}
 }
 async function tick(){await frame();if(!disposed)tickTimer=window.setTimeout(()=>{void tick()},frameDelay(!visible.value||hiddenForFullscreen.value||dockHidden.value,dragging.value||airborne.value||activity.value==='walk'||!!attached||musicScene.value.showing,activity.value!=='idle'||busy.value))}
-async function pollTick(){await poll();if(!disposed)pollTimer=window.setTimeout(()=>{void pollTick()},visible.value?1000:2500)}
+const world=worldLife(native?receiveSync:undefined)
+provide('flushWorld',world.flush)
+function worldTick(){
+  if(previewGreeting.value)return
+  const doc=syncView.value?.document
+  if(native&&!doc)return
+  const pet={mood:65,energy:80,hunger:0,affection:0,moodReason:'',moodAt:0,personality:state.value.preferences.personality}
+  const local=doc??{schema:1,petId:'preview',revision:0,updatedAt:0,pet,memories:[],conversations:[],moodHistory:[]}
+  const allowModel=!safeMode.value&&!fullscreen.value&&!busy.value&&!menu.value&&!state.value.preferences.quiet
+  world.tick({doc:local,view:syncView.value,native,provider:llmProvider.value,still:still.value,allowModel,allowWeather:!safeMode.value})
+}
+async function openWorld(){
+  try{
+    if(native)await invoke('companion_open_world')
+    else if(!window.open('?world','world','width=1120,height=720'))throw Error('请允许打开观察窗口')
+    await toggleMenu(false)
+  }catch(e){error.value=String(e)}
+}
+onBeforeUnmount(world.close)
+async function pollTick(){
+  await poll()
+  if(disposed)return
+  worldTick()
+  pollTimer=window.setTimeout(()=>{void pollTick()},visible.value?1000:2500)
+}
 function motionChanged(e:MediaQueryListEvent){reduce.value=e.matches}
 watch([fullscreen,visible],([full,shown])=>{
   viewingBlock.value=full?'全屏应用中，暂停观影':!shown?'桌宠已隐藏，暂停观影':''
@@ -656,7 +686,7 @@ onBeforeUnmount(()=>window.clearInterval(holoTimer))
     <div v-show="menu" class="panel-host" :style="{left:`${panel.x}px`,top:`${panel.y}px`}" @contextmenu.stop.prevent>
       <CompanionChat v-show="chatOpen" :active="chatOpen" :native="native" :view="syncView" :session="chatSession" :visual="visualBoard" @close="toggleMenu(false)" @received="receiveChat" @reaction="chatReaction" @tools="openTools"/>
       <CompanionDiagnostics v-if="tools" :native="native" :from-chat="toolsFromChat" :view="syncView" :visual="visualBoard" :reference="companionArtwork('idle').src" :allow-work-chat="state.preferences.allowWorkChat" @visual="receiveVisual" @work-chat="preferencesChanged({allowWorkChat:$event})" @close="closeTools" @safe="setSafety" @sync="receiveSync" @chat="receiveChat"/>
-      <CompanionPanel v-else-if="menu&&!chatOpen" :state="state" :packs="packs" :native="native" :importing="importing" :system-reduced="reduce" :codex-enabled="!deepSeek" :pet-name="petName" @import-pack="importPack" @refresh-packs="refreshPacks" @pack-folder="openPackFolder" :music-status="musicLabel" :status="statusLabel" :connection="`${relationship(state.affection)} · ${connection}`" :expanded="expanded" @close="toggleMenu(false)" @expand="expandPanel" @care="interact" @action="requestAction" @performance="requestPerformance" @codex="openCodex" @chat="openChat" @preference="preferencesChanged" @hide="hidePet" @quit="quit" @install="installHooks" @snap="snap" @tools="openTools"/>
+      <CompanionPanel v-else-if="menu&&!chatOpen" :state="state" :packs="packs" :native="native" :importing="importing" :system-reduced="reduce" :codex-enabled="!deepSeek" :pet-name="petName" @import-pack="importPack" @refresh-packs="refreshPacks" @pack-folder="openPackFolder" :music-status="musicLabel" :status="statusLabel" :connection="`${relationship(state.affection)} · ${connection}`" :expanded="expanded" @close="toggleMenu(false)" @expand="expandPanel" @care="interact" @action="requestAction" @performance="requestPerformance" @codex="openCodex" @chat="openChat" @preference="preferencesChanged" @hide="hidePet" @quit="quit" @install="installHooks" @snap="snap" @tools="openTools" @world="openWorld"/>
     </div>
     <p v-if="error" class="notice" role="alert" @click="error=''">{{error}}</p>
   </main>
