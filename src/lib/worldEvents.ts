@@ -12,7 +12,8 @@ import {arrived,disband,dispatch,rememberCrew} from './worldEventPeople'
 import {candidates,coolKey,intensity,type Candidate} from './worldEventRules'
 import {distance,noise,path,terrain,wet} from './worldMap'
 import {relay,spread} from './worldNews'
-import {progressSociety} from './worldSociety'
+import {progressSociety,resident} from './worldSociety'
+import {experience} from './worldCommunity'
 import {service} from './worldTown'
 
 function nextHour(at:number){
@@ -89,6 +90,10 @@ function start(w:World,e:Incident){
     if(!i&&kind==='drought')for(const bed of w.beds)if(bed.planted)bed.watered=0
   }
   const loss=kind==='fire'?55:kind==='slide'?23:kind==='flood'?14:kind==='drought'?8:0
+  const grid=w.society.civic?.regions[town]?.upkeep
+  if(grid&&(kind==='closure'||kind==='flood'||kind==='slide'))grid.road=Math.min(100,grid.road+22*strength)
+  if(grid&&(kind==='fire'||kind==='typhoon'||kind==='flood'))grid.houses=Math.min(100,grid.houses+14*strength)
+  if(grid&&grid.houses>=95)grid.power=grid.signal=false
   if(loss)b.habitat[i]=Math.min(95,b.habitat[i]+loss*strength)
   if(loss||kind==='closure'||kind==='birds'||kind==='bloom')b.revision++
   if(kind==='shortage')stores(w,town,-9*strength)
@@ -138,6 +143,8 @@ function outcome(w:World,e:Incident){
       const civic=s.civic!
       if(civic.cash[office(town)]<4||!adjust(s,town,{木材:-2,工具:-1}))return '等待工程预算和材料'
       transfer(civic,office(town),firm(town,1),4,'工程')
+      const grid=civic.regions[town].upkeep
+      if(grid)grid.road=Math.max(0,grid.road-35)
       const detour=power>=2&&c.stores>=20&&reroute(w,road)
       if(detour)record(civic,town,'抢修后开通新道路')
       stores(w,town,detour?-12:-5)
@@ -272,7 +279,11 @@ function hourly(w:World,personal:boolean){
   }
   if(w.society.civic){
     transportHour(w,civilization(w.seed))
-    if(hour%6===0)localNews(w)
+    if(hour%6===0||hour===15||hour===21){
+      const people=w.society.homes.map((_,id)=>resident(w,id))
+      if(hour%6===0)localNews(w,people)
+      if(hour===12||hour===15||hour===21)experience(w,people)
+    }
   }
   if(hour%6===0)relay(w)
   for(const c of candidates(w,hour%6!==0,personal))enqueue(w,c)

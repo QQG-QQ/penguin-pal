@@ -63,3 +63,26 @@ export function wakeAt(at:number){
   return d.setHours(6,0,0,0)
 }
 export function rains(sky:number){return sky===1||sky===5}
+
+// The home valley follows the reported sunrise and sunset. Latitude changes the length of the day.
+export function daylight(d:ReturnType<typeof calendar>,y:number){
+  const equinox=Date.UTC(d.year,2,20)/dayLength
+  const tilt=.409*Math.sin(2*Math.PI*(d.day-equinox)/365.2425)
+  const arc=(row:number)=>{
+    const latitude=Math.max(-1.43,Math.min(1.43,(365-row)*.0036))
+    return Math.acos(Math.max(-1,Math.min(1,-Math.tan(latitude)*Math.tan(tilt))))*12/Math.PI
+  }
+  const half=(d.set-d.rise)/2
+  const span=Math.min(12,Math.max(0,arc(y)+(d.weather?.rise!=null&&d.weather.set!=null?half-arc(192):0)))
+  const noon=(d.set+d.rise)/2,rise=Math.max(0,noon-span),set=Math.min(24,noon+span)
+  return {...d,rise,set,night:span<12&&(d.hour<rise||d.hour>=set)}
+}
+export const moons=['新月','蛾眉月','上弦月','盈凸月','满月','亏凸月','下弦月','残月']
+export function oceanClock(time:number,x:number,y:number){
+  const days=(time-Date.UTC(2000,0,6,18,14))/dayLength
+  const phase=((days/29.53059)%1+1)%1
+  const wave=days*2*Math.PI*24/12.42+x*.031
+  const spring=.72+.28*Math.cos(4*Math.PI*phase)
+  return {phase,moon:moons[Math.round(phase*8)%8],tide:spring*Math.cos(wave),
+    current:Math.sin(y*.032)*.55-spring*Math.sin(wave)*.45}
+}

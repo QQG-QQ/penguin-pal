@@ -1,4 +1,7 @@
 import {cropArt,produceStand} from './worldFarmArt'
+import {daylight,oceanClock} from './worldCalendar'
+import {culture,localFestival} from './worldCommunity'
+import type {Basin} from './worldBiosphere'
 import {outpostLots} from './worldLedger'
 import {farmDuration} from './worldExchange'
 import {varieties} from './worldProduction'
@@ -239,7 +242,12 @@ function farmyard(r:Brush,w:World){
   for(let i=0;i<w.beds.length;i++){
     const p=fields[i]
     const b=w.beds[i],a=X(p),v=Y(p)
-    r(a-12,v-12,24,24,'#a46842');r(a-10,v-10,20,20,b.planted?'#855339':'#bf7a48')
+    if(b.untilled){
+      if(!w.beds[i-1]?.untilled){r(a-10,v-6,3,12,wood);r(a-10,v-6,8,4,light)}
+      for(const dx of [-4,2,6])r(a+dx,v+2-(i+dx)%4,2,5,dx===2?'#b8cd61':'#548648')
+      continue
+    }
+    r(a-12,v-12,24,24,'#a46842');r(a-10,v-10,20,20,b.planted&&b.watered>=2?'#744735':'#bf7a48')
     for(const d of [-7,0,7])r(a-8,v+d,16,2,'#6d423750')
     if(!b.planted)continue
     const growth=mature(w,i)?1:Math.min(.86,(w.time-b.planted)/farmDuration(w,i))
@@ -350,6 +358,8 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
       }
       const land=locality(civilization(w.seed),w.society.counts,cell,w.built)
       if(land.lot||land.farm||detours.has(tile(x,y))||view.yards.has(tile(x,y)))continue
+      const patch=w.society.civic?.basins?.[affected]
+      if(patch&&!cell.depth&&n<.29)forestFloor(r,tile(x,y),patch,n,season)
       if(land.density>.015&&verge(r,w,tile(x,y),season,n))continue
       if(vegetation(r,cell,n))continue
       const p=tile(x,y)
@@ -363,6 +373,25 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
       wild(r,cell,p,terrainColors[season](p),noise(w.seed+11,p))
     }
   return block
+}
+function forestFloor(r:Brush,p:number,b:Basin,n:number,season:number){
+  const x=X(p),y=Y(p)
+  if(b.snow>8&&b.temperature<3)oval(r,x,y,9,4,'#edf9fcaf')
+  else if(b.soil>70&&n<.07)oval(r,x,y,8,3,'#71b6c795')
+  else if(n<b.plants[3]/340)oval(r,x,y,8,4,'#618b3ca4')
+  else if(season===2||n<b.litter/420){
+    r(x-7,y+1,5,2,'#dc903d');r(x+3,y-5,2,4,'#ab603b')
+  }
+  if(n<b.plants[5]/620){
+    r(x-3,y-5,3,6,'#f6deb0');r(x-6,y-6,9,3,'#a8472f');r(x-4,y-8,5,2,'#de7147')
+  }else if(n<.04&&b.plants[1]>15){
+    for(let i=1;i<9;i++){
+      r(x-i,y-10+i,1,1,'#f8f8ffad')
+      if(i%3===0){r(x-i,y-10,i,1,'#f8f8ff8a');r(x,y-10,1,i,'#f8f8ff8a')}
+    }
+  }else if(n>.2&&n-.2<b.plants[2]/550){
+    for(let k=0;k<4;k++){r(x+k*2,y-k*2,2,4,'#3b6533');r(x+k*2-3,y-k*2,4,2,'#71a746')}
+  }
 }
 function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
   const blocks=new Map<string,HTMLCanvasElement>()
@@ -386,6 +415,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
       blocks.clear();revision=key;climate=cam.climate
       detours=new Set(Object.values(w.events?.routes??{}).flat())
       yards.clear()
+      for(let i=0;i<w.beds.length;i++)yards.add(fields[i])
       for(const site of w.society.civic?.settlements??[]){
         for(const p of site.spur)detours.add(p)
         for(const lot of outpostLots(site)){
@@ -497,7 +527,9 @@ function waterfront(r:Brush,p:number,people:number,t:number){
 function settlement(r:Brush,w:World,i:number,t:number,ctx:Ctx){
   const map=civilization(w.seed),town=map.towns[i],count=w.society.counts[i]
   const plan=map.layout.districts[i]
-  if(count.city)buildings(r,plan,count.city,{ctx,night:calendar(w).night,t,region:w.society.civic?.regions[i]})
+  const d=daylight(calendar(w),yOf(town.p))
+  if(count.city)buildings(r,plan,count.city,{ctx,night:d.night,t,region:w.society.civic?.regions[i],
+    festival:!!(d.festival||localFestival(map,i,d.day)),hour:d.hour,dry:![1,3,5].includes(d.sky)})
   const stand=w.society.civic?.stall
   if(i)townSquare(r,plan,town.market,t,count.people>0&&count.event!=='洪水',stand?.town===i)
   if(stand?.town===i)produceStand(r,X(town.market),Y(town.market)-3,stand.units)
@@ -514,9 +546,12 @@ function marketPosition(plan:District,index:number){
 function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ctx:Ctx){
   const map=civilization(w.seed)
   const walkers:ReturnType<typeof localTravelers>=[]
+  const colors=new Map<number,string>()
   for(let i=0;i<map.towns.length;i++)if(visible(map.towns[i].p)){
     settlement(r,w,i,t,ctx)
-    walkers.push(...localTravelers(w,i))
+    const locals=localTravelers(w,i)
+    for(const a of locals)colors.set(a.key,culture(map,i).tint)
+    walkers.push(...locals)
   }
   for(const site of w.society.civic?.settlements??[]){
     if(!visible(site.p))continue
@@ -533,6 +568,7 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   }
   for(let id=0;id<neighbors.length;id++){
     const a=resident(w,id)
+    colors.set(a.key,culture(map,a.town).tint)
     if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
   }
   const aboard=new Set(w.society.civic?.lines.filter(l=>l.depart<=w.time).flatMap(l=>l.riders))
@@ -552,6 +588,8 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
       if(!sick)uniform(r,u,v,role)
     }
     if(age>=65){r(u-9,v-24,18,6,'#d1cfc9');r(u+8,v-10,2,12,wood)}
+    const sash=colors.get(key)
+    if(sash)r(u-6,v-11,12,w.society.civic?.lives?.[key]?.winter?5:2,sash)
     if(sick){r(u-6,v-12,12,5,'#eef6f0');r(u-2,v-32,4,7,'#85bac6')}
   }
 }
@@ -618,11 +656,12 @@ function tool(ctx:Ctx,w:World,x:number,y:number,t:number){
 }
 function sky(ctx:Ctx,w:World,t:number){
   const m=ctx.getTransform(),l=-m.e/m.a,v=-m.f/m.d,sw=ctx.canvas.width/m.a,sh=ctx.canvas.height/m.d
-  const {hour,sky,rise,set}=calendar(w),r=brush(ctx)
-  const night=Math.max(0,Math.min(1,Math.max(rise-hour,hour-set)+.5))
+  const {hour,sky,rise,set}=daylight(calendar(w),(v+sh/2)/unit),r=brush(ctx)
+  const night=rise===set?1:set-rise>=24?0:Math.max(0,Math.min(1,Math.max(rise-hour,hour-set)+.5))
   if(Math.min(Math.abs(hour-rise),Math.abs(hour-set))<.75)r(l,v,sw,sh,'#ff902e23')
   if(night>0){
-    r(l,v,sw,sh,'rgba(29,29,84,'+(night*.59)+')')
+    const moon=oceanClock(w.time,0,0)
+    r(l,v,sw,sh,'rgba(29,29,84,'+(night*(.55+.07*Math.cos(moon.phase*2*Math.PI)))+')')
     for(const p of [w.home,sites.visit,sites.cook,sites.trade]){
       const x=X(p),y=Y(p)-15,g=ctx.createRadialGradient(x,y,1,x,y,53)
       g.addColorStop(0,'rgba(255,196,80,'+night*.67+')');g.addColorStop(1,'#ffbf5a00')
@@ -714,6 +753,13 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   for(const p of waterfalls(w.seed))if(visible(p)&&wet(terrain(w.seed,p)))cascade(r,X(p),Y(p)-10,t)
   const seat=w.society.civic?.lines.find(l=>l.id===w.job.ride&&w.time>=l.depart)
   if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false}
+  if(walking&&!air&&!wet(terrain(w.seed,from))){
+    const step=Math.floor((w.time-w.job.start)/(w.job.pace??390))
+    for(let j=Math.max(0,step-3);j<=step;j++){
+      const p=w.job.route[j]
+      if(p!==undefined)r(X(p)+(j%2?3:-3),Y(p)+6,4,3,'#49392f66')
+    }
+  }
   if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
   if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营'))){
     for(let j=0;j<17;j++){

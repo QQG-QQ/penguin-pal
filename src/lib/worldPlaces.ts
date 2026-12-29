@@ -77,7 +77,7 @@ export function accessReason(w:World,p:Place,host?:number,observer=false){
   }
   if(!unlocked(p.region,w.built))return '尚未通航'
   if(p.town>=0&&w.society.counts[p.town].event==='洪水'&&p.id!=='home')return '洪水封闭'
-  if(policy.gate==='私宅'&&p.id!=='home'&&!p.id.startsWith('b')){
+  if(!observer&&policy.gate==='私宅'&&p.id!=='home'&&!p.id.startsWith('b')){
     const owner=host!==undefined?resident(w,host):undefined
     if(!owner||!owner.alive||owner.sick||owner.home!==p.p||owner.inside!==p.p||(w.friends[host!]??0)<2||hour<8||hour>=20)return '需要住户邀请'
   }
@@ -292,7 +292,11 @@ function applyEffect(w:World,p:Place,s:RoomState,item:Furniture){
   const {kind}=item,cap=objects[kind]
   if(cap.cost&&cap.cost!=='coin')w.bag[cap.cost]--
   if(cap.give)w.bag[cap.give]++
-  if(cap.energy)w.energy=Math.min(100,w.energy+cap.energy)
+  if(cap.energy){
+    const g=w.society.civic?.regions[p.town]?.upkeep
+    const comfort=g&&['床','沙发','椅子','长椅'].includes(kind)?1-g.houses/500-Number(!g.power)*.1:1
+    w.energy=Math.min(100,w.energy+Math.round(cap.energy*comfort))
+  }
   if(cap.stock&&cap.stock>0&&kind!=='育苗床')s.stock+=cap.stock
   if(kind==='工具箱')w.spaces!.wear=0
   if(kind==='育苗床')s.growth=Math.min(100,(s.growth??0)+10)

@@ -1,4 +1,5 @@
 import {civilDay} from './worldDevelopment'
+import {interests,localFestival} from './worldCommunity'
 import {civilJobs,civilSites,type Civic} from './worldLedger'
 import {position} from './worldTransit'
 import {closures,disaster,dutyAt,hourMs,type EventBook} from './worldEventData'
@@ -18,7 +19,7 @@ export type Society={
   day:number;counts:Census[];homes:number[];moving:{id:number;to:number}|null
   bonds:number[];history:{day:number;text:string}[];protectedDays:number;traded:number
 }
-type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'>&{friends?:number[]}
+type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'>&{friends?:number[]}
 const {economy,travel}=rules
 const events=['平年','洪水','干旱','丰收']
 export function birth(map:Network,id:number){
@@ -104,7 +105,7 @@ function exchange(map:Network,s:Society,book?:EventBook){
   return map.towns[from].name+'有'+moved+'人迁往'+map.towns[to].name+
     (s.moving?'，包括'+profile(s,s.moving.id).name:'')
 }
-function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook){
+function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather']){
   if(s.moving){
     const link=connection(map,s.homes[s.moving.id],s.moving.to,false)
     if(link&&impassable(map,map.links.indexOf(link),book))s.moving=null
@@ -127,12 +128,14 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook){
     if(changed)notes.unshift(map.towns[i].name+changed)
   }
   notes.unshift(...vitalDay(map,s,friends))
-  if(s.civic)civilDay(map,s,book)
+  if(s.civic)civilDay(map,s,book,weather)
   const migration=s.civic?'':exchange(map,s,book)
   if(migration)notes.unshift(migration)
   if(!s.civic||s.day%7===0)for(const [i,t] of s.homes.entries()){
     const friend=(i+1)%neighbors.length
-    s.bonds[i]=Math.max(0,Math.min(1000,s.bonds[i]+(t===s.homes[friend]?s.civic?5:1:-1)))
+    const met=s.civic?.lives?.[s.registry!.rows[i][0]]?.met===s.registry!.rows[friend][0]
+    const change=t!==s.homes[friend]?-1:met?5:1
+    s.bonds[i]=Math.max(0,Math.min(1000,s.bonds[i]+change))
   }
   if(s.counts[0].stores>=30)s.protectedDays++
   if(s.day%30===0)notes.push('各地共 '+s.counts.reduce((n,c)=>n+c.people,0)+' 人，保护累计 '+s.protectedDays+' 天')
@@ -148,7 +151,7 @@ export function progressSociety(w:SocietyWorld,at:number){
   }
   const map=civilization(w.seed)
   initializeTowns(s,map)
-  while(s.day<day)advanceDay(map,s,w.friends,w.events)
+  while(s.day<day)advanceDay(map,s,w.friends,w.events,w.weather)
   return true
 }
 export function landUse(w:SocietyWorld,x:number,y:number){
@@ -156,7 +159,7 @@ export function landUse(w:SocietyWorld,x:number,y:number){
   return locality(civilization(w.seed),w.society.counts,c)
 }
 type Journey={out:number[];start:number;end?:number;purpose:string;move:boolean;indoors?:boolean}
-const plans=new Map<string,Journey>()
+const schedules=new WeakMap<Society,Map<string,Journey>>()
 function append(a:number[],b:number[]){
   return a.length&&b.length&&a[a.length-1]===b[0]?[...a,...b.slice(1)]:[]
 }
@@ -323,7 +326,31 @@ function schedule(w:SocietyWorld,id:number,festival:boolean):Journey{
     const out=doctor&&event!=='洪水'?walk(map,home,doctor):[home]
     return {out,start,purpose:out.length>1?'就医':'在家养病',move:false,indoors:out.length>1}
   }
-  if(event==='洪水')return {out:[home],start,purpose:'居家避洪',move:false}
+  if(event==='洪水'){
+    const shelter=facility(plan,count,'应急中心')??facility(plan,count,'学校')
+    const out=shelter?walk(map,home,shelter):[]
+    return out.length?{out,start,purpose:'前往应急避难点',move:false,indoors:true}:{out:[home],start,purpose:'居家避洪',move:false}
+  }
+  const feast=localFestival(map,from,s.day)
+  festival||=!!feast
+  const weekend=[0,6].includes((s.day+4)%7)
+  if(s.civic&&weekend&&!festival){
+    const pref=interests(s.civic,person.key)
+    const kin=s.registry!.rows.slice(0,s.homes.length).findIndex(a=>a[3]===from&&a[5]>=0&&a[5]<=s.day&&
+      (a[0]===person.parent||a[4]===person.key))
+    if(kin>=0&&noise(from,s.day)<.35){
+      const host=Math.min(id,kin),out=walk(map,home,residence(map,from,host))
+      if(out.length)return {out,start:10,end:16,purpose:'家庭聚会',move:false,indoors:true}
+    }
+    const place=facility(plan,count,pref.place)
+    if(place!==undefined&&draw<(pref.personality==='外向'?.65:.38)){
+      const out=walk(map,home,place)
+      const [open,close]=designFor(pref.place).hours
+      const night=pref.hobby==='观星'
+      if(out.length)return {out,start:night?18:Math.max(open,pref.early?9:13),end:night?22:Math.min(16,close),
+        purpose:'爱好 · '+pref.hobby,move:false,indoors:true}
+    }
+  }
   if(visitors.includes(role)&&draw<travel.remoteChance){
     const out=fieldVisit(map,home,id,s.day,role)
     if(out.length)return {out,start,purpose:staff.includes(role)?'生态巡护':'野外考察',move:false,indoors:sightAt.has(out[out.length-1])}
@@ -346,7 +373,7 @@ function schedule(w:SocietyWorld,id:number,festival:boolean):Journey{
   const work=festival?meeting:visit?residence(map,from,friend):job.p??(id%3?t.market:meeting)
   const out=walk(map,home,work)
   if(!out.length)return {out:[home],start,purpose:'在家',move:false}
-  const purpose=festival?'参加集会':visit?'拜访'+other.name:role==='学生'?'到学校上课':role==='教师'?'在学校授课':
+  const purpose=festival?'参加'+(feast||'集会'):visit?'拜访'+other.name:role==='学生'?'到学校上课':role==='教师'?'在学校授课':
     role==='退休居民'?'散步':job.p!==undefined?'在'+job.kind+'工作':'在街区活动'
   return {out,start:festival||visit?start:hours!.start,end:festival||visit?undefined:hours!.end,
     purpose,move:false,indoors:!festival&&!visit&&job.p!==undefined}
@@ -362,6 +389,8 @@ export function resident(w:SocietyWorld,id:number){
   const key=[w.seed,s.day,w.events?.revision,closures(w.events).map(e=>e.start+'-'+e.p),id,person.key,person.role,person.alive,person.sick,friend.key,friend.alive,friend.sick,
     s.counts[s.homes[id]].city?.levels.length,s.homes[id],s.homes[(id+1)%neighbors.length],s.moving?.to,s.moving?.id,
     s.counts[s.homes[id]].event,!!festival,s.bonds[id]>=8].join('/')
+  let plans=schedules.get(s)
+  if(!plans)schedules.set(s,plans=new Map())
   if(!plans.has(key)){
     if(plans.size>=96)plans.delete(plans.keys().next().value!)
     plans.set(key,schedule(w,id,!!festival))

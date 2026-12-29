@@ -1,12 +1,14 @@
 import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
-import {products,capacity,firm,person,sectors,type Civic,type Lot} from './worldLedger'
+import {products,capacity,debitFood,firm,person,sectors,type Civic,type Lot,type Region} from './worldLedger'
 import {validReport} from './worldEventSave'
 import type {Report} from './worldEventData'
 import {laws} from './worldLaw'
 import {modes} from './worldTransit'
 import {recipes,varieties} from './worldProduction'
 import {cols,rows} from './worldMap'
+import {validBasins} from './worldBiosphere'
+import {validLives} from './worldCommunity'
 
 const int=(n:number)=>Number.isSafeInteger(n)&&n>=0
 const list=<T>(a:T[],max:number)=>Array.isArray(a)&&a.length<=max
@@ -53,6 +55,8 @@ function transit(b:Civic,w:World,map:Network){
   for(const l of b.lines){
     if(!l||!link(l.link)||!int(l.mode)||!modes[l.mode]||ids.has(l.id)||!inventory(l.cargo))return false
     const edge=map.links[l.link]
+    if(l.fresh!==undefined&&(!l.cargo.果蔬||!numbers(l.fresh,2)||l.fresh.length!==2||
+      l.fresh[0]>=15||l.fresh[1]>=b.regions.length))return false
     if(!(edge.a===l.from&&edge.b===l.to||edge.b===l.from&&edge.a===l.to)||l.duration<=0||l.elapsed>l.duration||
       ![l.id,l.depart,l.duration,l.elapsed,l.delay,l.letters].every(int)||typeof l.held!=='boolean'||!list(l.mail,4)||!l.mail.every(r=>mail(r,l.from,l.to))||
       l.seats!==modes[l.mode].seats||l.capacity!==modes[l.mode].capacity||!numbers(l.riders,l.seats))return false
@@ -73,6 +77,21 @@ function transit(b:Civic,w:World,map:Network){
   return pending===b.cash.escrow&&(w.job.ride===undefined||ids.has(w.job.ride)&&w.job.act==='explore'&&!w.job.stay&&!w.job.survey)&&
     list(b.post,48)&&b.post.every(a=>list(a,3)&&int(a[0])&&int(a[1])&&mail(a[2],a[0],a[1]))
 }
+function facilities(r:Region,count:number){
+  const g=r.upkeep,a=r.batches
+  if(g!==undefined&&(!g||typeof g.power!=='boolean'||typeof g.signal!=='boolean'||
+    ![g.road,g.houses,g.fleet,g.sewage].every(n=>int(n)&&n<=100)))return false
+  if(a===undefined)return true
+  if(!list(a,256)||!a.every(row=>list(row,4)&&row.length===4&&(row[0]==='鱼'||row[0]==='果蔬')&&
+    int(row[1])&&row[1]>0&&row[1]<=10000&&int(row[2])&&row[2]<(row[0]==='鱼'?6:15)&&int(row[3])&&row[3]<count))return false
+  // Older clients debit stock without updating the optional lot history.
+  a.sort((one,two)=>two[2]-one[2])
+  for(const k of ['鱼','果蔬'] as const){
+    const excess=a.reduce((n,v)=>v[0]===k?n+v[1]:n,0)-(r.stock[k]??0)
+    if(excess>0)debitFood(r,k,excess)
+  }
+  return true
+}
 export function validCivic(w:World,map:Network){
   const b=w.society.civic
   if(!b)return b===undefined&&w.job.ride===undefined&&w.job.arrival===undefined
@@ -81,6 +100,10 @@ export function validCivic(w:World,map:Network){
   if(b.version!==1||b.day!==w.society.day||![0,1,2].includes(b.mode)||
     ![b.serial,b.supply,b.turnover,b.losses,b.issued,b.resolved].every(int)||!list(b.regions,8)||b.regions.length!==map.towns.length)return false
   if(!books(b,w)||!governance(b)||!transit(b,w,map))return false
+  if(b.lives&&dict(b.lives,24))for(const key of Object.keys(b.lives)){
+    if(/^\d+$/.test(key)&&!b.workers[+key])delete b.lives[+key]
+  }
+  if(!validLives(b)||b.basins!==undefined&&!validBasins(b.basins))return false
   const ids=[...b.contracts,...b.cases,...b.lines].map(a=>a.id)
   if(new Set(ids).size!==ids.length||ids.some(id=>!id||id>b.serial))return false
   if(b.stall!==undefined&&(!b.stall||!int(b.stall.town)||b.stall.town>=b.regions.length||
@@ -92,7 +115,7 @@ export function validCivic(w:World,map:Network){
   if(!list(b.settlements,8)||!b.settlements.every(v=>v&&int(v.town)&&v.town<map.towns.length&&int(v.p)&&v.p<cols*rows&&int(v.homes)&&v.homes<=4&&numbers(v.spur,18)&&v.spur[v.spur.length-1]===v.p&&
     (v.yards===undefined||numbers(v.yards,4)&&v.yards.length===v.homes&&v.yards[0]===v.p&&new Set(v.yards).size===v.homes&&
       v.yards.every(p=>[0,4,8].includes(Math.abs(p-v.p))&&p<cols*rows))))return false
-  return b.regions.every(r=>r&&inventory(r.stock)&&inventory(r.depot)&&list(r.companies,6)&&r.companies.length===sectors.length&&
+  return b.regions.every(r=>r&&inventory(r.stock)&&inventory(r.depot)&&facilities(r,b.regions.length)&&list(r.companies,6)&&r.companies.length===sectors.length&&
     r.companies.every(c=>c&&typeof c.closed==='boolean'&&[c.staff,c.value,c.revenue,c.expense,c.wage].every(int)&&Number.isSafeInteger(c.owner)&&Number.isSafeInteger(c.profit))&&
     (r.order===-1||int(r.order)&&!!recipes[r.order])&&(r.crop===-1||int(r.crop)&&!!varieties[r.crop])&&
     [r.price,r.pollution,r.tech,r.wear,r.ore,r.trees,r.area,r.growth,r.health,r.fertile,r.work,r.stress,r.vacant,r.green,r.works,

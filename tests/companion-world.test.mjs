@@ -13,11 +13,11 @@ function compile(name,deps,env={}){
 }
 const deps={}
 for(const name of ['worldClimate','worldMap','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
-  'worldSpecies','worldNature','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldPopulation',
-  'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldProduction','worldDevelopment',
+  'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldPopulation',
+  'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldTransit','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
-  'worldAtlas','worldCamera','worldFauna','worldRooms']){
+  'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
 const {'./worldClimate':climate,'./worldMap':map,'./worldCalendar':clock,'./worldEarth':earth,
@@ -108,7 +108,31 @@ test('性格影响选址，心情改变活动，心情停用时忽略情绪，�
   advance(w,now+dayLength,mind)
   assert.equal(w.wish,'wander');assert.equal(w.planned,null)
 })
-test('只接受旁观请求，切换宠物互不串档，坏档恢复且双坏档不覆盖',()=>{
+test('日记只接收当前行动的白名单建议，主机可撤回或指定一次活动，禁止改物资',()=>{
+  const {api,received,send}=setup(),life=api.worldLife()
+  life.tick({doc,native:false},now);send('watch')
+  const current=()=>received.at(-1).world,w=current()
+  const request={kind:'intent',mode:'direct',start:w.job.start,seed:w.seed,act:'rest'}
+  for(const bad of [{seed:-1},{start:0},{act:'build'},{mode:'force'}])send({...request,...bad})
+  assert.equal(current().intent,undefined)
+  send({...request,mode:'company'})
+  assert.equal(current().intent.mode,'company')
+  send({...request,mode:'watch'})
+  assert.equal(current().intent,undefined)
+  send({...request,bag:{wood:900}})
+  assert.deepEqual(current().job,w.job)
+  assert.deepEqual(current().bag,w.bag)
+  const replay=api.parseWorld(JSON.stringify(current()))
+  assert.equal(replay.intent.act,'rest')
+  advance(replay,replay.job.end,mind)
+  assert.equal(replay.job.act,'rest')
+  assert.equal(replay.intent,undefined)
+  const broken=structuredClone(current())
+  broken.intent.act='build'
+  assert.equal(api.parseWorld(JSON.stringify(broken)),undefined)
+  life.close()
+})
+test('切换宠物互不串档，坏档恢复且双坏档不覆盖',()=>{
   const {api,localStorage,store,send,received}=setup()
   const life=api.worldLife(),input={doc,native:false}
   life.tick(input,now)
@@ -298,9 +322,36 @@ test('点选学校屋顶、附楼、家园和码头，夜间公共旁观不影�
   assert.equal(placeAt(w,{x:-300,y:-300}),undefined)
   assert.equal(accessReason(w,school),'非开放时段')
   assert.ok(roomView(w,{place:school.id,room:0}).name.includes('教室'))
-  assert.equal(roomView(w,{place:house.id,room:0}),undefined)
+  assert.equal(accessReason(w,house),'需要住户邀请')
+  assert.equal(deps['./worldRooms'].occupiedRoom(w,house,0),2)
+  for(const room of [0,1,2])assert.equal(roomView(w,{place:house.id,room})?.room,room)
+  const police=list.find(p=>p.kind==='警察局')
+  assert.ok(police)
+  assert.equal(roomView(w,{place:police.id,room:2}),undefined)
   assert.equal(roomView(w,{place:school.id,room:80}),undefined)
   assert.equal(JSON.stringify(w),saved)
+})
+test('新房间布局保留旧家具编号和移位，主门与侧门都能通到设施前方',()=>{
+  const {interior,indoorRoute,entrance,backDoor}=deps['./worldInteriors']
+  const w=createWorld(53451,now,mind)
+  w.built=Object.keys(projects)
+  const kinds=new Set(deps['./worldPlaces'].spaces(w).map(p=>p.kind))
+  for(const kind of ['餐厅','银行','商贸公司','证券交易所','木工坊','驿路客栈'])kinds.add(kind)
+  for(const kind of kinds)for(const p of [19,24]){
+    const plan=interior({kind,p,level:3})
+    assert.ok(plan.items.length<=64)
+    assert.equal(new Set(plan.items.map(o=>o.cell)).size,plan.items.length,kind)
+    for(const o of plan.items){
+      assert.ok(!plan.cells.has(o.cell)&&plan.cells.has(o.at),kind+o.kind)
+      for(const door of [entrance,backDoor])assert.equal(indoorRoute(plan,door,o.at).at(-1),o.at,kind+o.kind)
+    }
+  }
+  for(const cell of [145,154]){
+    const m=interior({kind:'民居',p:19,level:1},{moved:{0:cell}})
+    assert.deepEqual(m.items.slice(0,7).map(o=>o.kind),['沙发','衣柜','镜子','炉灶','储物柜','床','椅子'])
+    assert.equal(m.items[0].cell,cell)
+    assert.ok(indoorRoute(m,entrance,m.items[0].at).length)
+  }
 })
 test('到达集市的居民仍在街景，室内未分到家具也保留，旁观不占用家具',()=>{
   const w=createWorld(53451,new Date(2026,11,29,12,0).getTime(),mind)
@@ -347,6 +398,93 @@ test('新版客货运输经过线路，跨日补算与逐时推进一致，资�
   assert.ok(riders>0&&freight>0&&w.society.traded>0)
   progressEvents(other,w.time,false)
   assert.deepEqual(w.society,other.society)
+})
+test('流域逐日演变，矿脉不再生，月相潮汐和季节性日照随时空改变',()=>{
+  const {daylight,oceanClock}=clock,{basinDay,validBasins}=deps['./worldBiosphere']
+  const w=createWorld(72,now,mind),s=w.society,net=civ.civilization(w.seed)
+  const a=calendar({time:new Date(2026,5,21,12).getTime()}),b=calendar({time:new Date(2026,11,21,12).getTime()})
+  assert.ok(daylight(a,20).rise<daylight(a,320).rise&&daylight(b,20).rise>daylight(b,320).rise)
+  assert.notEqual(oceanClock(now,0,0).moon,oceanClock(now+7*dayLength,0,0).moon)
+  assert.notEqual(oceanClock(now,0,0).tide,oceanClock(now+3600000,0,0).tide)
+  basinDay(net,s,0)
+  const patch=s.civic.basins[0],plants=patch.plants.slice()
+  patch.reserves[0]=patch.reserves[1]=0
+  for(let i=0;i<91;i++){s.day++;basinDay(net,s,1)}
+  assert.ok(validBasins(s.civic.basins))
+  assert.ok(patch.reserves[0]>0&&patch.reserves[1]===0)
+  assert.notDeepEqual(plants,patch.plants)
+  patch.water=-1
+  assert.equal(validBasins(s.civic.basins),false)
+})
+test('旧端扣库存和居民离世后接管，断电停播、冷藏耗电、满仓也能处理过期食物',()=>{
+  const {api}=setup(),{adjust}=deps['./worldLedger'],{preserve}=deps['./worldProduction']
+  const w=createWorld(73,now,mind),s=w.society,r=s.civic.regions[0]
+  r.upkeep={houses:0,fleet:0,road:0,sewage:0,power:true,signal:true}
+  r.stock.鱼=3;r.stock.果蔬=0;r.stock.废料=10000;r.stock.电力=3
+  r.batches=[['鱼',4,0,0]]
+  s.civic.lives={999999:{wear:0,winter:false,radio:0,comfort:50,visits:0,met:-1,bond:0,last:0}}
+  const loaded=api.parseWorld(JSON.stringify(w))
+  assert.deepEqual(loaded.society.civic.lives,{})
+  assert.equal(loaded.society.civic.regions[0].batches[0][1],3)
+  r.batches[0][1]=3
+  const {spread}=deps['./worldNews']
+  spread(w,{town:0,id:1,phase:1,kind:'flood'})
+  assert.ok(w.events.reports.some(a=>a.via===3))
+  preserve(s,0,true)
+  assert.equal(r.stock.电力,2)
+  assert.equal(r.batches[0][2],1)
+  assert.ok(adjust(s,0,{电力:-2}))
+  assert.equal(r.upkeep.signal,false)
+  spread(w,{town:0,id:2,phase:1,kind:'flood'})
+  assert.ok(!w.events.reports.some(a=>a.id===2&&a.via===3))
+  preserve(s,0,true);preserve(s,0,true)
+  assert.equal(r.stock.鱼,0)
+  assert.equal(r.stock.废料,10000)
+  assert.equal(r.pollution,3)
+  assert.deepEqual(r.batches,[])
+})
+test('果蔬运抵保留来源与鲜度，长时间延误只转入回收，托管结清一次',()=>{
+  const {transportHour,modes}=deps['./worldTransit'],{firm,contract,transfer}=deps['./worldLedger']
+  const {api}=setup(),hour=3600000
+  for(const age of [2,14]){
+    const w=createWorld(72,now,mind),b=w.society.civic,net=civ.civilization(w.seed)
+    const {a:from,b:to}=net.links[0],r=b.regions[to]
+    const a=firm(to,2),seller=firm(from,0),price=6
+    const bill=contract(b,{town:to,kind:'运输',a,b:seller,sum:price,due:b.day+1,rate:0})
+    assert.ok(transfer(b,a,'escrow',price,'托管'))
+    const line={id:++b.serial,link:0,from,to,mode:0,depart:now-8*hour,duration:hour,elapsed:0,
+      seats:modes[0].seats,capacity:modes[0].capacity,cargo:{果蔬:2},fresh:[age,from],contract:bill.id,
+      mail:[],riders:[],letters:0,delay:7*hour,held:false}
+    b.lines.push(line)
+    assert.ok(api.parseWorld(JSON.stringify(w)))
+    line.fresh=[15,from]
+    assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+    line.fresh=[age,from]
+    const before=r.stock.果蔬,cash=b.cash[seller]
+    transportHour(w,net);transportHour(w,net)
+    assert.equal(b.cash.escrow,0)
+    assert.equal(b.cash[seller],cash+price)
+    assert.equal(r.stock.果蔬,before+(age===2?2:0))
+    if(age===2)assert.deepEqual(r.batches[0],['果蔬',2,3,from])
+    else assert.equal(r.stock.废料,2)
+  }
+})
+test('三十个月重载，城镇保留生产能力，设施维修后继续生产，现金总额守恒',()=>{
+  const {api}=setup()
+  let w=createWorld(23,now,mind),previous=0
+  for(let month=1;month<=30;month++){
+    advance(w,now+month*30*dayLength,mind)
+    w=api.parseWorld(JSON.stringify(w))
+    assert.ok(w,'月 '+month)
+    const b=w.society.civic
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),b.supply)
+    assert.ok(b.regions.every(r=>r.wear<=24&&Object.values(r.stock).every(v=>v>=0)))
+    if(month===12)previous=b.regions.reduce((n,r)=>n+r.orders,0)
+  }
+  const b=w.society.civic
+  assert.ok(b.regions.reduce((n,r)=>n+r.orders,0)>previous+100)
+  assert.ok(b.regions.some(r=>r.companies[1].staff&&r.companies[0].staff))
+  assert.ok(Object.values(b.lives).some(a=>a.met>=0||a.visits))
 })
 test('旧大陆只补建社会记录，非法人口、迁移、重复日期不能覆盖进度',()=>{
   const {api}=setup(),w=createWorld(53451,now,mind)
@@ -510,6 +648,59 @@ test('旧村庄整条路线、种植和关系保留，旧端旁观不触发迁�
   assert.equal(calls[0].args.payload.token,'legacy')
   life.close()
 })
+test('开垦需抵达田边，按畦消耗农具，重载后再播种，旧档保留熟地和作物',()=>{
+  const {api}=setup(),w=createWorld(71,now,mind)
+  const cleared=a=>a.beds.filter(b=>!b.untilled).length
+  assert.equal(cleared(w),4)
+  function work(a,plot,p=map.fields[plot]){
+    a.job={act:'farm',route:[p],start:a.time,end:a.time+60000,plot,thought:'耕作'}
+    advance(a,a.job.end,mind)
+  }
+  const {tools,water,seed}=w.society.civic.garden
+  work(w,4,w.home)
+  assert.equal(cleared(w),4)
+  const missing=structuredClone(w)
+  missing.society.civic.garden.tools=0
+  work(missing,4)
+  assert.equal(cleared(missing),4)
+  missing.bag.iron=1
+  work(missing,4)
+  assert.equal(missing.bag.iron,0)
+  assert.equal(missing.society.civic.garden.tools,19)
+  work(w,4)
+  const g=w.society.civic.garden
+  assert.deepEqual([cleared(w),g.tools,g.water,g.seed,w.beds[4].planted],[8,tools-1,water,seed,0])
+  const loaded=api.parseWorld(JSON.stringify(w))
+  assert.equal(cleared(loaded),8)
+  work(loaded,4)
+  assert.equal(loaded.beds[4].planted,loaded.time)
+  assert.equal(loaded.society.civic.garden.seed,seed-1)
+  loaded.beds[4].untilled=true
+  assert.equal(api.parseWorld(JSON.stringify(loaded)).beds[4].untilled,undefined)
+  for(const b of loaded.beds)delete b.untilled
+  assert.equal(cleared(api.parseWorld(JSON.stringify(loaded))),12)
+  loaded.beds[5].untilled='yes'
+  assert.equal(api.parseWorld(JSON.stringify(loaded)),undefined)
+})
+test('家园与城镇的 46 种作物各有独立轮廓，随生长改变且不超出地块',()=>{
+  const {cropArt}=deps['./worldFarmArt']
+  const names=new Set([...engine.crops,...deps['./worldProduction'].varieties.map(v=>v.name)])
+  const shapes=new Set()
+  for(const name of names){
+    const frames=[.1,.3,.65,1].map(g=>{
+      const pixels=new Set()
+      cropArt((x,y,a,b,c)=>{
+        assert.ok(c&&x>=0&&x+a<=24&&y>=0&&y+b<=24)
+        for(let i=x;i<x+a;i++)for(let j=y;j<y+b;j++)pixels.add(i+j*24)
+      },12,18,name,g)
+      assert.ok(pixels.size,name)
+      return [...pixels].sort((a,b)=>a-b).join(',')
+    })
+    assert.equal(new Set(frames).size,4,name)
+    shapes.add(frames.at(-1))
+  }
+  assert.equal(shapes.size,46)
+})
 test('拒绝非法路线、未解锁海岛、空旅行计划和伪造扩田',()=>{
   const {api}=setup(),w=createWorld(1,now,mind)
   for(const patch of [{job:{...w.job,route:[w.home,map.sites.mine]}},{job:{...w.job,route:[map.regions[11].center]}},
@@ -551,6 +742,8 @@ test('自动远行可收集各地物资，长期发展能完成全部工程且�
   assert.ok(journeys>100&&w.lands.every(l=>l.visits))
   assert.deepEqual(new Set(w.built),new Set(Object.keys(projects)))
   assert.equal(w.beds.length,204)
+  assert.ok(w.beds.slice(12).some(b=>!b.untilled))
+  assert.ok(w.beds.every(b=>!b.untilled||!b.planted&&!b.watered))
   assert.ok(w.harvest>0&&w.lands[2].cut>0)
   assert.ok(engine.fish.filter(f=>w.collection.includes(f)).length>10)
   const body=JSON.stringify(w)
@@ -793,6 +986,9 @@ test('旁观机不建档、不结算、不规划，接管后按共享存档继�
   view.lastSync=later
   tick(later)
   assert.equal(received.at(-1).model,'正在旁观')
+  send({kind:'intent',start:remote.job.start,mode:'direct',seed:remote.seed,act:'rest'})
+  send('watch')
+  assert.equal(received.at(-1).world.intent,undefined)
   assert.deepEqual(received.at(-1).world.bag,remote.bag)
   assert.equal(received.at(-1).world.job.end,remote.job.end)
   view={...view,active:true,lastSync:now-1000}

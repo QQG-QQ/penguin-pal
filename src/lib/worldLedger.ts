@@ -2,6 +2,8 @@ import type {Society} from './worldSociety'
 import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
 import type {Report} from './worldEventData'
+import type {Basin} from './worldBiosphere'
+import type {DailyLife} from './worldCommunity'
 import {noise} from './worldMap'
 
 export const products=['粮食','种子','水','肥料','工具','矿砂','钢材','零件','燃料','电力','废料','药材','果蔬','鱼','饲料','纤维','木材','成品'] as const
@@ -11,6 +13,8 @@ export const sectors=['农场','工厂','商行','公署','银行','运输社'] 
 export type Company={owner:number;wage:number;staff:number;revenue:number;expense:number;profit:number;value:number;closed:boolean}
 export type Worker=[sector:number,skill:number,education:number,reputation:number,credit:number,opinion:number,hired:number,wage:number,values:number]
 export type Region={
+  upkeep?:{houses:number;road:number;fleet:number;sewage:number;signal:boolean;power:boolean}
+  batches?:[good:'鱼'|'果蔬',quantity:number,age:number,source:number][]
   stock:Lot;depot:Lot;companies:Company[];price:number;pollution:number;tech:number;wear:number;ore:number;trees:number
   crop:number;area:number;growth:number;health:number;fertile:number;order:number;work:number
   stress:number;vacant:number;green:number;works:number;budget:number;orders:number;demand:number
@@ -23,9 +27,12 @@ export type Title={owner:string;user:string;tenant:string;manager:string;pledge?
 export type Docket={id:number;law:number;revision:number;town:number;filed:number;due:number;actor:string;claimant:string;
   stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
+  fresh?:[age:number,origin:number]
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
 export type Civic={
+  basins?:Basin[]
+  lives?:Record<number,DailyLife>
   version:1;day:number;serial:number;supply:number;cash:Record<string,number>;workers:Record<number,Worker>
   entries:[number,string,string,number,string][];turnover:number;regions:Region[];contracts:Contract[];titles:Record<string,Title>
   cases:Docket[];policies:[number,number,number,number][];history:[number,number,string][];mode:0|1|2
@@ -82,14 +89,41 @@ export function fits(s:Society,i:number,lot:Lot){
     return Number.isSafeInteger(next)&&next>=0&&next<=capacity(k)
   })
 }
-export function adjust(s:Society,i:number,lot:Lot){
+export const shopOpen=(r:Region)=>!!r?.companies[2].staff&&!r.companies[2].closed&&r.upkeep?.houses!==100
+export function adjust(s:Society,i:number,lot:Lot,source=i,age=0){
   if(!fits(s,i,lot))return false
   for(const k of Object.keys(lot) as Good[]){
+    if(k==='鱼'||k==='果蔬')rotateFood(s,i,k,lot[k]!,source,age)
     const n=stock(s,i,k)+lot[k]!
     if(k==='粮食')s.counts[i].stores=n
     else s.civic!.regions[i].stock[k]=n
+    const grid=s.civic!.regions[i].upkeep
+    if(k==='电力'&&!n&&grid)grid.power=grid.signal=false
   }
   return true
+}
+export function debitFood(r:Region,k:'鱼'|'果蔬',amount:number){
+  const batches=r.batches!
+  for(const a of batches){
+    if(amount<=0)break
+    if(a[0]!==k)continue
+    const used=Math.min(a[1],amount)
+    a[1]-=used;amount-=used
+  }
+  r.batches=batches.filter(a=>a[1])
+}
+export function rotateFood(s:Society,i:number,k:'鱼'|'果蔬',delta:number,source=i,age=0){
+  const r=s.civic!.regions[i],batches=r.batches??=[]
+  const stored=batches.reduce((n,a)=>a[0]===k?n+a[1]:n,0)
+  const untracked=stock(s,i,k)-stored
+  if(untracked>0)batches.push([k,untracked,0,i])
+  if(delta>0){
+    const same=batches.find(a=>a[0]===k&&a[2]===age&&a[3]===source)
+    if(same)same[1]+=delta
+    else batches.push([k,delta,age,source])
+    if(age)batches.sort((a,b)=>b[2]-a[2])
+  }
+  if(delta<0)debitFood(r,k,-delta)
 }
 export function contract(b:Civic,terms:Omit<Contract,'id'|'signed'|'state'>){
   if(b.contracts.length>=180){

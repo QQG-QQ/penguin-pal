@@ -1,11 +1,12 @@
 import type {World} from './companionWorld'
 import {civilization,nearTown} from './worldCivilization'
-import {adjust,civilRooms,contract,firm,fits,petPay,record,sectors,stock,title,type Good} from './worldLedger'
+import {adjust,civilRooms,contract,firm,fits,petPay,record,sectors,stock,title,shopOpen,type Good} from './worldLedger'
 import {savings} from './worldFinance'
 import {desk} from './worldLaw'
 import {modes,position} from './worldTransit'
 import {hourMs} from './worldEventData'
 import {calendar,dayLength} from './worldCalendar'
+import {basinAt} from './worldBiosphere'
 import {distance,noise,passable,regionOf,terrain} from './worldMap'
 import {crops,unlocked} from './worldRegions'
 import {recipes,varieties} from './worldProduction'
@@ -13,6 +14,7 @@ import type {ObjectKind,Place} from './worldInteriors'
 
 function consign(w:World,i:number){
   const b=w.society.civic!
+  if(!shopOpen(b.regions[i]))return
   if(w.bag.fruit<6||!w.built.includes('house')||w.wish!=='garden'&&w.wish!=='ranch')return
   if(!b.stall){
     if(w.bag.coin<5||!petPay(w,firm(i,2),3,'服务'))return
@@ -27,7 +29,7 @@ function consign(w:World,i:number){
 }
 export function sale(w:World,i:number){
   const b=w.society.civic!,r=b.regions[i],bag=w.bag
-  if(!r||r.companies[2].closed||!r.companies[2].staff)return '店铺尚未营业。'
+  if(!r||!shopOpen(r))return '店铺尚未营业。'
   const display=consign(w,i)
   if(display)return display
   const item=bag.fish?'fish':'fruit',n=item==='fish'?1:2,k=item==='fish'?'鱼':'果蔬'
@@ -42,7 +44,7 @@ export function sale(w:World,i:number){
 }
 function buy(w:World,i:number,kind:ObjectKind){
   const b=w.society.civic!,r=b.regions[i]
-  if(r.companies[2].closed||!r.companies[2].staff)return '店铺暂时歇业。'
+  if(!shopOpen(r))return '店铺暂时歇业。'
   const good:Good=kind==='鱼箱'?'鱼':kind==='货架'||kind==='粮箱'?'果蔬':kind==='药柜'?'药材':'粮食'
   const price=r.price+Number(stock(w.society,i,good)<5)
   if(!stock(w.society,i,good))return '货物还没送到。'
@@ -144,14 +146,20 @@ export function farmDuration(w:World,i:number){
   const days=crop?.days??(['南瓜','西瓜','棉花','高粱'].includes(name)?14:8)
   return dayLength*Math.max(2,Math.ceil(days*(i>=140&&w.built.includes('glasshouse')?.4:.65)))
 }
+export function useHoe(w:World){
+  const garden=w.society.civic!.garden
+  if(!garden.tools&&w.bag.iron){w.bag.iron--;garden.tools=20}
+  if(!garden.tools)return false
+  garden.tools--
+  return true
+}
 export function tend(w:World,plant:boolean){
-  const b=w.society.civic!,garden=b.garden
+  const garden=w.society.civic!.garden
   if(!garden.seed&&plant&&w.bag.fruit){w.bag.fruit--;garden.seed+=3}
   if(!garden.water&&adjust(w.society,0,{水:-2}))garden.water=8
-  if(!garden.tools&&w.bag.iron){w.bag.iron--;garden.tools=20}
-  if(plant&&(!garden.seed||!garden.tools)||!garden.water)return false
+  if(!garden.water||plant&&(!garden.seed||!useHoe(w)))return false
   garden.water--
-  if(plant){garden.seed--;garden.tools--}
+  if(plant)garden.seed--
   return true
 }
 export function gather(w:World,p:number,slot:number,limit:number){
@@ -159,7 +167,9 @@ export function gather(w:World,p:number,slot:number,limit:number){
   const index=regionOf(p)*4+slot
   const used=(g.cut[index]??0)-day*100
   const n=Math.max(0,used)
-  if(n>=limit)return false
+  const patch=basinAt(w.society,p)
+  if(n>=limit||patch&&!patch.reserves[slot])return false
+  if(patch)patch.reserves[slot]--
   while(g.cut.length<=index)g.cut.push(0)
   g.cut[index]=day*100+n+1
   return true
@@ -168,7 +178,7 @@ function privateWork(w:World,town:number){
   if(town<0||w.energy<45)return
   const b=w.society.civic!,shop=firm(town,2)
   if(w.bag.coin>10&&w.wish!=='builder')return
-  if(b.regions[town].companies[2].closed||!b.regions[town].companies[2].staff||b.cash[shop]<3||b.contracts.some(c=>c.kind==='雇佣'&&c.a==='pet'&&c.signed===b.day))return
+  if(!shopOpen(b.regions[town])||b.cash[shop]<3||b.contracts.some(c=>c.kind==='雇佣'&&c.a==='pet'&&c.signed===b.day))return
   const job=contract(b,{town,kind:'雇佣',a:'pet',b:shop,sum:3,due:b.day,rate:0})
   if(!job||!petPay(w,shop,-3,'工资'))return
   job.state='履行'

@@ -8,6 +8,7 @@ export const eventRegion=(p:number)=>p===marin?regions.length:regionOf(p)
 export const regionNames=[...regions.map(r=>r.name),'马林海岸']
 export const phases=['预兆','发生','发展','响应','结束','余波','中断'] as const
 export const channels=['亲眼观察','口耳相传','公告栏','本地广播','信件','报纸','旅行者'] as const
+export const medium=(r:Report)=>r.via===3&&r.tv?'电视':channels[r.via]
 export const options=['观察','帮忙','调查','记录','社交','避险'] as const
 export type Response=typeof options[number]
 export type Settings={density:0|1|2;disaster:number;conflict:number;setback:number}
@@ -68,7 +69,7 @@ export type Story={
 export type Incident=Story&{
   due:number;strength:number;link:number;crew:Duty[];help:number;considered?:boolean;plot:number
 }
-export type Report={id:number;town:number;via:number;at:number;trust:number;source:number;phase:number}
+export type Report={id:number;town:number;via:number;at:number;trust:number;source:number;phase:number;tv?:true}
 export type Heard=Report&{kind:Kind;p:number;detail:string}
 export type EventBook={
   next:number;serial:number;revision:number;settings:Settings

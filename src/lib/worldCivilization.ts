@@ -256,8 +256,9 @@ export function livingHabitat(seed:number,read:Sample){
         const r=w.society.civic?.regions[index],green=(r?.green??0)/100
         const pollution=(r?.pollution??0)/300
         const gain=(zone===1?recovery:0)+green*.35-damage/150-pollution
-        const canopy=farm?.74:c.cover*(1-.75*density)+green*.25
-        return {...c,...food,human:density*(1-green),farm,recovery:Math.max(-.9,gain),cover:unitInterval(canopy*root)}
+        const patch=w.society.civic?.basins?.[regionOf(tile(x,y))]
+        const canopy=farm?.74:c.cover*(1-.75*density)+green*.25+(patch?(patch.plants[0]-35)/240:0)
+        return {...c,flowers:!!patch&&patch.plants[4]>=25&&c.cover>.25,...food,human:density*(1-green),farm,recovery:Math.max(-.9,gain),cover:unitInterval(canopy*root)}
       })
     }
     return animals(w,bounds)

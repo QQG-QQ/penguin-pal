@@ -102,13 +102,14 @@ function draw(r:Brush,g:Encounter,t:number,i:number){
   const {a,action,swims,moving,mirror}=g,s=a.sprite
   const phase=moving?t/84+i:0
   const young=g.young&&i===g.size
-  const size=a.size*(young?.4+g.age*.004:1)
+  const size=a.size*(young?.4+g.age*.004:1)*(.9+.2*(young?g.childTrait:g.trait))
   const hop=moving&&(s==='hare'||s==='frog')?7*Math.abs(Math.sin(phase)):0
   const fly=action==='飞行'||action==='迁徙'||s==='bat'||s==='butterfly'||s==='bee'
   const x=g.x*24+12,y=g.y*24+12-g.height*10
   if(swims)r(x-15,y,30,3,'#b0eef1')
   else r(x-11,y,22,4,'#33283f4a')
-  if(action==='筑巢')for(let j=-2;j<=2;j++)r(x+j*6,y-4+Math.abs(j)*-2,8,6,'#b07739')
+  if(!i&&(action==='筑巢'||g.young&&a.group==='鸟类'))for(let j=-2;j<=2;j++)r(g.c.x*24+12+j*6,g.c.y*24+8-g.c.height*10-Math.abs(j)*2,8,6,'#b07739')
+  if(moving&&!swims&&!fly)for(let j=1;j<=3;j++)r(x+(mirror?1:-1)*j*6,y+j%2*3,3,2,'#50382966')
   const v=y-hop-(fly?24+Math.sin(t/235+i)*5:0)+(action==='挖洞'?7:0)
   const white=a.name==='北极狐'||a.name==='北极兔'
   const pen:Brush=(u,b,w,h,c)=>r(x+(mirror?-u-w:u)*size,v+b*size*(action==='睡觉'?.56:1),
@@ -117,7 +118,7 @@ function draw(r:Brush,g:Encounter,t:number,i:number){
   else if(['duck','crane','turtle','crab','seal'].includes(s))shore(pen,s,phase)
   else small(pen,a,action==='睡觉'?0:t/115+i)
   if(i)return
-  if(action==='睡觉'){pen(9,-28,7,2,cream);pen(12,-26,3,4,cream);pen(9,-22,7,2,cream)}
+  if(action==='睡觉'||action==='冬眠'){pen(9,-28,7,2,cream);pen(12,-26,3,4,cream);pen(9,-22,7,2,cream)}
   if(action==='求偶'){pen(5,-40,9,5,'#ff6373');pen(7,-35,5,3,'#ff6373')}
   if(action==='觅食'&&g.plants>.3&&!swims)pen(15,-4,5,6,'#b7e657')
 }

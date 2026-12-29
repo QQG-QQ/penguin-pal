@@ -1,6 +1,7 @@
 import type {World} from './companionWorld'
 import {civilization,nearTown} from './worldCivilization'
-import {noise,regionOf,xOf,yOf} from './worldMap'
+import {distance,noise,regionOf,xOf,yOf} from './worldMap'
+import type {resident} from './worldSociety'
 import {species} from './worldSpecies'
 import {flight} from './worldSurvey'
 import {calendar} from './worldCalendar'
@@ -83,13 +84,24 @@ export function opinion(b:Civic,key:number,id:number){
   const v=noise(key,id)+worker[5]/100+(worker[8]-50)/400
   return v<.32?'持保留态度':v<.67?'想再了解一些':'愿意相信'
 }
-export function localNews(w:World){
-  const b=w.society.civic!,news=w.events!.reports
+export function localNews(w:World,people:ReturnType<typeof resident>[]){
+  const b=w.society.civic!,news=w.events!.reports,map=civilization(w.seed)
+  if(!news.length)return
   const latest=b.regions.map((_,i)=>news.filter(r=>r.town===i&&r.at<=w.time).slice(-5))
-  for(const [key,,,town,,ill] of w.society.registry!.rows.slice(0,w.society.homes.length)){
-    if(ill<0||b.lines.some(l=>l.riders.includes(key))||w.events!.active.some(e=>e.crew.some(d=>d.key===key)))continue
+  for(const {key,alive,p,inside,home} of people){
+    if(!alive||b.lines.some(l=>l.riders.includes(key)))continue
+    const town=nearTown(map,p)
+    if(town<0)continue
     const person=b.workers[key]
     for(const r of latest[town]){
+      if((r.via===2||r.via===5)&&(inside!==undefined||distance(map.towns[town].p,p)>7&&distance(map.towns[town].market,p)>5))continue
+      if(r.via===1||r.via===6){
+        const witness=inside===undefined&&w.events!.active.some(e=>e.id===r.id&&e.p>=0&&distance(p,e.p)<=6)
+        if(!witness&&!people.some(n=>n.alive&&n.key!==key&&n.inside===inside&&distance(n.p,p)<=3&&b.knowledge.locals[n.key]?.includes(r.id)))continue
+      }
+      if(r.via===4&&inside!==home)continue
+      if(r.via===3&&!b.regions[town].upkeep?.signal)continue
+      if(r.via===3&&(r.tv?inside===undefined:inside!==undefined&&!b.lives?.[key]?.radio))continue
       if(noise(key+r.id,Math.floor(w.time/3600000))>r.trust/100)continue
       if(remember(b.knowledge.locals[key]??=[],r.id,8))
         person[5]=Math.max(-20,Math.min(20,person[5]+(r.trust>=90?1:-1)))

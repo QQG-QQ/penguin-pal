@@ -7,6 +7,7 @@ import {distance,fields,noise,regions,sites,tile} from './worldMap'
 import {environment} from './worldNature'
 import {flight} from './worldSurvey'
 import {service} from './worldTown'
+import {localFestival} from './worldCommunity'
 
 export type Candidate={kind:Kind;town:number;p:number;people?:number[];plot?:number;detail?:string;link?:number}
 const land=byScope('land'),towns=byScope('town'),home=byScope('home'),self=byScope('self')
@@ -69,7 +70,10 @@ function localEvent(w:World,town:number,kind:Kind,cl:ReturnType<typeof calendar>
   }
   if(cl.hour<6||cl.hour>18)return
   switch(kind){
-    case 'feast':return cl.festival&&c.people>=12?{...base,detail:cl.festival}:undefined
+    case 'feast':{
+      const holiday=cl.festival||localFestival(map,town,cl.day)
+      return holiday&&c.people>=12?{...base,detail:holiday}:undefined
+    }
     case 'market':return c.stores>=28&&c.people>=16?base:undefined
     case 'dispute':return c.stores<50&&c.people>=20?base:undefined
     case 'build':{

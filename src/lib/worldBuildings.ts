@@ -233,7 +233,7 @@ export function overgrown(r:Brush,p:number,green:number){
   r(x-8,y-16,16,11,ink);r(x-7,y-14,14,7,'#a35d3c')
   for(let a=0;a<green/4;a++)r(x-22+a*7%42,y-9-a*17%37,5,9,a%2?'#629246':'#80a54a')
 }
-export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRenderingContext2D;night:boolean;t:number;region?:Region}){
+export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRenderingContext2D;night:boolean;t:number;region?:Region;hour?:number;festival?:boolean;dry?:boolean}){
   const {ctx,region}=view
   const active=cityLots(plan,city)
   if(city.site===city.levels.length){
@@ -245,12 +245,25 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     const draw:Brush=(u,v,w,h,c)=>r(x+u,y+v,w,h,c)
     const variant=Math.floor(noise(p,19)*16)
     const closed=!!region&&index>=city.levels.length-region.vacant&&level>0
-    const night=view.night&&!closed
+    const night=view.night&&!closed&&region?.upkeep?.power!==false
     const t=closed||kind==='装配厂'&&region?.order!==3?0:view.t
     const front={r:draw,kind,level,variant,night,t}
     if(level&&(kind==='学校'||kind.endsWith('公司')))institution(ctx,front,p,!!wide)
     else if(level)building(front)
     if(closed){overgrown(r,p,region!.green);continue}
+    if(level&&kind==='民居'&&view.hour!==undefined){
+      if([7,12,18].includes(Math.floor(view.hour)))for(let j=0;j<3;j++){
+        const h=(view.t/110+j*7+variant)%21
+        draw(10+h*.3,-38-h,5+h*.2,5,'#fff5e888')
+      }
+      if(view.dry&&!night&&variant%3===2){
+        draw(-28,-8,21,1,ink);draw(-26,-7,6,7,'#d7eceb');draw(-18,-7,7,6,'#f0bd6f')
+      }
+    }
+    if(level&&view.festival){draw(-13,-16,5,7,'#d43622');draw(-12,-9,3,2,'#ffdc77')}
+    if(level&&(region?.upkeep?.houses??0)>variant*6+10){
+      draw(9,-9,1,4,'#533536');draw(8,-6,1,3,'#533536');draw(9,-4,1,4,'#533536')
+    }
     if(city.site===index)scaffold(draw,30+level*17,city.progress)
     if(wide)continue
     if(variant%3===0){

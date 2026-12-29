@@ -10,12 +10,14 @@ import {varieties,recipes} from '../lib/worldProduction'
 import {timeLabel} from '../lib/worldCalendar'
 import {personName} from '../lib/worldPopulation'
 import {opinion} from '../lib/worldKnowledge'
+import {culture} from '../lib/worldCommunity'
 const props=defineProps<{world:World;enabled:boolean}>()
 const emit=defineEmits<{look:[p:number];send:[message:Feedback]}>()
 const map=computed(()=>civilization(props.world.seed))
 const b=computed(()=>props.world.society.civic)
 const area=ref(0)
 const region=computed(()=>b.value?.regions[area.value])
+const tradition=computed(()=>culture(map.value,area.value))
 const debug=import.meta.env.DEV
 const accounts=(key:string)=>{
   if(key==='pet')return '企鹅'
@@ -46,6 +48,16 @@ function change(i:number){
       <span>在途<b>{{b.lines.filter(l=>l.to===area).length}} 班</b></span>
     </div>
     <details>
+      <summary>风土与生活 · {{tradition.dialect}}</summary>
+      <p>「{{tradition.greeting}}」 · {{tradition.cloth}}衣物 · {{tradition.dish}}</p>
+      <p>{{Math.floor(tradition.date/100)}} 月 {{tradition.date%100}} 日 {{tradition.festival}} · {{tradition.tale}}。</p>
+      <template v-if="region.upkeep">
+        <p>{{region.upkeep.power?'有电':'停电'}} · {{region.upkeep.signal?'通信正常':'无信号'}} · 污水负荷 {{region.upkeep.sewage}}%</p>
+        <p>损耗　房屋 {{region.upkeep.houses}}% · 道路 {{region.upkeep.road}}% · 车队 {{region.upkeep.fleet}}%</p>
+      </template>
+      <p>技术 {{region.tech}} 级 · 产线磨损 {{region.wear}} / 24</p>
+    </details>
+    <details>
       <summary>田地、工厂与商铺</summary>
       <p v-if="region.crop>=0">{{varieties[region.crop].name}} · {{region.area}} 块地 · 生长 {{Math.min(100,Math.floor(region.growth/varieties[region.crop].days))}}%</p>
       <p v-else>农田休整中</p>
@@ -53,6 +65,7 @@ function change(i:number){
       <p>水源 {{region.water}} · 公共预算 {{region.budget}} · 未满足需求 {{region.demand}}</p>
       <p>污染 {{region.pollution}} · 修缮 {{region.works}} 次 · 闲置 {{region.vacant}} 栋</p>
       <div class="stock"><span v-for="k in products" :key="k">{{k}} {{stock(world.society,area,k)}}</span></div>
+      <small v-for="([kind,n,age,from],j) in region.batches" :key="j">{{map.towns[from].name}} · {{kind}} {{n}} 份 · 新鲜度 {{Math.round(100-age*100/(kind==='鱼'?6:15))}}%</small>
       <div v-for="(co,i) in region.companies" :key="i" class="line">
         <b>{{sectors[i]}} · {{co.closed?'停业':co.staff+' 人'}}</b>
         <small v-if="co.owner>=0">经营者 {{personName(co.owner)}} · 基础周薪 {{co.wage}} 贝币</small>

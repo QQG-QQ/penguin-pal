@@ -1,7 +1,7 @@
 import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
 import type {Society} from './worldSociety'
-import {calendar} from './worldCalendar'
+import {calendar,oceanClock} from './worldCalendar'
 import {closures,hourMs} from './worldEventData'
 import {distance,noise,tile,xOf,yOf} from './worldMap'
 import {file} from './worldLaw'
@@ -51,20 +51,30 @@ export function position(w:Frame,map:Network,line:Run,behind=0){
   const dx=sign*(xOf(route[j+1])-xOf(route[j])),dy=sign*(yOf(route[j+1])-yOf(route[j]))
   return {p:route[Math.floor(n)],q:route[Math.ceil(n)],fraction:n-Math.floor(n),dx,dy,progress}
 }
+function repairSupply(s:Society,from:number,to:number){
+  const r=s.civic!.regions[to],g=r.upkeep
+  if(r.wear<24&&(!g||Math.max(g.road,g.houses,g.fleet)<45))return
+  return (['零件','工具','钢材'] as const).find(k=>stock(s,to,k)<2&&stock(s,from,k)>5)
+}
 function consignment(s:Society,line:Run){
   const b=s.civic!,{from,to,capacity:limit}=line
   const goods:Good[]=['粮食','工具','零件','钢材','燃料','药材','木材','果蔬','肥料','种子','成品']
+  const needed=repairSupply(s,from,to)
+  if(needed&&stock(s,to,'粮食')>=15)goods.unshift(needed)
   for(const good of goods){
     const reserved=b.lines.reduce((n,l)=>n+(l.to===to?l.cargo[good]??0:0),b.regions[to].depot[good]??0)
     const supply=stock(s,from,good),need=stock(s,to,good)+reserved
     const keep=good==='粮食'?65:good==='燃料'?9:5
-    const qty=Math.min(limit,Math.floor((supply-need)/3),supply-keep,capacity(good)-need)
+    const batch=good==='果蔬'?b.regions[from].batches?.find(a=>a[0]===good):undefined
+    if(batch&&batch[2]+Math.ceil(line.duration/(8*hourMs))>=15)continue
+    const qty=Math.min(limit,Math.floor((supply-need)/3),supply-keep,capacity(good)-need,batch?.[1]??limit)
     if(qty<1||need>=keep)continue
     const a=firm(to,2),seller=firm(from,good==='粮食'?0:1),sum=qty*(good==='粮食'?b.regions[from].price:3)
     if(b.cash[a]<sum)continue
     const order=contract(b,{town:to,kind:'运输',a,b:seller,sum,due:b.day+8,rate:0})
     if(!order)return
     transfer(b,a,'escrow',sum,'托管')
+    if(batch)line.fresh=[batch[2],batch[3]]
     adjust(s,from,{[good]:-qty})
     line.contract=order.id;line.cargo[good]=qty
     return
@@ -94,19 +104,27 @@ function issue(w:Frame,map:Network,link:number,from:number){
   if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
   const power=mode===2?'电力':'燃料',cost=mode===3?2:1
   const length=mode===3?distance(map.towns[from].p,map.towns[to].p):(w.events?.routes[link]??edge.route).length
-  const time=Math.ceil(length/type.speed*(b.bridges.includes(link)?.8:1))+Math.floor(traffic.length/2)
+  const grid=b.regions[from].upkeep,p=map.towns[from].p
+  const sea=oceanClock(depart,xOf(p),yOf(p))
+  const damage=grid?grid.fleet+(mode===0?grid.road:0):0
+  const drift=mode===1?1-.18*sea.current*Math.sign(xOf(map.towns[to].p)-xOf(p))+.25*Number(sea.tide<-.65):1
+  const time=Math.ceil(length/type.speed*(b.bridges.includes(link)?.8:1)*drift*(1+damage/250))+Math.floor(traffic.length/2)
   const line:Run={id:b.serial+1,link,from,to,mode,depart,duration:Math.max(1,time)*hourMs,elapsed:0,
     seats:type.seats,capacity:type.capacity,cargo:{},mail:[],riders:[],letters:0,delay:0,held:false}
   if(halted(w,map,line)||!fits(s,from,{[power]:-cost}))return
   const available=b.regions[from].companies[5].staff||b.regions[from].companies[2].staff
   if(!available||b.regions[from].companies[2].closed)return
   const mail=b.letters[from]||b.post.some(([a,d])=>a===from&&d===to)
-  const urgent=stock(s,to,'粮食')<35&&stock(s,from,'粮食')>70
+  const urgent=stock(s,to,'粮食')<35&&stock(s,from,'粮食')>70||repairSupply(s,from,to)
   const reserve=stock(s,from,power)-cost
   if(reserve<2||!mail&&!urgent&&(type.hours[0]!==new Date(depart).getHours()||(s.day+link)%3!==0))return
   if(!transfer(b,firm(from,2),firm(from,5),type.cost,'运费'))return
   transfer(b,firm(from,5),firm(from,1),cost,'采购')
   adjust(s,from,{[power]:-cost})
+  if(grid){
+    grid.fleet=Math.min(100,grid.fleet+1)
+    if(!mode)grid.road=Math.min(100,grid.road+1)
+  }
   b.serial++
   consignment(s,line)
   board(w,map,line)
@@ -146,7 +164,17 @@ function deliver(w:World,map:Network,line:Run){
     const depot=b.regions[to].depot
     for(const k of Object.keys(line.cargo) as Good[]){
       const units=line.cargo[k]!
-      depot[k]=(depot[k]??0)+units
+      if(k!=='果蔬')depot[k]=(depot[k]??0)+units
+      else{
+        const [age,origin]=line.fresh??[0,from]
+        const now=age+Math.max(0,Math.floor((w.time-line.depart)/(8*hourMs)))
+        if(now>=15||!adjust(s,to,{[k]:units},origin,now)){
+          const waste=(depot.废料??0)+units
+          depot.废料=Math.min(capacity('废料'),waste)
+          b.regions[to].pollution+=waste-depot.废料
+          record(b,to,'运抵的果蔬过期或无处存放，回收 '+units+' 份')
+        }
+      }
       s.traded+=units
     }
   }

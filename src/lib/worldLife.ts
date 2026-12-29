@@ -8,7 +8,7 @@ import {civilization} from './worldCivilization'
 import {calendar} from './worldCalendar'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,type World,type Wish} from './companionWorld'
+import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
 import {fieldCount,unlocked} from './worldRegions'
@@ -16,6 +16,7 @@ import type {SyncDocument,SyncView} from './companionSync'
 
 export const channelName='penguin-pal-world-v1'
 export type Feedback={seed:number;kind:'governance';mode:0|1|2}|{seed:number;kind:'settings';settings:Settings}|{seed:number;kind:'suggest';id:number;action:Response}
+  |{seed:number;kind:'intent';mode:'company'|'direct'|'watch';act:RequestAction;start:number}
 export type Snapshot={canSuggest?:boolean;world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string;frozen?:boolean}
 const weatherKey=channelName+':weather'
 export function weatherEnabled(){return localStorage.getItem(weatherKey)!=='off'}
@@ -51,6 +52,7 @@ export function parseWorld(raw:string|null){
   if(!raw||raw.length>worldLimit||new TextEncoder().encode(raw).length>worldLimit)return
   try{
     const w=JSON.parse(raw) as World,j=w.job
+    if(w.intent!==undefined&&(!validIntent(w.intent)||w.intent.until>w.time+dayLength))return
     const old=w.version!==3,preview=!old&&w.mapWidth===undefined
     if(!old&&!preview&&w.mapWidth!==cols)return
     if(![1,2,3].includes(w.version)||![w.seed,w.rng,w.stamp,w.time,w.energy,w.modelAt,w.sharedAt,w.harvest,w.village,w.depth,
@@ -61,7 +63,10 @@ export function parseWorld(raw:string|null){
     if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=w.beds.length))return
     if(j.act==='build'&&!owns(projects,j.project!))return
     if(!Array.isArray(w.beds)||w.beds.length!==(old?12:fieldCount(w.built))||
-      !w.beds.every(b=>[b.kind,b.watered,b.planted].every(validNumber)&&b.kind<(old?4:crops.length)))return
+      !w.beds.every(b=>[b.kind,b.watered,b.planted].every(validNumber)&&b.kind<(old?4:crops.length)&&
+        (b.untilled===undefined||b.untilled===true)))return
+    // An older host can plant a reserved plot without clearing the new flag.
+    for(const bed of w.beds)if(bed.untilled&&(bed.planted||bed.watered))delete bed.untilled
     if(![w.decor,w.collection,w.built].every(a=>Array.isArray(a)&&a.every(s=>typeof s==='string'))||
       !w.built.every(p=>owns(projects,p))||w.friends.length!==(old?2:neighbors.length)||!w.friends.every(validNumber))return
     if(!Array.isArray(w.journal)||w.journal.length>80||!w.journal.every(e=>validNumber(e.at)&&typeof e.text==='string'))return
@@ -298,7 +303,15 @@ export function worldLife(receive?:(view:SyncView)=>void){
     if(closed||!w?.events||!latest?.canSuggest||w.seed!==message.seed||
       !(mode==='local'||mode==='owner'&&role(view,Date.now())==='owner'))return
     const b=w.events
-    if(message.kind==='governance'&&w.society.civic&&[0,1,2].includes(message.mode)){
+    if(message.kind==='intent'){
+      if(message.start!==w.job.start)return
+      if(message.mode==='watch')delete w.intent
+      else{
+        const intent={act:message.act,mode:message.mode,until:w.time+12*hourMs}
+        if(!validIntent(intent))return
+        w.intent=intent
+      }
+    }else if(message.kind==='governance'&&w.society.civic&&[0,1,2].includes(message.mode)){
       w.society.civic.mode=message.mode
     }else if(message.kind==='settings'&&validSettings(message.settings)){
       const {density,disaster,conflict,setback}=message.settings

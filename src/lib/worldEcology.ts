@@ -1,4 +1,4 @@
-import {calendar,rains,seasons,type Weather} from './worldCalendar'
+import {calendar,daylight,rains,seasons,type Weather} from './worldCalendar'
 import {coordinate,unitInterval,type Cell,type Sample} from './worldNature'
 import {inMarin,observations} from './worldEarth'
 import {noise} from './worldMap'
@@ -12,8 +12,10 @@ const swims=(a:Species)=>['鱼类','甲壳类'].includes(a.group)||a.sound==='�
 const distance=(a:Cell,b:Cell)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y)
 const migrant=(a:Species)=>['加拿大雁','帝王蝶','雪鸮'].includes(a.name)
 const townsfolk=(a:Species)=>['麻雀','原鸽','流浪猫'].includes(a.name)
+const hibernates=(a:Species,c:Cell,season:number)=>season===3&&c.temperature<17&&
+  ['中国雨蛙','加州地松鼠','西部栅栏蜥','沙漠陆龟'].includes(a.name)
 export function suitable(a:Species,c:Cell,season:number){
-  if(!a.home.includes(c.habitat)||!a.seasons.includes(seasons[season]))return false
+  if(!a.home.includes(c.habitat)||!a.seasons.includes(seasons[season])&&!hibernates(a,c,season))return false
   if(townsfolk(a)?(c.human??0)<.1:(c.human??0)>.57)return false
   if(inMarin(c.x,c.y)&&!observations(a.latin))return false
   if(c.kind==='water'&&!swims(a)&&!flying(a))return false
@@ -53,7 +55,7 @@ function weight(a:Species,c:Cell,d:DateInfo){
   const human=c.human??0
   const affinity=townsfolk(a)?1+human*4:(1-human)**2
   const feeding=c.stopover&&migrant(a)&&a.group==='鸟类'?4:c.flowers&&a.group==='昆虫'?2.5:1
-  return feeding*local*affinity*(active(a,d)?1:.19)/a.rarity
+  return feeding*local*affinity/a.rarity
 }
 function family(seed:number,c:Cell,d:DateInfo,key:number){
   const options=inhabitants.get(c.habitat)??[]
@@ -72,7 +74,10 @@ function family(seed:number,c:Cell,d:DateInfo,key:number){
   const pairs=a.social>1&&abundance>.48
   const young=pairs&&age>=18&&age<Math.min(92,cycle)
   const size=1+Math.floor((a.social-1)*abundance)
-  return {c,a,key,plants:web.plants,size,age,pairs,young,awake:active(a,d)}
+  const trait=noise(key,211)*.6+noise(seed+key,212)*.4
+  const childTrait=trait*.8+noise(key,d.year)*.2
+  const dormant=hibernates(a,c,d.season)
+  return {c,a,key,plants:web.plants,size,age,pairs,young:young&&!dormant,trait,childTrait,dormant,awake:!dormant&&active(a,daylight(d,c.y))}
 }
 type Family=NonNullable<ReturnType<typeof family>>
 function settle(seed:number,read:Sample,d:DateInfo,bx:number,by:number){
@@ -91,7 +96,7 @@ function nearWater(c:Cell,read:Sample){
 function reachable(g:Family,read:Sample,d:DateInfo){
   const {a,c}=g,paths=[[c]],visited=new Set([coordinate(c.x,c.y)])
   for(const path of paths){
-    if(path.length>a.range)continue
+    if(g.dormant||path.length>a.range*(.85+.3*g.trait))continue
     const last=path[path.length-1]
     for(const [dx,dy] of adjacent){
       const p=read(last.x+dx,last.y+dy),id=coordinate(p.x,p.y)
@@ -106,6 +111,7 @@ function reachable(g:Family,read:Sample,d:DateInfo){
 type Group=Family&{routes:ReturnType<typeof reachable>;trip?:{tick:number;path:Cell[];action:string}}
 function intent(g:Group,d:DateInfo,near:Group[],tick:number){
   const {a,c,age,pairs,key}=g
+  if(g.dormant)return {action:'冬眠'}
   const predator=near.find(v=>v.awake&&v.a.diet==='肉食'&&v.a.size>a.size*1.15&&v.a.group!=='两栖动物')
   if(predator&&a.temper!=='勇敢')return {action:'避险',other:predator.c}
   if(!g.awake)return {action:'睡觉'}
@@ -115,6 +121,10 @@ function intent(g:Group,d:DateInfo,near:Group[],tick:number){
   if(pairs&&age<8)return {action:'求偶'}
   if(pairs&&age<18)return {action:a.group==='鸟类'?'筑巢':'繁殖'}
   const n=noise(key,tick)
+  if(g.young&&n<.26)return {action:'育幼'}
+  if(a.sprite==='bee'&&c.flowers)return {action:'授粉'}
+  const rival=near.find(v=>v.a.name===a.name&&v.key!==key&&distance(c,v.c)<a.range)
+  if(rival&&a.social===1)return {action:'巡护领地',other:rival.c}
   if(n<.14)return {action:'休息'}
   if(n<.34&&a.group==='爬行动物'&&!d.night&&c.kind!=='water'&&!rains(d.sky))return {action:'晒太阳'}
   if(n<.38&&['hare','fox','crab'].includes(a.sprite))return {action:'挖洞'}
@@ -126,9 +136,9 @@ function intent(g:Group,d:DateInfo,near:Group[],tick:number){
 }
 function journey(g:Group,plan:ReturnType<typeof intent>,tick:number){
   const {action,other}=plan
-  if(['睡觉','休息','晒太阳','挖洞','求偶','筑巢','繁殖'].includes(action))return [g.c]
+  if(['睡觉','冬眠','育幼','休息','晒太阳','挖洞','求偶','筑巢','繁殖'].includes(action))return [g.c]
   const score=({end,water,path}:Group['routes'][number])=>{
-    if(other)return distance(end,other)*(action==='避险'?1:-1)
+    if(other)return distance(end,other)*(action==='避险'||action==='巡护领地'?1:-1)
     if(action==='饮水')return water?1:0
     if(action==='迁徙')return end.y*(new Date(tick*30000).getMonth()<6?-1:1)
     if(action==='攀爬')return end.height+(end.kind==='tree'?2:0)
@@ -157,7 +167,7 @@ export function ecology(seed:number,read:Sample){
   let revision=''
   return (w:Clock,bounds:number[])=>{
     const d=calendar(w)
-    const key=[d.day,d.night,d.sky,twilight(d)].join('/')
+    const key=[d.day,Math.floor(d.hour*4),d.sky].join('/')
     if(revision!==key){groups.clear();revision=key}
     const [l,t,r,b]=bounds,visible:Group[]=[],result:Encounter[]=[]
     for(let y=Math.floor(t/rangeSize)-2;y<=Math.floor(b/rangeSize)+2;y++)for(let x=Math.floor(l/rangeSize)-2;x<=Math.floor(r/rangeSize)+2;x++){
@@ -177,7 +187,7 @@ export function ecology(seed:number,read:Sample){
       if(g.trip?.tick!==tick){
         const near=visible.filter(n=>n!==g&&distance(n.c,g.c)<=rangeSize&&
           (n.c.kind===g.c.kind||flying(n.a)||flying(g.a)))
-        const plan=intent(g,d,near,tick)
+        const plan=intent(g,daylight(d,y),near,tick)
         g.trip={tick,path:journey(g,plan,tick),action:plan.action}
       }
       result.push({...g,...position(g,g.trip,time),action:g.trip.action})

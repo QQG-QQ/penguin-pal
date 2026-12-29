@@ -1,6 +1,6 @@
 import type {World} from './companionWorld'
 import {civilization,nearTown} from './worldCivilization'
-import {catalog,channels,closures,eventPoint,eventRegion,hourMs,phases,regionNames,risky,type Heard,type Incident,type Report} from './worldEventData'
+import {catalog,medium,closures,eventPoint,eventRegion,hourMs,phases,regionNames,risky,type Heard,type Incident,type Report} from './worldEventData'
 import {distance,xOf,yOf} from './worldMap'
 import {neighbors} from './worldRegions'
 import {resident} from './worldSociety'
@@ -8,11 +8,11 @@ import {flight} from './worldSurvey'
 import {service} from './worldTown'
 
 export function reportText(h:Heard){
-  return channels[h.via]+' · '+regionNames[eventRegion(h.p)]+' · '+catalog[h.kind].name+'（'+phases[h.phase]+'）'+(h.detail?'，'+h.detail:'')
+  return medium(h)+' · '+regionNames[eventRegion(h.p)]+' · '+catalog[h.kind].name+'（'+phases[h.phase]+'）'+(h.detail?'，'+h.detail:'')
 }
 function notify(w:World,e:Incident,r:Report){
   const b=w.events!
-  if(b.reports.some(a=>a.id===e.id&&a.phase===r.phase&&a.town===r.town&&a.via===r.via))return
+  if(b.reports.some(a=>a.id===e.id&&a.phase===r.phase&&a.town===r.town&&a.via===r.via&&a.tv===r.tv))return
   b.reports.push(r)
   if(b.reports.length>120)b.reports.shift()
 }
@@ -23,7 +23,11 @@ export function spread(w:World,e:Incident){
   const news={id:e.id,town,source:town,phase:e.phase}
   notify(w,e,{...news,via:1,trust:78,at:w.time+900000})
   notify(w,e,{...news,via:2,trust:96,at:w.time+hourMs})
-  if(risky(e.kind)||e.kind==='rescue')notify(w,e,{...news,via:3,trust:95,at:w.time+300000})
+  const grid=w.society.civic?.regions[town].upkeep
+  if(grid?.signal){
+    if(risky(e.kind)||e.kind==='rescue')notify(w,e,{...news,via:3,trust:95,at:w.time+300000})
+    if(w.society.civic!.regions[town].tech>0)notify(w,e,{...news,via:3,tv:true,trust:90,at:w.time+2*hourMs})
+  }
   const postal=service(map.layout.districts[town],w.society.counts[town],'邮局')
   for(const [i,l] of map.links.entries()){
     if(l.a!==town&&l.b!==town)continue
@@ -48,10 +52,11 @@ export function relay(w:World){
   if(!b.reports.length)return
   for(let i=0;i<neighbors.length;i++){
     const origin=w.society.homes[i]
-    const r=b.reports.find(a=>a.town===origin&&a.at<=w.time-hourMs&&a.via!==6&&b.active.some(e=>e.id===a.id))
-    if(!r)continue
     const a=resident(w,i)
     if(!a.alive||a.sick||a.inside!==undefined||distance(a.p,a.home)<15)continue
+    const ids=w.society.civic?.knowledge.locals[a.key]
+    const r=b.reports.find(n=>n.town===origin&&n.at<=w.time-hourMs&&n.via!==6&&ids?.includes(n.id)&&b.active.some(e=>e.id===n.id))
+    if(!r)continue
     const to=nearTown(map,a.p)
     const e=b.active.find(e=>e.id===r.id)
     if(to>=0&&to!==origin&&e)notify(w,e,{...r,source:origin,town:to,via:6,trust:Math.max(35,r.trust-12),at:w.time+900000})
@@ -106,6 +111,8 @@ export function listen(w:World,p:number){
     if(r.town!==town||r.at>w.time||r.at<w.time-72*hourMs)continue
     if((r.via===1||r.via===6)&&!talk?.shared.has(r.id))continue
     if((r.via===2||r.via===5)&&(!plaza||indoors))continue
+    if(r.via===3&&!w.society.civic?.regions[town].upkeep?.signal)continue
+    if(r.via===3&&r.tv&&(!indoors||!(w.job.stay?.id.startsWith('t')||w.job.stay?.id==='home'&&w.built.includes('house'))))continue
     if(r.via===4&&distance(w.home,p)>2)continue
     changed=hear(w,r)||changed
   }

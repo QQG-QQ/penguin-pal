@@ -76,7 +76,8 @@ export function validRegistry(s:Society){
 function health(map:Network,s:Society,row:Life){
   const [id,,,i,,until]=row,age=ageAt(row,s.day),town=s.counts[i],plan=map.layout.districts[i]
   const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
-  const hazard=(town.event==='洪水'?2:1)*(town.stores<15?1.8:1)
+  const life=s.civic?.lives?.[id],outages=s.civic?.regions[i].outages??0
+  const hazard=(town.event==='洪水'?2:1)*(town.stores<15?1.8:1)*(1+outages*.15+(life&&life.comfort<35?.35:0))
   const sick=until>s.day
   const risk=(.0015+.008*Math.exp((age-60)/10)+(sick?.13:0))*hazard/(cfg.yearDays*(1+care*.09))
   if(age>=111||noise(map.seed+id*457,s.day)<risk)return '去世'

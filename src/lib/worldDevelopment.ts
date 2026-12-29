@@ -7,15 +7,21 @@ import {produceDay} from './worldProduction'
 import {financeDay,financeMonth} from './worldFinance'
 import {governance} from './worldLaw'
 import {buildable,develop,offsets} from './worldTown'
-import {dayLength} from './worldCalendar'
+import {dayLength,type Weather} from './worldCalendar'
+import {basinDay} from './worldBiosphere'
+import {householdDay,localFestival,culture} from './worldCommunity'
 import type {EventBook} from './worldEventData'
 
 function identities(s:Society,map:Network){
   const b=s.civic!,alive=new Set<number>()
-  for(const [key,,,,,until] of s.registry!.rows){
+  for(const [key,,,,parent,until] of s.registry!.rows){
     if(until<0)continue
     alive.add(key)
-    if(!b.workers[key])registerWorker(b,key,map.seed)
+    if(!(key in b.workers)){
+      registerWorker(b,key,map.seed)
+      const child=b.workers[key],mentor=b.workers[parent]
+      if(mentor)child[8]=Math.round((child[8]+mentor[8])/2)
+    }
   }
   for(const id of Object.keys(b.workers)){
     const key=Number(id)
@@ -36,6 +42,7 @@ function identities(s:Society,map:Network){
     }
     for(const c of b.cases)if(c.claimant===old)c.claimant=next
     delete b.knowledge.locals[key];delete b.workers[key];delete b.cash[old]
+    if(b.lives)delete b.lives[key]
   }
 }
 function buildings(map:Network,s:Society,i:number){
@@ -44,13 +51,16 @@ function buildings(map:Network,s:Society,i:number){
   const adverse=Number(c.stores<20)+Number(c.event==='洪水'||c.event==='干旱')+Number(r.demand>3)+Number(r.outages>=2)
   r.stress=Math.max(0,Math.min(24,r.stress+(adverse?adverse:-1)))
   const n=c.city!.levels.length
-  if(!c.people||r.stress>7){
-    r.vacant=Math.min(n,r.vacant+Math.max(1,Math.floor(n/8)))
+  const limit=c.people?Math.max(0,n-8):n
+  if(!c.people||r.stress>7&&r.vacant<=limit){
+    r.vacant=Math.min(limit,r.vacant+Math.max(1,Math.floor(n/8)))
     r.green=Math.min(100,r.green+3)
     return
   }
   const temp=s.registry!.rows.find(([,born,,home,,ill])=>home===i&&ill>=0&&ill<=s.day&&s.day-born>=6575&&s.day-born<23741)
-  if(!temp&&!r.companies[1].staff||r.budget<4||!fits(s,i,{木材:-1,工具:-1})||c.event==='洪水')return
+  if(!temp&&!r.companies[1].staff||r.budget<4||c.event==='洪水')return
+  const materials=r.vacant>limit&&!r.stock.工具?{木材:-3}:{木材:-1,工具:-1}
+  if(!fits(s,i,materials))return
   if(r.vacant){
     r.vacant--;r.green=Math.max(0,r.green-6)
     record(b,i,'重新启用'+plan.parcels[n-r.vacant-1].kind)
@@ -63,7 +73,7 @@ function buildings(map:Network,s:Society,i:number){
       if(c.city!.levels.length>n)districtTitles(b,map,i,n)
     }
   }
-  adjust(s,i,{木材:-1,工具:-1})
+  adjust(s,i,materials)
   transfer(b,office(i),r.companies[1].staff?firm(i,1):person(temp![0]),4,'工程')
   r.works++
 }
@@ -156,13 +166,15 @@ function annual(map:Network,s:Society,year:number,events?:EventBook){
   b.years.push([year,s.counts.reduce((n,c)=>n+c.people,0),s.traded,b.turnover,b.resolved])
   if(b.years.length>100)b.years.shift()
 }
-export function civilDay(map:Network,s:Society,events?:EventBook){
+export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weather){
   const b=s.civic!,date=new Date(s.day*dayLength),monthly=date.getUTCDate()===1
   b.day=s.day
   identities(s,map)
+  const season=Math.floor(((date.getUTCMonth()+10)%12)/3)
+  basinDay(map,s,season,events,weather)
   financeDay(s)
   for(const i of s.counts.keys()){
-    produceDay(map,s,i,Math.floor(((date.getUTCMonth()+10)%12)/3),monthly)
+    produceDay(map,s,i,season,monthly)
     governance(map,s,i)
     if(monthly){
       financeMonth(map,s,i)
@@ -170,6 +182,9 @@ export function civilDay(map:Network,s:Society,events?:EventBook){
       s.counts[i].vacant=s.civic!.regions[i].vacant
     }
     proprietor(s,i)
+    const holiday=localFestival(map,i,s.day)
+    if(holiday&&s.counts[i].people)record(b,i,holiday+' · '+culture(map,i).tale)
   }
+  householdDay(map,s,season)
   if(monthly&&!date.getUTCMonth())annual(map,s,date.getUTCFullYear(),events)
 }

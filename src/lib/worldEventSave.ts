@@ -21,7 +21,7 @@ function record(o:Record<string,unknown>,limit:number){
 export function validReport(r:Report,serial:number,towns:number){
   const town=(i:number)=>i===-1||number(i)&&i<towns
   return !!r&&number(r.id)&&r.id>0&&r.id<=serial&&number(r.at)&&town(r.town)&&town(r.source)&&
-    number(r.via)&&r.via<channels.length&&number(r.trust)&&r.trust<=100&&number(r.phase)&&r.phase<=6
+    (r.tv===undefined||r.tv===true)&&number(r.via)&&r.via<channels.length&&number(r.trust)&&r.trust<=100&&number(r.phase)&&r.phase<=6
 }
 export function validEvents(w:World,map:Network){
   const b=w.events,j=w.job

@@ -1,11 +1,12 @@
 import type {World} from './companionWorld'
 import {accessReason,activeStay,roomVisitors,placeById} from './worldPlaces'
-import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,stride,type Furniture,type Interior} from './worldInteriors'
-import {noise} from './worldMap'
+import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,stride,type Furniture,type Interior,type Place} from './worldInteriors'
+import {noise,yOf} from './worldMap'
 import {uniform} from './worldScenery'
 import {serviceDisplay} from './worldExchange'
 import {denAnimal} from './worldFauna'
-import {calendar} from './worldCalendar'
+import {calendar,daylight} from './worldCalendar'
+import {roomBackdrop,roomFixture} from './worldRoomArt'
 
 type Ctx=CanvasRenderingContext2D
 export type RoomCamera={place:string;room:number}
@@ -103,27 +104,20 @@ function publicDisplay(ctx:Ctx,v:View,w:World){
 }
 function walls(ctx:Ctx,v:View,w:World){
   const r=brush(ctx),kind=v.place.kind
-  const hue=kind==='学校'?'#58847b':kind.endsWith('公司')?'#456878':['#a6583c','#765454','#99633c'][v.place.p%3]
-  r(25,19,430,302,ink);r(31,25,418,288,hue)
-  const stone=['医院','诊所','浴场'].includes(kind)||kind.endsWith('公司')
-  for(let y=4;y<=12;y++)for(let x=2;x<=17;x++){
-    const tint=stone?(x+y)%2?'#a9bdb6':'#bdccc5':(x+2*y)%3?'#d59662':'#ce855a'
-    r(x*24,y*24,24,24,tint)
-    if(!stone)r(x*24,y*24+21,24,1,'#ab6543')
-  }
+  const area=v.map.areas[v.room],theme=roomBackdrop(r,kind,area.name)
   r(28,95,425,5,ink);r(28,95,425,2,light)
   for(const x of [42,161,300,426]){r(x,25,11,72,ink);r(x+3,26,6,68,wood)}
   if(kind.endsWith('公司'))for(const x of [66,330]){
     r(x,33,75,55,ink);r(x+3,36,69,48,'#94d8e3');r(x+3,65,69,19,'#458799')
     for(let j=0;j<6;j++)r(x+5+j*11,71+j%3*4,8,2,light)
     r(x+36,35,4,50,ink)
-  }else for(const x of [69,332])shelving(r,x,32,w.seed+v.place.p+x)
+  }else if(theme==='library')for(const x of [69,332])shelving(r,x,32,w.seed+v.place.p+x)
   r(183,31,112,57,ink);r(187,35,104,49,calendar(w).night?'#394575':'#94d5e1')
   r(237,35,5,50,wood);r(187,58,105,4,wood)
-  if(kind==='学校'||kind.endsWith('公司')){
+  if(theme==='school'||theme==='office'||theme==='station'||theme==='care'){
     r(178,28,122,66,ink);r(182,32,114,58,kind==='学校'?'#295d50':'#264c6c')
     ctx.fillStyle='#fff3bd';ctx.font='bold 14px "Microsoft YaHei"';ctx.textAlign='center'
-    ctx.fillText(kind==='学校'?'自然观察课':kind,239,54)
+    ctx.fillText(area.name==='教室'?'自然观察课':v.room?area.name:kind,239,54)
     for(let j=0;j<7;j++)r(198+j*13,78-j%3*3,8,2+j%3*3,'#8fcec4')
   }
   publicDisplay(ctx,v,w)
@@ -204,13 +198,12 @@ function furnishing(ctx:Ctx,o:Furniture,v:View,t:number){
   }
   r(x-25,y-2,51,8,'#24223455')
   if(k==='柜台'&&counter(r,x,y,v.place.kind))return
-  if(k==='书架'||k==='资料柜'||k==='货架'||k==='药柜'||k==='储物柜'||k==='衣柜'||k==='包裹架'){
+  if(roomFixture(r,x,y,k,v.place.kind)){
+    if(k!=='讲台'&&y>150)caption(ctx,k,x,y-65)
+    return
+  }
+  if(k==='书架'){
     shelving(r,x-37,y-60,v.place.p+o.cell)
-    if(k==='药柜'){r(x-10,y-37,21,8,'#fff5ed');r(x-4,y-43,8,21,'#fff5ed')}
-  }else if(k==='床'||k==='沙发'||k==='长椅'||k==='椅子'){
-    const b=k==='床'
-    r(x-29,y-43,58,46,ink);r(x-26,y-40,52,39,b?'#e4c4ad':'#578776')
-    r(x-21,y-36,42,12,b?'#fff5dc':'#91c8ae');r(x-25,y-22,50,20,b?'#b8504b':wood)
   }else if(k==='岩层'||k==='观察点'||k==='栖木'||k==='水潭'){
     for(let j=0;j<6;j++){
       const h=8+Math.floor(noise(o.cell,j)*23)
@@ -219,27 +212,27 @@ function furnishing(ctx:Ctx,o:Furniture,v:View,t:number){
   }else if(k==='炉灶'||k==='熔炉'||k==='熏炉'){
     r(x-31,y-42,62,44,ink);r(x-27,y-38,54,34,'#7d7280');r(x-20,y-24,40,18,ink)
     for(let i=0;i<4;i++)r(x-16+i*8,y-18+Math.sin(t/200+i)*4,7,11,i%2?light:'#f37444')
-  }else if(k==='工作台'||k==='工具箱'){
+  }else if(k==='工作台'){
     r(x-28,y-38,56,39,ink);r(x-26,y-36,52,33,wood)
     for(const d of [-18,-5,11]){r(x+d,y-33,4,19,light);r(x+d-4,y-34,12,6,slate)}
     r(x-31,y-11,62,6,ink);r(x-30,y-10,60,3,light)
   }else if(k==='磨盘'||k==='陶轮'||k==='碎石斗'){
     r(x-13,y-20,26,23,ink);r(x-25,y-32,50,18,slate);r(x-23,y-32,46,8,'#bac3b8')
     r(x+Math.cos(t/600)*19,y-40,4,12,wood)
-  }else if(k==='鱼箱'||k==='浴池'||k==='水井'||k==='食槽'||k==='育苗床'){
-    r(x-32,y-27,64,30,ink);r(x-29,y-25,58,22,k==='食槽'||k==='育苗床'?'#76a74e':'#67c5d1')
+  }else if(k==='鱼箱'||k==='浴池'||k==='水井'){
+    r(x-32,y-27,64,30,ink);r(x-29,y-25,58,22,'#67c5d1')
     for(let j=0;j<5;j++)r(x-25+j*10,y-16,6,4,'#ffe7a9')
   }else{
     for(const a of [-24,20])r(x+a,y-17,5,18,ink)
     r(x-30,y-28,60,16,ink);r(x-28,y-26,56,10,'#d49658')
-    if(k==='办公桌'||k==='售票机'||k==='仪表'||k==='收银台'){
+    if(k==='办公桌'){
       r(x-15,y-53,30,25,ink);r(x-12,y-50,24,17,'#71bdd5');r(x-9,y-47,15,4,'#c3fff5')
     }else if(k==='望远镜'||k==='显微镜'){
       for(let i=0;i<8;i++)r(x-15+i*4,y-37-i*3,6,10,slate)
     }else if(k==='镜子'){r(x-13,y-57,26,31,ink);r(x-10,y-54,20,25,'#a6d9e4')}
     else{r(x-18,y-32,16,9,'#fff7d5');r(x+6,y-33,10,11,'#e05448')}
   }
-  if(k!=='办公桌'&&k!=='讲台'&&y>150)caption(ctx,k,x,y-65)
+  if(k!=='办公桌'&&y>150)caption(ctx,k,x,y-65)
 }
 const slate='#375777'
 function fauna(ctx:Ctx,v:View,t:number,w:World){
@@ -261,23 +254,34 @@ function fauna(ctx:Ctx,v:View,t:number,w:World){
     if(!i)caption(ctx,species,x,y-36)
   }
 }
-function crowd(ctx:Ctx,v:View,w:World,t:number){
-  const r=brush(ctx),visitors=roomVisitors(w,v.place)
-  const reserved=new Set(v.map.items.map(item=>item.at))
+function visitorPositions(w:World,place:Place,map:Interior){
+  const visitors=roomVisitors(w,place)
+  if(!visitors.length)return []
+  const reserved=new Set(map.items.map(item=>item.at))
   const free=new Map<number,number[]>()
-  for(const cell of v.map.cells){
-    if(cellY(cell)<6||cellY(cell)>=12||reserved.has(cell)||v.map.links.has(cell)||cellX(cell)===10)continue
+  for(const cell of map.cells){
+    if(cellY(cell)<6||cellY(cell)>=12||reserved.has(cell)||map.links.has(cell)||cellX(cell)===10)continue
     const room=roomAt(cell)
     if(!free.has(room))free.set(room,[])
     free.get(room)!.push(cell)
   }
   const taken=new Set<number>()
-  const lobby=v.map.areas.findIndex(area=>!area.staff)
-  for(const a of visitors){
-    const item=a.object===undefined?undefined:v.map.items[a.object]
+  const lobby=map.areas.findIndex(area=>!area.staff)
+  return visitors.map(a=>{
+    const item=a.object===undefined?undefined:map.items[a.object]
     const at=item&&!taken.has(item.at)?item.at:free.get(item?.room??lobby)?.pop()??item?.at??entrance
     taken.add(at)
-    const pos=move(v.map,at,0,a.elapsed)
+    return {a,pos:move(map,at,0,a.elapsed)}
+  })
+}
+export function occupiedRoom(w:World,place:Place,key?:number){
+  const map=interior(place,w.spaces?.places[place.id])
+  return visitorPositions(w,place,map).find(({a,pos})=>
+    (key===undefined||a.key===key)&&!map.areas[pos.room].staff)?.pos.room
+}
+function crowd(ctx:Ctx,v:View,w:World,t:number){
+  const r=brush(ctx)
+  for(const {a,pos} of visitorPositions(w,v.place,v.map)){
     if(pos.room!==v.room)continue
     const x=pos.x
     const y=pos.y+Math.sin(t/690+a.key)*1.6
@@ -305,6 +309,11 @@ export function paintRoom(ctx:Ctx,w:World,t:number,v:View){
   if(!v.room)caption(ctx,'出口',px(entrance),py(entrance)+7)
   if(!v.room&&v.place.doors.length>1)caption(ctx,'侧门',px(backDoor),py(backDoor)+6)
   fauna(ctx,v,t,w);crowd(ctx,v,w,t)
+  if(!env&&daylight(calendar(w),yOf(v.place.p)).night){
+    const cut=w.society.civic?.regions[v.place.town]?.upkeep?.power===false
+    ctx.fillStyle=cut?'#101e4466':'#f5a24517'
+    ctx.fillRect(0,0,width,height)
+  }
   const status=env?env.temperature+'℃  ·  湿度 '+env.humidity+'%  ·  '+env.sound:
     v.place.name+'   ·   '+v.map.areas[v.room].name
   caption(ctx,status,240,19)

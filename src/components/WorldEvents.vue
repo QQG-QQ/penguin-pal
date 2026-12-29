@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import type {Feedback} from '../lib/worldLife'
 import {civilization} from '../lib/worldCivilization'
-import {catalog,channels,eventRegion,kinds,phases,regionNames,responses,type Response,type Settings,type Story} from '../lib/worldEventData'
+import {catalog,medium,eventRegion,kinds,phases,regionNames,responses,type Response,type Settings,type Story} from '../lib/worldEventData'
 import {participants} from '../lib/worldEventPeople'
 import {personName} from '../lib/worldPopulation'
 import {timeLabel} from '../lib/worldCalendar'
@@ -57,7 +57,7 @@ function suggest(id:number,action:Response){
       <small>只记录企鹅亲历或听来的消息。建议由企鹅自己决定是否采纳。</small>
       <p v-if="!book.heard.some(matches)">还没有听到这里的消息。</p>
       <div v-for="h in book.heard.filter(matches)" :key="h.id" class="story">
-        <small>{{date(h.at)}} · {{channels[h.via]}} · 可信度 {{h.trust}}%</small>
+        <small>{{date(h.at)}} · {{medium(h)}} · 可信度 {{h.trust}}%</small>
         <button class="loc" @click="emit('look',h.p)">{{regionNames[eventRegion(h.p)]}} · {{catalog[h.kind].name}} ↗</button>
         <p>{{phases[h.phase]}}{{h.detail?' · '+h.detail:''}}</p>
         <small v-if="h.via">消息来自{{townNames[h.source]}}</small>
