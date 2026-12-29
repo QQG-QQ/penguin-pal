@@ -1,11 +1,11 @@
-import {calendar,daylight,rains,seasons,type Weather} from './worldCalendar'
+import {calendar,daylight,rains,seasons} from './worldCalendar'
 import {coordinate,unitInterval,type Cell,type Sample} from './worldNature'
 import {inMarin,observations} from './worldEarth'
 import {noise} from './worldMap'
 import {inhabitants,type Species} from './worldSpecies'
 
 type DateInfo=ReturnType<typeof calendar>
-type Clock={time:number;weather?:Weather}
+type Clock=Parameters<typeof calendar>[0]
 export const rangeSize=8
 const flying=(a:Species)=>a.group==='鸟类'||a.group==='昆虫'||a.sprite==='bat'
 const swims=(a:Species)=>['鱼类','甲壳类'].includes(a.group)||a.sound==='水花'||a.sprite==='duck'
@@ -183,7 +183,7 @@ export function ecology(seed:number,read:Sample){
     for(const g of visible){
       const {x,y}=g.c
       if(x<l-7||x>r+7||y<t-7||y>b+7)continue
-      const time=w.time+Math.floor(noise(g.key,101)*30000),tick=Math.floor(time/30000)
+      const time=(w.clock?.paused?w.time:d.real)+Math.floor(noise(g.key,101)*30000),tick=Math.floor(time/30000)
       if(g.trip?.tick!==tick){
         const near=visible.filter(n=>n!==g&&distance(n.c,g.c)<=rangeSize&&
           (n.c.kind===g.c.kind||flying(n.a)||flying(g.a)))

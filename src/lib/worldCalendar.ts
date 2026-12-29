@@ -1,3 +1,5 @@
+import {realTime,type WorldClock} from './worldClock'
+
 export const dayLength=86400000
 export const seasons=['春','夏','秋','冬']
 export const skies=['晴','雨','多云','雪','雾','雷雨','阴','天气未知']
@@ -42,15 +44,25 @@ function festivalOn(day:number){
   cache.set(day,name)
   return name
 }
-export function calendar(w:{time:number;weather?:Weather}){
+function localDay(t:Date){
+  return Date.UTC(t.getFullYear(),t.getMonth(),t.getDate())/dayLength
+}
+export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp?:number}){
   const t=new Date(w.time),year=t.getFullYear(),month=t.getMonth()+1,date=t.getDate()
-  const day=Date.UTC(year,month-1,date)/dayLength
+  const day=localDay(t)
   const season=Math.floor((month+9)%12/3)
   const hour=t.getHours()+t.getMinutes()/60+t.getSeconds()/3600
-  const obs=w.weather
-  const weather=obs&&obs.at<=w.time&&w.time-obs.at<90*60000?obs:undefined
-  const rise=weather?.rise??360,set=weather?.set??1080
-  return {year,month,date,day,season,hour,festival:festivalOn(day),
+  const real=realTime(w),today=new Date(real),obs=w.weather
+  const holiday=real===w.time?day:localDay(today),realFestival=festivalOn(holiday)
+  let dayStart=w.clock?.dayStart??day
+  if(w.clock&&w.clock.realAt<today.setHours(0,0,0,0)){
+    const elapsed=(real-today.getTime())*(w.clock.paused?0:w.clock.rate)
+    dayStart=localDay(new Date(w.time-elapsed))
+  }
+  const weather=obs&&obs.at<=real&&real-obs.at<90*60000?obs:undefined
+  const localSun=holiday===day?weather:undefined
+  const rise=localSun?.rise??360,set=localSun?.set??1080
+  return {year,month,date,day,season,hour,festival:dayStart===day?realFestival:'',realFestival,dayStart,real,localSun,
     sky:weather?.sky??7,weather,rise:rise/60,set:set/60,night:hour*60<rise||hour*60>=set}
 }
 export function timeLabel(at:number){
@@ -73,7 +85,7 @@ export function daylight(d:ReturnType<typeof calendar>,y:number){
     return Math.acos(Math.max(-1,Math.min(1,-Math.tan(latitude)*Math.tan(tilt))))*12/Math.PI
   }
   const half=(d.set-d.rise)/2
-  const span=Math.min(12,Math.max(0,arc(y)+(d.weather?.rise!=null&&d.weather.set!=null?half-arc(192):0)))
+  const span=Math.min(12,Math.max(0,arc(y)+(d.localSun?.rise!=null&&d.localSun.set!=null?half-arc(192):0)))
   const noon=(d.set+d.rise)/2,rise=Math.max(0,noon-span),set=Math.min(24,noon+span)
   return {...d,rise,set,night:span<12&&(d.hour<rise||d.hour>=set)}
 }

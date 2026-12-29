@@ -12,7 +12,7 @@ function compile(name,deps,env={}){
   return api
 }
 const deps={}
-for(const name of ['worldClimate','worldMap','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
+for(const name of ['worldClimate','worldMap','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldTransit','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
@@ -1116,6 +1116,169 @@ test('天气与天光会过期，实际降雨自动浇地，晴天不浇',()=>{
   assert.equal(calendar({...w,time:now+90*60000}).sky,7)
   assert.equal(calendar({...w,time:now-1}).weather,undefined)
 })
+test('时间倍率按观看、后台、退出分别累计，暂停跨重启且调速不追溯',async t=>{
+  let stamp=now
+  t.mock.method(Date,'now',()=>stamp)
+  const {api,received,send,localStorage}=setup(),input={doc,native:false}
+  api.saveWorld('one',createWorld(23,stamp,mind),localStorage)
+  let life=api.worldLife()
+  const read=()=>received.at(-1).world
+  const set=(field,value)=>send({seed:23,kind:'clock',field,value})
+  const pass=ms=>life.tick(input,stamp+=ms)
+  pass(0);pass(1000);send('watch')
+  let expected=now+12000
+  assert.equal(read().time,expected)
+  assert.equal(read().clock.rate,60)
+  for(const rate of [60,1,12,24,120,360]){
+    set('foreground',rate)
+    pass(1000)
+    expected+=rate*1000
+    assert.equal(read().time,expected)
+    assert.equal(read().stamp,expected)
+    assert.equal(read().clock.realAt,stamp)
+    assert.ok(api.parseWorld(JSON.stringify(read())))
+  }
+  for(const bad of [0,-1,true,7,1.5,'60'])set('foreground',bad)
+  set('realAt',0);set('paused',1)
+  assert.equal(read().clock.rate,360)
+  assert.equal(read().clock.realAt,stamp)
+  set('background',24);send('hidden');pass(5000)
+  await life.flush()
+  expected+=120000
+  assert.equal(api.loadWorld('one',localStorage).saved.time,expected)
+  send('watch');stamp+=60000;set('offline',12)
+  expected+=60000
+  assert.equal(read().time,expected)
+  life.close();life=api.worldLife()
+  pass(10000);send('watch');set('paused',true)
+  expected+=120000
+  assert.equal(read().time,expected)
+  const saved=read()
+  life.close();life=api.worldLife()
+  pass(dayLength);send('watch')
+  assert.equal(read().time,expected)
+  assert.deepEqual(read().job,saved.job)
+  assert.ok(received.at(-1).frozen)
+  stamp+=60000;set('paused',false);pass(1000)
+  assert.equal(read().time,expected+360000)
+  pass(-2000)
+  assert.match(received.at(-1).notice,/对时/)
+  assert.equal(read().time,expected+360000)
+  life.close()
+})
+
+test('世界时钟跨日不重复放假，天气与生日沿用现实日历且不写入世界',()=>{
+  const {api}=setup(),w=createWorld(23,now,mind)
+  const timer=deps['./worldClock']
+  w.clock={...timer.defaultTime,realAt:now,dayStart:calendar(w).day,rate:1}
+  timer.changeRate(w,60)
+  w.weather={at:now,city:'test',sky:1,rise:420,set:1080,temperature:19}
+  assert.ok(calendar(w).festival.includes('除夕'))
+  assert.equal(api.localBirthday('02-29'),'02-29')
+  assert.equal(timer.validPace('390',true),false)
+  assert.equal(timer.validPace(390*360,true),true)
+  assert.equal(timer.validPace(390*360,false),false)
+  assert.equal(api.localBirthday('02-30'),undefined)
+  assert.equal(api.localBirthday(),'02-29')
+  for(let i=0;i<24;i++)advance(w,w.time+3600000,mind)
+  const d=calendar(w)
+  assert.equal(d.real,now+24*60000)
+  assert.equal(d.sky,1)
+  assert.equal(d.festival,'')
+  assert.ok(d.realFestival.includes('除夕'))
+  assert.ok(w.society.day===d.day)
+  assert.equal(calendar({...w,time:now+90*60000*60}).weather,undefined)
+  assert.equal(calendar({...w,time:now+17*3600000*60}).festival,'春节')
+  assert.ok(!JSON.stringify(w.clock).includes('02-29'))
+  for(const bad of [{paused:1},{offline:true},{rate:2},{realAt:-1},{dayStart:.1},{city:'other'}]){
+    assert.equal(api.parseWorld(JSON.stringify({...w,clock:{...w.clock,...bad}})),undefined)
+  }
+})
+
+test('时钟换速保留在途和进屋步幅，360 倍在线卡顿不触发离线跳步',()=>{
+  const timer=deps['./worldClock'],w=createWorld(23,now,mind)
+  w.clock={...timer.defaultTime,realAt:now,dayStart:calendar(w).day,rate:1}
+  const a=structuredClone(w)
+  a.job={act:'visit',start:now-195,end:now+60000,route:[1,2,3],thought:''}
+  timer.changeRate(a,60)
+  assert.equal(engine.location(a).fraction,.5)
+  assert.equal(engine.playbackTime(a,now+195),now+195*60)
+  assert.equal(engine.location({...a,time:now+195*60}).from,2)
+  a.job={act:'visit',start:now-3000*60,end:now+21000*60,route:[1],stay:{},thought:''}
+  timer.changeRate(a,360)
+  assert.equal((now-a.job.start)/360,3000)
+  assert.equal((a.job.end-now)/360,21000)
+  const pausedJob=structuredClone(a.job)
+  a.clock.paused=true
+  timer.changeRate(a,1)
+  assert.deepEqual(a.job,pausedJob)
+  a.clock.paused=false
+  a.job={act:'explore',ride:4,start:now,end:now+3600000,route:[1,2,3],thought:'',pace:390*360}
+  a.society.civic.lines=[{id:4,depart:now+60000}]
+  timer.changeRate(a,1)
+  assert.equal(a.job.ride,4)
+  timer.changeRate(a,360)
+  assert.equal(a.job.ride,undefined)
+  assert.equal(a.job.route.at(-1),3)
+  timer.changeRate(w,360)
+  const other=structuredClone(w)
+  for(let i=0;i<21;i++)advance(w,w.time+360000,mind)
+  advance(other,now+21*360000,mind)
+  assert.equal(other.rng,w.rng)
+  assert.deepEqual(other.job,w.job)
+  assert.deepEqual(other.collection,w.collection)
+})
+
+test('时钟只由主机结算，旁观不外推，接管和连续调速暂停不会丢失',async t=>{
+  let stamp=now
+  t.mock.method(Date,'now',()=>stamp)
+  const w=createWorld(23,now,mind)
+  w.clock={...deps['./worldClock'].defaultTime,rate:1,realAt:stamp,dayStart:calendar(w).day}
+  deps['./worldClock'].changeRate(w,60)
+  let view={mode:'server',active:false,lastSync:now,world:{revision:4,token:'start',data:w},document:doc}
+  const {api,received,calls,send}=setup((_,{payload})=>{
+    const token='next'+calls.length
+    return {...view,savedToken:token,world:{token,revision:5,data:structuredClone(payload.data)}}
+  })
+  const life=api.worldLife(v=>view=v),tick=()=>life.tick({doc,native:true,view},stamp)
+  const change=(field,value)=>send({kind:'clock',seed:23,field,value})
+  tick();send('watch');stamp+=30000;tick();change('paused',true)
+  assert.equal(received.at(-1).world.time,now)
+  assert.equal(calls.length,0)
+  stamp+=16000;view={...view,lastSync:stamp,active:true};tick()
+  assert.equal(received.at(-1).world.time,now+46000)
+  change('foreground',120);change('paused',true)
+  await life.flush()
+  assert.equal(view.world.data.clock.paused,true)
+  assert.equal(view.world.data.clock.rate,120)
+  assert.equal(view.world.data.time,now+46000)
+  assert.ok(api.parseWorld(JSON.stringify(view.world.data)))
+  life.close()
+})
+
+test('长离线时钟分批补算，完整恢复前保留原存档',async t=>{
+  const {api,localStorage,received,send}=setup(),w=createWorld(23,now,mind)
+  const stamp=now+dayLength/24
+  t.mock.method(Date,'now',()=>stamp)
+  w.clock={...deps['./worldClock'].defaultTime,offline:360,rate:1,realAt:now,dayStart:calendar(w).day}
+  api.saveWorld('one',w,localStorage)
+  const life=api.worldLife(),tick=()=>life.tick({doc,native:false},stamp)
+  tick();send('watch')
+  assert.match(received.at(-1).notice,/分批恢复/)
+  await life.flush()
+  assert.equal(api.loadWorld('one',localStorage).saved.time,now)
+  tick();tick()
+  const result=received.at(-1).world
+  assert.equal(result.time,now+dayLength*15)
+  assert.equal(result.society.day,w.society.day+15)
+  assert.equal(api.loadWorld('one',localStorage).saved.time,result.time)
+  deps['./worldClock'].changeRate(w,360)
+  advance(w,result.time,mind)
+  assert.deepEqual(result.society.civic.cash,w.society.civic.cash)
+  assert.equal(result.events.serial,w.events.serial)
+  life.close()
+})
+
 test('自动天气每半小时更新，关闭立即清除，不把定位写入宠物档案',async t=>{
   let stamp=now
   t.mock.method(Date,'now',()=>stamp)

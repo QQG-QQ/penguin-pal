@@ -780,13 +780,13 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
 export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
   const ctx=canvas.getContext('2d')!,ground=groundCache(ctx,atlas)
   const images=new Map<string,HTMLImageElement>()
-  return (world:World,camera:Camera,still:boolean,frozen=false)=>{
-    const w={...world,time:frozen?world.time:playbackTime(world,Date.now())}
+  return (world:World,camera:Camera,still:boolean,frozen=false,confirmed=false)=>{
+    const now=Date.now(),w={...world,time:frozen||confirmed?world.time:playbackTime(world,now)}
     const cw=canvas.clientWidth,ch=canvas.clientHeight
     if(!cw||!ch)return
     if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}
     ctx.imageSmoothingEnabled=false
-    const t=still||frozen?0:w.time,inside=camera.follow||camera.inside?roomView(w,camera.follow?undefined:camera.inside):undefined
+    const t=still||frozen||world.clock?.paused?0:now,inside=camera.follow||camera.inside?roomView(w,camera.follow?undefined:camera.inside):undefined
     const pos=inside?paintRoom(ctx,w,t,inside):surface(ctx,w,camera,t,ground)
     if(!inside&&pos&&camera.zoom<detailZoom){
       const scale=scaleFor(canvas,camera.zoom)

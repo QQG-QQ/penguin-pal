@@ -31,7 +31,7 @@ export function roomView(w:World,camera?:RoomCamera){
   if(!place||camera&&accessReason(w,place,undefined,true))return
   const state=w.spaces?.places[place.id],map=interior(place,state)
   const start=w.job.start+(w.job.route.length-1)*(w.job.pace??390)
-  const seconds=Math.min(w.time-start,w.job.end-w.time)/1000
+  const seconds=Math.min(w.time-start,w.job.end-w.time)/(1000*(w.clock?.rate??1))
   const pet=active?.place.id===place.id?move(map,active.item.at,active.stay.entry,seconds):undefined
   const room=camera?.room??pet?.room??0,area=map.areas[room]
   if(!area||camera&&area.staff||camera&&habitats[place.kind]&&room>0&&!((state?.seen??0)&(1<<room)))return
@@ -243,7 +243,7 @@ function fauna(ctx:Ctx,v:View,t:number,w:World){
   if(!den.length)return
   for(let i=0;i<Math.min(3,v.state.nest);i++){
     const item=den[i%den.length]
-    const elapsed=(w.time/1000+noise(v.place.p,i)*120)%120
+    const elapsed=(t/1000+noise(v.place.p,i)*120)%120
     const shelter=nocturnal!==night||env?.needs==='潜水'
     if(!shelter&&elapsed>=76)continue
     const point=move(v.map,item.at,0,shelter?120:Math.min(elapsed,76-elapsed))
@@ -271,7 +271,7 @@ function visitorPositions(w:World,place:Place,map:Interior){
     const item=a.object===undefined?undefined:map.items[a.object]
     const at=item&&!taken.has(item.at)?item.at:free.get(item?.room??lobby)?.pop()??item?.at??entrance
     taken.add(at)
-    return {a,pos:move(map,at,0,a.elapsed)}
+    return {a,pos:move(map,at,0,a.elapsed===120?120:a.elapsed/(w.clock?.rate??1))}
   })
 }
 export function occupiedRoom(w:World,place:Place,key?:number){

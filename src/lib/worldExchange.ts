@@ -136,10 +136,11 @@ export function onBoard(w:World){
   return {from:a.p,to:a.q,fraction:a.fraction,walking:false}
 }
 export function rideJob(w:World,plan:NonNullable<ReturnType<typeof boarding>>,route:number[]){
-  if(!route.length||route.length>120||w.time+route.length*390>=plan.route.depart)return
+  const pace=390*(w.clock?.rate??1)
+  if(!route.length||route.length>120||w.time+route.length*pace>=plan.route.depart)return
   if(!petPay(w,firm(plan.route.from,5),plan.fare,'售票'))return
   if(w.spaces?.pass)w.spaces.pass=0
-  return {act:'explore' as const,ride:plan.route.id,route,start:w.time,end:w.time+hourMs,thought:'想搭下一班'+plan.label+'，看看沿途的风景。'}
+  return {act:'explore' as const,ride:plan.route.id,route,pace,start:w.time,end:w.time+Math.max(hourMs,route.length*pace),thought:'想搭下一班'+plan.label+'，看看沿途的风景。'}
 }
 export function farmDuration(w:World,i:number){
   const name=crops[w.beds[i].kind],crop=varieties.find(v=>v.name===name)

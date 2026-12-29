@@ -20,7 +20,7 @@ export type Society={
   day:number;counts:Census[];homes:number[];moving:{id:number;to:number}|null
   bonds:number[];history:{day:number;text:string}[];protectedDays:number;traded:number
 }
-type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'>&{friends?:number[]}
+type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'|'clock'>&Partial<Pick<World,'friends'|'stamp'>>
 const {economy,travel}=rules
 const events=['平年','洪水','干旱','丰收']
 export function birth(map:Network,id:number){
@@ -154,7 +154,9 @@ export function progressSociety(w:SocietyWorld,at:number){
   }
   const map=civilization(w.seed)
   initializeTowns(s,map)
-  while(s.day<day)advanceDay(map,s,w.friends,w.events,w.weather)
+  const live=w.clock&&w.weather?calendar({...w,time:at}).weather:undefined
+  const weather=w.clock?live&&{...live,at}:w.weather
+  while(s.day<day)advanceDay(map,s,w.friends,w.events,weather)
   return true
 }
 export function landUse(w:SocietyWorld,x:number,y:number){

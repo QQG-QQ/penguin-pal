@@ -1,11 +1,14 @@
 import {validCivic} from './worldCivicSave'
 import {hourMs,responses,validSettings,type Settings,type Response} from './worldEventData'
 import {validEvents} from './worldEventSave'
+import {eventBook,progressEvents} from './worldEvents'
+import {rules} from './worldClimate'
 import {reportText} from './worldNews'
 import {foundSociety,initializeTowns,validSociety} from './worldSociety'
 import {validSpaces} from './worldPlaces'
 import {civilization} from './worldCivilization'
 import {calendar} from './worldCalendar'
+import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
 import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,type RequestAction,type World,type Wish} from './companionWorld'
@@ -16,9 +19,21 @@ import type {SyncDocument,SyncView} from './companionSync'
 
 export const channelName='penguin-pal-world-v1'
 export type Feedback={seed:number;kind:'governance';mode:0|1|2}|{seed:number;kind:'settings';settings:Settings}|{seed:number;kind:'suggest';id:number;action:Response}
+  |{seed:number;kind:'clock';field:ClockMode|'paused';value:number|boolean}
   |{seed:number;kind:'intent';mode:'company'|'direct'|'watch';act:RequestAction;start:number}
 export type Snapshot={canSuggest?:boolean;world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string;frozen?:boolean}
 const weatherKey=channelName+':weather'
+const birthdayKey=channelName+':birthday'
+export function localBirthday(value?:string){
+  if(value===undefined)return localStorage.getItem(birthdayKey)??''
+  if(!value)localStorage.removeItem(birthdayKey)
+  else{
+    const date=new Date('2000-'+value+'T00:00:00Z')
+    if(!Number.isFinite(+date)||date.toISOString().slice(5,10)!==value)return
+    localStorage.setItem(birthdayKey,value)
+  }
+  return value
+}
 export function weatherEnabled(){return localStorage.getItem(weatherKey)!=='off'}
 export function setWeather(on:boolean){localStorage.setItem(weatherKey,on?'on':'off')}
 const saveKey=(id:string)=>channelName+':save:'+id
@@ -32,6 +47,7 @@ const owns=(obj:object,key:string)=>Object.prototype.hasOwnProperty.call(obj,key
 function isWish(s:unknown):s is Wish{return typeof s==='string'&&owns(wishes,s)}
 const validNumber=(x:number)=>Number.isSafeInteger(x)&&x>=0
 const worldLimit=512*1024
+const replayBatch=6*dayLength
 function validContinent(w:World){
   const {trip,lands,job}=w
   if(![w.nextTrip,w.nextBuild].every(validNumber)||!Array.isArray(lands)||lands.length!==regions.length||
@@ -45,20 +61,22 @@ function validContinent(w:World){
     new Set(w.wild).size!==w.wild.length||!w.wild.every(name=>species.some(a=>a.name===name))))return false
   if(job.survey!==undefined&&(job.survey!==true||job.act!=='explore'||!w.built.includes('pier')||
     job.end-job.start<=(job.route.length-1)*(job.pace??390)))return false
-  if(job.pace!==undefined&&![96,175,230,390].includes(job.pace))return false
+  if(job.pace!==undefined&&!validPace(job.pace,!!w.clock))return false
   return job.route.every((p,i)=>unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&(!i||distance(job.route[i-1],p)===1&&connected(job.route[i-1],p)))
 }
 export function parseWorld(raw:string|null){
   if(!raw||raw.length>worldLimit||new TextEncoder().encode(raw).length>worldLimit)return
   try{
     const w=JSON.parse(raw) as World,j=w.job
+    if(w.clock!==undefined&&!validClock(w.clock)||w.time>=8640000000000000)return
     if(w.intent!==undefined&&(!validIntent(w.intent)||w.intent.until>w.time+dayLength))return
     const old=w.version!==3,preview=!old&&w.mapWidth===undefined
     if(!old&&!preview&&w.mapWidth!==cols)return
     if(![1,2,3].includes(w.version)||![w.seed,w.rng,w.stamp,w.time,w.energy,w.modelAt,w.sharedAt,w.harvest,w.village,w.depth,
       w.tool,w.renovations,w.failedFish,j.start,j.end].every(validNumber))return
     if(!Number.isFinite(w.feeling)||!isWish(w.wish)||w.planned!==null&&!isWish(w.planned)||!validNumber(w.home)||!cottages.includes(old?fromVillage(w.home):preview?fromPreview(w.home):w.home))return
-    if(!owns(actions,j.act)||typeof j.thought!=='string'||j.start>w.time||j.end<=w.time||j.end-j.start>dayLength||
+    if(!owns(actions,j.act)||typeof j.thought!=='string'||j.start>w.time||j.end<=w.time||
+      j.end-j.start>dayLength+(w.clock?(j.route.length-1)*(j.pace??390):0)||
       !Array.isArray(j.route)||!j.route.length||j.route.length>(old?782:2048)||!j.route.every(p=>validNumber(p)&&p<(old?782:preview?49152:cols*rows)))return
     if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=w.beds.length))return
     if(j.act==='build'&&!owns(projects,j.project!))return
@@ -148,22 +166,39 @@ function weatherReader(){
     return status
   }
 }
-function watchChannel(snapshot:()=>Snapshot|undefined,feedback:(message:Feedback)=>void){
+function watchChannel(snapshot:()=>Snapshot|undefined,feedback:(message:Feedback)=>void,visibility:()=>void){
   const channel=new BroadcastChannel(channelName)
   let until=0
+  const viewing=()=>performance.now()<until
   function send(){
     const value=snapshot()
-    if(value&&performance.now()<until)channel.postMessage(value)
+    if(value&&viewing())channel.postMessage(value)
   }
   channel.onmessage=e=>{
-    if(e.data!=='watch'){
-      if(e.data&&performance.now()<until)feedback(e.data)
+    if(e.data!=='watch'&&e.data!=='hidden'){
+      if(e.data&&viewing())feedback(e.data)
       return
     }
-    until=performance.now()+15000
+    const before=viewing()
+    until=e.data==='watch'?performance.now()+15000:0
+    if(before!==viewing())visibility()
     send()
   }
-  return {send,close:()=>channel.close()}
+  return {send,viewing,close:()=>channel.close()}
+}
+function tickClock(w:World,now:number,mind:ReturnType<typeof mindOf>,watching:boolean,first=false){
+  const previous=w.clock?.rate
+  const c=w.clock??={...defaultTime,rate:1,realAt:w.stamp,dayStart:calendar(w).day}
+  const elapsed=now-c.realAt
+  if(elapsed<0)return false
+  if(!c.paused&&elapsed>0&&(first||elapsed>30000))changeRate(w,c.offline)
+  const target=w.time+elapsed*c.rate
+  if(target>=8640000000000000&&!c.paused)throw Error('小世界日期超出范围，已保留存档。')
+  const changed=!c.paused&&advance(w,target,mind)
+  if(c.paused&&c.realAt<new Date(now).setHours(0,0,0,0))c.dayStart=calendar(w).day
+  c.realAt=now
+  changeRate(w,watching?c.foreground:c.background)
+  return changed||elapsed>0&&!c.paused||previous!==undefined&&previous!==c.rate
 }
 export function worldLife(receive?:(view:SyncView)=>void){
   const readWeather=weatherReader()
@@ -171,11 +206,36 @@ export function worldLife(receive?:(view:SyncView)=>void){
   let token='',mode='',dirty=false,building:World['built'][number]|undefined
   let saving:Promise<void>|undefined,view:SyncView|null|undefined
   let latest:Snapshot|undefined,channel:ReturnType<typeof watchChannel>|undefined
+  let currentMind:ReturnType<typeof mindOf>|undefined,lastSave=0,lastReport=0,urgent=false
+  let replay:World|undefined
+  function catchUp(original:World,now:number){
+    const c=original.clock,elapsed=now-(c?.realAt??original.stamp)
+    const target=original.time+elapsed*(c?.offline??1)
+    if(c?.paused||elapsed<=30000||target-original.time<=replayBatch||target>=8640000000000000){
+      replay=undefined
+      return 0
+    }
+    if(!replay){
+      replay=structuredClone(original)
+      if(replay.clock)changeRate(replay,replay.clock.offline)
+      replay.events??=eventBook(replay.stamp)
+    }
+    replay.weather=original.weather
+    const start=Math.max(replay.events!.next,target-rules.economy.catchup*dayLength)
+    if(start+replayBatch<target){
+      progressEvents(replay,start+replayBatch,false,target)
+      return Math.ceil((target-start-replayBatch)/dayLength)
+    }
+    w=replay
+    replay=undefined
+    return 0
+  }
   function load(input:Input,now:number){
     const {doc,view}=input
     const next=role(view,now),key=view?.world?.token??''
     if(doc.petId===id&&mode===next&&key===token&&w)return false
     id=doc.petId;mode=next;token=key;w=undefined;notice='';model='';news='';dirty=false;building=undefined
+    lastSave=lastReport=0;urgent=false;replay=undefined
     if(view?.world){
       w=parseWorld(JSON.stringify(view.world.data))
       if(!w)throw Error('小世界存档无法识别，已暂停并保留原数据。')
@@ -187,12 +247,16 @@ export function worldLife(receive?:(view:SyncView)=>void){
       if(recovered)notice='已从上一次本机存档恢复。'
       dirty=true
     }
+    lastSave=w?.clock?.realAt??w?.stamp??0
+    urgent=dirty
     return true
   }
   function persist(){
     if(!w)return false
+    if(saving){dirty=urgent=true;return false}
+    lastSave=w.clock?.realAt??w.stamp
+    urgent=false
     if(receive){
-      if(saving){dirty=true;return false}
       const payload={petId:id,token,data:{...w,weather:undefined}}
       dirty=false
       saving=invoke<SyncView&{savedToken:string}>('companion_sync',{action:'world',payload}).then(view=>{
@@ -201,7 +265,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
         notice=''
         receive(view)
       }).catch(async e=>{
-        dirty=true
+        dirty=urgent=true
         notice='小世界暂未保存。'+String(e)
         try{const view=await invoke<SyncView>('companion_sync',{action:'status'});if(!closed)receive(view)}catch{}
       }).finally(()=>{saving=undefined})
@@ -212,10 +276,11 @@ export function worldLife(receive?:(view:SyncView)=>void){
       dirty=false
       if(notice.startsWith('本机空间'))notice=''
       return true
-    }catch{dirty=true;notice='本机空间或存储权限不足，最新进度尚未保存。';return false}
+    }catch{dirty=urgent=true;notice='本机空间或存储权限不足，最新进度尚未保存。';return false}
   }
   async function flush(){
     await saving
+    settle()
     if(dirty&&w){
       if(notice.startsWith('小世界暂未保存'))throw Error(notice)
       persist()
@@ -254,8 +319,9 @@ export function worldLife(receive?:(view:SyncView)=>void){
     view=input.view
     const mind=mindOf(doc)
     try{
-      channel??=watchChannel(()=>latest,feedback)
+      channel??=watchChannel(()=>latest,feedback,visibility)
       const first=load(input,now)
+      currentMind=mind
       const info={name:doc.brain?.config.petName||'企鹅',mood:mind.mood,still:input.still}
       if(!w){
         latest={...info,notice:'等待主设备同步小世界…',model:''}
@@ -263,35 +329,44 @@ export function worldLife(receive?:(view:SyncView)=>void){
         return
       }
       const weatherStatus=readWeather(w,!!input.allowWeather&&input.native&&mode!=='offline',now)
-      if(mode==='observer'||mode==='offline'||mode==='owner'&&now<w.stamp){
-        const time=mode==='observer'?playbackTime(w,now):w.time
-        const reason=mode==='offline'?'等待服务器连接，进度已保留。':mode==='owner'?'本机时间落后，等待对时。':''
-        latest={...info,world:{...w,time,stamp:time},frozen:!!reason,notice:reason,weatherStatus,model:reason?'暂停推进':'正在旁观',
+      if(mode==='observer'||mode==='offline'||now<(w.clock?.realAt??w.stamp)){
+        const time=mode==='observer'&&!w.clock?playbackTime(w,now):w.time
+        const reason=mode==='offline'?'等待服务器连接，进度已保留。':mode!=='observer'?'本机时间落后，等待对时。':''
+        const clock=w.clock&&{...w.clock,realAt:now}
+        latest={...info,world:{...w,time,stamp:time,clock},frozen:!!reason||clock?.paused,notice:reason,weatherStatus,model:reason?'暂停推进':'正在旁观',
           storage:view?.worldPending?'本机待同步':'世界版本 '+view?.world?.revision}
+        channel.send()
+        return
+      }
+      const remaining=catchUp(w,now)
+      if(remaining){
+        latest={...info,notice:'正在分批恢复离线生活，约剩 '+remaining+' 个世界日。',model:''}
         channel.send()
         return
       }
       if(!view?.worldPending&&!dirty)announce(doc)
       const before=w.built.length,previous=w.events?.heard[0]
-      const changed=advance(w,now,mind)
+      const changed=tickClock(w,now,mind,channel.viewing(),first)
       const report=w.events?.heard[0]
-      if(!first&&report&&report!==previous&&report.via===0&&report.phase===1&&report.at>=now-60000&&
+      if(!first&&report&&report!==previous&&report.via===0&&report.phase===1&&report.at>=w.time-60000&&now-lastReport>=3600000&&
         (!previous||report.at-previous.at>=3600000)&&!news){
         news=reportText(report)
+        lastReport=now
       }
       const enabled=input.native&&provider&&planner(id)===provider
-      const due=enabled&&input.allowModel&&!pending&&!w.planned&&now-w.modelAt>=3600000
+      const due=!w.clock?.paused&&enabled&&input.allowModel&&!pending&&!w.planned&&now-w.modelAt>=3600000
       const share=input.native&&!first&&w.built.length>before&&now-w.sharedAt>=dayLength
       if(due)w.modelAt=now
       if(share)w.sharedAt=now
-      if((dirty||changed||due)&&persist()){
+      dirty||=changed
+      if((due||share||dirty&&(urgent||now-lastSave>=10000))&&persist()){
         if(due)void plan(w,input)
         if(share){
           building=w.built[w.built.length-1]
           if(mode==='local'&&!saving)announce(doc)
         }
       }
-      latest={...info,world:w,canSuggest:true,notice,weatherStatus,
+      latest={...info,world:w,canSuggest:true,frozen:w.clock?.paused,notice,weatherStatus,
         storage:mode==='owner'?(saving||view?.worldPending?'待同步':'世界版本 '+view?.world?.revision):'本机存档',
         model:w.planned?'明日计划 · '+wishes[w.planned]:enabled?model||'模型规划已开启':'本地自主决策'}
     }catch(e){
@@ -299,11 +374,34 @@ export function worldLife(receive?:(view:SyncView)=>void){
     }
     channel?.send()
   }
+  function settle(setting=false){
+    if(!w?.clock||!latest?.canSuggest||!currentMind)return false
+    const now=Date.now(),elapsed=now-w.clock.realAt
+    if(elapsed<0||!setting&&elapsed>15000||!w.clock.paused&&elapsed*w.clock.offline>replayBatch||
+      mode!=='local'&&role(view,now)!=='owner')return false
+    if(tickClock(w,now,currentMind,!!channel?.viewing()))dirty=true
+    return true
+  }
+  function visibility(){
+    if(settle()&&dirty)persist()
+  }
   function feedback(message:Feedback){
     if(closed||!w?.events||!latest?.canSuggest||w.seed!==message.seed||
       !(mode==='local'||mode==='owner'&&role(view,Date.now())==='owner'))return
     const b=w.events
-    if(message.kind==='intent'){
+    if(message.kind==='clock'&&w.clock){
+      const {field,value}=message
+      if(field==='paused'?typeof value!=='boolean':!clockModes.includes(field)||typeof value!=='number'||!validSpeed(value))return
+      if(!settle(true))return
+      if(field==='paused')w.clock.paused=Boolean(value)
+      else w.clock[field]=Number(value)
+      changeRate(w,w.clock.foreground)
+      latest.frozen=w.clock.paused
+      dirty=true
+      persist()
+      channel?.send()
+      return
+    }else if(message.kind==='intent'){
       if(message.start!==w.job.start)return
       if(message.mode==='watch')delete w.intent
       else{

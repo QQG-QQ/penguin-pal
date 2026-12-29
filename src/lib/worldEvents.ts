@@ -306,10 +306,10 @@ function hourly(w:World,personal:boolean){
   if(hour%6===0)relay(w)
   for(const c of candidates(w,hour%6!==0,personal))enqueue(w,c)
 }
-export function progressEvents(w:World,until:number,personal=true){
+export function progressEvents(w:World,until:number,personal=true,horizon=until){
   const b=w.events??=eventBook(w.stamp)
   let changed=false
-  const earliest=until-rules.economy.catchup*dayLength
+  const earliest=horizon-rules.economy.catchup*dayLength
   if(b.next<earliest)b.next=nextHour(earliest)
   for(;;){
     const first=b.active.reduce<Incident|undefined>((a,e)=>!a||e.due<a.due?e:a,undefined)

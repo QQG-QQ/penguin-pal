@@ -21,6 +21,7 @@ export {crops,fish,neighbors,trades}
 import type {SyncDocument} from './companionSync'
 
 import {calendar,dayLength,rains,wakeAt,oceanClock,type Weather} from './worldCalendar'
+import {projectedTime,type WorldClock} from './worldClock'
 export {calendar,dayLength,seasons,skies,timeLabel} from './worldCalendar'
 export const stepMs=390, offlineLimit=2*3600000
 export const finds=['发光蘑菇','雪松果','蓝羽毛','星砂','古陶片','萤石']
@@ -55,6 +56,7 @@ type TravelAction=keyof typeof stops
 type Trip={region:number;steps?:TravelAction[]}
 type Entry={at:number;text:string;important:boolean;oldDay?:number}
 export interface World {
+  clock?:WorldClock
   intent?:Intent
   version:1|2|3;mapWidth?:number;seed:number;rng:number;time:number;stamp:number;energy:number;feeling:number
   events?:EventBook;spaces?:Spaces;surveys?:number;tracks?:number[];wild?:string[];society:Society
@@ -172,7 +174,7 @@ export const goals:Record<Wish,Action[]>={
 export function destination(w:World){return w.job.route[w.job.route.length-1]}
 export function playbackTime(w:World,now:number){
   const midnight=new Date(w.time).setHours(24,0,0,0)
-  return Math.max(w.time,Math.min(now,w.job.end-1,midnight-1))
+  return Math.max(w.time,Math.min(projectedTime(w,now),w.job.end-1,midnight-1))
 }
 export function neighborJob(w:World,i:number){
   const a=resident(w,i)
@@ -441,10 +443,11 @@ function eventPlan(w:World,m:Mind):Job|undefined{
   }
   const route=journey(w,from,target)
   if(!route.length||route.length>256||!route.every(p=>unlocked(regionOf(p),w.built)))return
-  const end=w.time+(route.length-1)*stepMs+25000
+  const pace=stepMs*(w.clock?.rate??1)
+  const end=w.time+(route.length-1)*pace+25000
   if(end>=e.end)return
   const act=response==='社交'?'visit':response==='避险'?'rest':'explore'
-  return {act,eventId:h.id,response,route,start:w.time,end,thought:(h.via?'听说':'看见')+'「'+catalog[h.kind].name+'」，想去'+response+'。'}
+  return {act,eventId:h.id,response,route,start:w.time,end,pace,thought:(h.via?'听说':'看见')+'「'+catalog[h.kind].name+'」，想去'+response+'。'}
 }
 function decide(w:World,m:Mind):Job{
   if(calendar(w).hour>=6)morning(w,m)
@@ -481,13 +484,15 @@ function decide(w:World,m:Mind):Job{
       thought:'前面的山路不好走，在这里歇一歇。'}
   }
   const trail=route.length>1&&terrain(w.seed,route[Math.floor(route.length/2)])==='trail'
-  const start=w.time,pace=route.length>=40&&w.built.includes('boardwalk')?175:trail?230:stepMs
+  const start=w.time,rate=w.clock?.rate??1
+  const pace=(route.length>=40&&w.built.includes('boardwalk')?175:trail?230:stepMs)*rate
   const work=act==='cook'?8:act==='rest'?5:act==='visit'||act==='trade'?30:act==='craft'?35:clearing?24:act==='farm'?12:4
-  const end=act==='sleep'?wakeTime(w,m):start+(route.length-1)*pace+work*60000+Math.floor(roll(w)*60000)
+  const arrival=start+(route.length-1)*pace
+  const end=act==='sleep'?Math.max(arrival+1000,wakeTime(w,m)):arrival+Math.max(4000*rate,work*60000+Math.floor(roll(w)*60000))
   const remote=trip!==undefined&&nearTown(civilization(w.seed),to)<0
   if(surveyId!==undefined)return {act,route,start,end:end+rules.travel.flightMinutes*60000,pace,survey:true,surveyId,
     thought:'想乘热气球出去看看，找找没见过的小动物。'}
-  if(visit)return {act,route,start,end:act==='sleep'?end:Math.max(end,start+(route.length-1)*pace+(visit.seconds+16)*1000),pace,thought:visit.thought,stay:visit.stay}
+  if(visit)return {act,route,start,end:act==='sleep'?end:Math.max(end,arrival+(visit.seconds+16)*1000*rate),pace,thought:visit.thought,stay:visit.stay}
   if(remote&&(act==='explore'||act==='rest')&&roll(w)<.37){
     const duration=rules.travel.campMinutes*60000
     const thought=calendar(w).hour>=18?'在这里等星星升起来。':'在水边或背风处扎营，听一阵风。'
@@ -717,7 +722,7 @@ export function advance(w:World,now:number,m:Mind){
   initializeCivic(w)
   w.events??=eventBook(w.stamp)
   const resting=w.job.act==='sleep'&&now<=w.job.end+offlineLimit
-  if(now<w.time||!resting&&now-w.time>offlineLimit){
+  if(now<w.time||!resting&&now-w.time>Math.max(offlineLimit,30000*(w.clock?.rate??1))){
     const riding=!!w.job.ride,from=location(w).from
     w.time=now<w.time?now:now-offlineLimit
     progressEvents(w,w.time,false)
@@ -766,7 +771,12 @@ export function advance(w:World,now:number,m:Mind){
       complete(w,m)
     }else if(time===now)break
   }
-  w.time=now;w.stamp=now
+  w.time=now
+  if(w.clock){
+    w.clock.dayStart=calendar(w).dayStart
+    w.clock.realAt+=Math.round((now-w.stamp)/w.clock.rate)
+  }
+  w.stamp=now
   if(Math.floor(now/10000)!==Math.floor(previousTime/10000)||eventChange||before!==w.job){
     const p=location(w).from
     eventChange=listen(w,p)||eventChange
