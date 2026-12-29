@@ -189,7 +189,7 @@ function company({r,night,level}:Front){
     r(x,-9,18,9,'#34614a');r(x+2,-13,14,9,'#88ae53')
   }
 }
-function institution(ctx:CanvasRenderingContext2D,f:Front,p:number,wide:boolean){
+function institution(ctx:CanvasRenderingContext2D|undefined,f:Front,p:number,wide:boolean){
   const campus=f.kind==='学校',scale=wide?1:campus?.415:.58
   const draw:Brush=(x,y,w,h,c)=>f.r(x*scale,y*scale,Math.max(w*scale,1),Math.max(h*scale,1),c)
   if(campus)school({...f,r:draw})
@@ -207,10 +207,20 @@ function institution(ctx:CanvasRenderingContext2D,f:Front,p:number,wide:boolean)
   }
   const y=(campus?-22:-39)*scale,width=campus?44:62
   f.r(-width/2-2,y-9,width+4,19,ink);f.r(-width/2,y-7,width,15,campus?'#973e32':'#174f69')
+  if(!ctx)return
   ctx.save()
   ctx.font='bold 12px "Microsoft YaHei", sans-serif';ctx.fillStyle=cream;ctx.textAlign='center'
   ctx.fillText(campus?'学 校':f.kind,X(p),Y(p)-11+y+5)
   ctx.restore()
+}
+export function hitsBuilding(site:{p:number;level:number;kind:string},wide:boolean,x:number,y:number){
+  const {kind,p,level}=site
+  let hit=false
+  const r:Brush=(u,v,w,h)=>{if(x>=u&&x<u+w&&y>=v&&y<v+h)hit=true}
+  const front={r,kind,level,t:0,night:false,variant:Math.floor(noise(p,19)*16)}
+  if(kind==='学校'||kind.endsWith('公司'))institution(undefined,front,p,wide)
+  else building(front)
+  return hit
 }
 function scaffold(r:Brush,h:number,progress:number){
   for(const x of [-29,-10,9,27])r(x,-h,3,h+2,'#775134')

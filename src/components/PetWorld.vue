@@ -10,7 +10,8 @@ import CivilWorld from './CivilWorld.vue'
 import {known,square} from '../lib/worldKnowledge'
 import WorldEvents from './WorldEvents.vue'
 import WorldGuide from './WorldGuide.vue'
-import {painter,scaleFor,type Camera} from '../lib/worldPaint'
+import {painter,type Camera} from '../lib/worldPaint'
+import {detailZoom,maxZoom,panorama,placeAt,scaleFor,worldHeight,worldPoint,worldWidth,zoomAt} from '../lib/worldCamera'
 import {cols,regionOf,regions,rows,tile,xOf,yOf} from '../lib/worldMap'
 import {roomView,type RoomCamera} from '../lib/worldRooms'
 import {accessReason,spaces} from '../lib/worldPlaces'
@@ -52,15 +53,26 @@ const roomOptions=computed(()=>{
   return directory.value.filter(p=>p.id[0]!=='t'||reception(p.kind)||p.kind==='学校'||p.kind.endsWith('公司'))
     .filter(p=>!habitats[p.kind]||!habitats[p.kind].needs||w.spaces?.places[p.id]?.seen||w.collection.includes(p.name))
 })
-function inspect(place:Place,room=0){
+const hover=shallowRef<Place>(),message=ref('')
+function restriction(place:Place){return world.value?accessReason(world.value,place,undefined,true):''}
+function inspect(place:Place,room?:number,keepView=false){
   if(!world.value)return
-  lookAtTile(place.p)
-  if(reception(place.kind)&&!room)room=interior(place).areas.findIndex(a=>!a.staff)
-  if(!accessReason(world.value,place))observation.value={place:place.id,room}
+  if(!keepView)lookAtTile(place.p)
+  const reason=restriction(place)
+  hover.value=undefined
+  if(reason){message.value=place.name+' · '+reason;return}
+  const areas=interior(place).areas
+  const selected=room??areas.findIndex(a=>!a.staff)
+  if(selected<0||areas[selected]?.staff)return
+  follow.value=false
+  message.value=''
+  observation.value={place:place.id,room:selected}
 }
 function outside(){
   observation.value=undefined
   camera.inside=undefined
+  hover.value=undefined
+  message.value=''
 }
 const showInterior=ref(false)
 function inspectLot(i:number,p:number){
@@ -75,7 +87,18 @@ function inspectLot(i:number,p:number){
   else lookAtTile(p)
 }
 const activeRoom=computed(()=>follow.value&&world.value?roomView(world.value):watching.value)
-const scene=computed(()=>activeRoom.value?.name??'')
+const scene=computed(()=>{
+  const view=activeRoom.value
+  if(!view||!world.value)return ''
+  const closed=watching.value&&accessReason(world.value,view.place)
+  return view.name+(closed?' · '+closed:'')
+})
+watch(watching,(view,previous)=>{
+  if(!view&&previous&&observation.value){
+    outside()
+    message.value=previous.place.name+' · '+(restriction(previous.place)||'暂不可旁观')
+  }
+})
 const ambience=computed(()=>activeRoom.value?habitats[activeRoom.value.place.kind]?.sound:'')
 const soundOn=ref(false)
 let sound:AudioContext|undefined
@@ -108,6 +131,7 @@ const coast={x:marin.x+marin.width/2,y:marin.y+marin.height/2}
 function survey(n?:number){
   const p=n===undefined?coast:surveyPoint(n)
   outside()
+  zoom.value=Math.max(1,zoom.value)
   follow.value=false;overview.value=false
   camera.x=(p.x+.5)/cols;camera.y=(p.y+.5)/rows
   describe()
@@ -136,6 +160,7 @@ const memorials=computed(()=>world.value?.society.registry?.memorials.slice().re
 function lookAtTile(p:number){
   if(p===-1){survey(0);return}
   outside()
+  zoom.value=Math.max(detailZoom,zoom.value)
   follow.value=false;overview.value=false
   camera.x=(xOf(p)+.5)/cols;camera.y=(yOf(p)+.5)/rows
   describe()
@@ -143,11 +168,13 @@ function lookAtTile(p:number){
 const weather=computed(()=>date.value?.sky??7)
 function lookAt(i:number){
   outside()
+  zoom.value=Math.max(detailZoom,zoom.value)
   follow.value=false;overview.value=false;viewed.value=i;terrainName.value=''
   camera.x=(regions[i].x+.5)/cols;camera.y=(regions[i].y+.5)/rows
 }
 function toggleFollow(){
   outside()
+  zoom.value=Math.max(1,zoom.value)
   if(follow.value)viewed.value=area.value
   follow.value=!follow.value
 }
@@ -165,21 +192,58 @@ function escape(e:KeyboardEvent){
   else if(observation.value)outside()
   else if(immersive.value&&!document.fullscreenElement)immersive.value=false
 }
-let drag:{x:number;y:number}|undefined
-function move(e:PointerEvent){
-  if(!drag||!canvas.value)return
-  follow.value=false
-  const size=scaleFor(canvas.value,zoom.value)*24
-  camera.x-=(e.clientX-drag.x)/size/cols
-  camera.y-=(e.clientY-drag.y)/size/rows
-  describe()
-  drag={x:e.clientX,y:e.clientY}
+let drag:{x:number;y:number;id:number;moving:boolean}|undefined
+function point(e:MouseEvent){
+  const box=canvas.value!.getBoundingClientRect()
+  return {x:e.clientX-box.left,y:e.clientY-box.top}
 }
-function scale(d:number){zoom.value=Math.round(Math.max(.65,Math.min(2.5,zoom.value+d))*100)/100}
+function pick(e:PointerEvent){
+  if(!canvas.value||!world.value||activeRoom.value)return
+  return placeAt(world.value,worldPoint(canvas.value,camera,point(e)))
+}
+function move(e:PointerEvent){
+  if(!drag){
+    hover.value=pick(e)
+    return
+  }
+  if(!canvas.value||drag.id!==e.pointerId)return
+  if(!drag.moving&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return
+  drag.moving=true
+  if(!zoom.value)return
+  follow.value=false
+  const size=scaleFor(canvas.value,zoom.value)
+  camera.x-=(e.clientX-drag.x)/size/worldWidth
+  camera.y-=(e.clientY-drag.y)/size/worldHeight
+  drag.x=e.clientX;drag.y=e.clientY
+}
+function fit(){
+  outside()
+  follow.value=false
+  Object.assign(camera,panorama)
+  zoom.value=0
+}
+function scale(factor:number,e?:WheelEvent){
+  if(!canvas.value||watching.value||overview.value)return
+  const next=zoomAt(canvas.value,{...camera,zoom:zoom.value},factor,e&&!activeRoom.value?point(e):undefined)
+  if(!next.zoom){fit();return}
+  if(e&&!activeRoom.value||next.zoom<detailZoom)follow.value=false
+  outside()
+  Object.assign(camera,next)
+  zoom.value=next.zoom
+}
 function start(e:PointerEvent){
-  if(e.button||observation.value)return
+  if(e.button||!e.isPrimary||activeRoom.value)return
+  hover.value=undefined;message.value=''
   canvas.value?.setPointerCapture(e.pointerId)
-  drag={x:e.clientX,y:e.clientY}
+  drag={x:e.clientX,y:e.clientY,id:e.pointerId,moving:false}
+}
+function finish(e:PointerEvent){
+  if(!drag||e.pointerId!==drag.id)return
+  const click=!drag.moving&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5
+  drag=undefined
+  if(!click)return
+  const place=pick(e)
+  if(place)inspect(place,undefined,true)
 }
 const listener=new BroadcastChannel(channelName)
 let frame=0,last=0,received=performance.now(),lastRequest=0
@@ -191,12 +255,13 @@ listener.onmessage=e=>{
 }
 onMounted(()=>{
   document.title='小世界 · PenguinPal'
-  const paint=painter(canvas.value!),drawMap=atlasPainter()
+  const drawMap=atlasPainter(),paint=painter(canvas.value!,drawMap)
   document.addEventListener('fullscreenchange',resized)
   window.addEventListener('keydown',escape)
   let mapAt=-Infinity
   function update(t:number){
-    if(t-last>=(snapshot.value?.still?200:40)){
+    const far=zoom.value<detailZoom&&!watching.value&&!drag&&camera.zoom===zoom.value&&!camera.inside
+    if(t-last>=(snapshot.value?.still||far?200:40)){
       disconnected.value=t-received>10000
       const interval=!snapshot.value?500:disconnected.value?3000:8000
       if(t-lastRequest>interval){listener.postMessage('watch');lastRequest=t}
@@ -231,13 +296,14 @@ onBeforeUnmount(()=>{
 <template>
   <main>
     <section class="map" aria-label="小世界地图">
-      <canvas ref="canvas" @wheel.prevent="scale($event.deltaY>0?-.15:.15)" @pointerdown="start"
-        @pointermove="move" @lostpointercapture="drag=undefined" aria-label="拖动平移，滚轮缩放，仅供观察"></canvas>
+      <canvas ref="canvas" :class="{target:!!hover}" @wheel.prevent="scale($event.deltaY>0?1/1.28:1.28,$event)"
+        @pointerdown="start" @pointermove="move" @pointerup="finish" @pointerleave="hover=undefined"
+        @pointercancel="drag=undefined" @lostpointercapture="drag=undefined" aria-label="拖动平移，滚轮缩放，点击建筑旁观内部"></canvas>
       <template v-if="world&&date">
         <header class="plaque">
           <div class="season">{{seasons[date.season]}}</div>
           <div><b>{{date.year}}年{{date.month}}月{{date.date}}日</b>
-            <span>{{date.festival||placeName}}　{{timeLabel(world.time)}}</span></div>
+            <span>{{date.festival||(!zoom?'风屿大陆与西岸':placeName)}}　{{timeLabel(world.time)}}</span></div>
           <div class="weather" :title="date.weather?'wttr.in · IP 估算 · '+timeLabel(date.weather.at)+' 更新':snapshot?.weatherStatus">
             <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][weather]" :size="20"/>
             {{skies[weather]}} {{date.weather?date.weather.temperature+'°C':''}}
@@ -246,8 +312,10 @@ onBeforeUnmount(()=>{
         <div class="live"><Eye :size="15"/> {{disconnected?'连接中断':'旁观中'}}
           <button :aria-label="immersive?'退出全屏':'全屏观看'" @click="expand"><component :is="immersive?Minimize:Maximize" :size="16"/></button>
         </div>
-        <div v-if="scene||!follow||flightView" class="scene">{{scene||(flightView?'热气球考察 · ':'自由镜头 · ')+placeName}}</div>
-        <button class="mini plaque" aria-label="世界地图" @click="overview=true">
+        <div v-if="scene||message||hover||!follow&&zoom||flightView" class="scene" role="status">
+          {{scene||message||(hover?hover.name+' · '+(restriction(hover)||'点击旁观内部'):(flightView?'热气球考察 · ':'自由镜头 · ')+placeName)}}
+        </div>
+        <button class="mini plaque" :class="{compact:!zoom}" aria-label="世界地图" @click="overview=true">
           <canvas ref="mini" width="440" height="240"></canvas>
           <span><MapIcon :size="15"/> 世界地图 · {{explored}}/{{regions.length}}</span>
         </button>
@@ -255,7 +323,7 @@ onBeforeUnmount(()=>{
           <button v-if="ambience" :aria-pressed="soundOn" @click="toggleSound">{{soundOn?'静音':'听'+ambience}}</button>
           <template v-if="watching">
             <button @click="outside">回到室外</button>
-            <select :value="watching.room" aria-label="旁观房间" @change="inspect(watching.place,Number(($event.target as HTMLSelectElement).value))">
+            <select :value="watching.room" aria-label="旁观房间" @change="inspect(watching.place,Number(($event.target as HTMLSelectElement).value),true)">
               <option v-for="(a,i) in watching.map.areas" :key="i" :value="i"
                 :disabled="a.staff||!!habitats[watching.place.kind]&&i>0&&!((watching.state?.seen??0)&(1<<i))">
                 {{a.floor}} · {{a.name}}
@@ -263,9 +331,10 @@ onBeforeUnmount(()=>{
             </select>
           </template>
           <template v-else>
-          <button aria-label="缩小" :disabled="zoom<=.65" @click="scale(-.25)"><Minus :size="17"/></button>
-          <span>{{Math.round(zoom*100)}}%</span>
-          <button aria-label="放大" :disabled="zoom>=2.5" @click="scale(.25)"><Plus :size="17"/></button>
+          <button aria-label="缩小" :disabled="!zoom" @click="scale(1/1.4)"><Minus :size="17"/></button>
+          <span>{{zoom?Math.round(zoom*100)+'%':'全景'}}</span>
+          <button aria-label="放大" :disabled="zoom>=maxZoom" @click="scale(1.4)"><Plus :size="17"/></button>
+          <button title="缩放至完整大陆和马林海岸" aria-label="全大陆" :class="{selected:!zoom}" @click="fit">全大陆</button>
           </template>
           <button :class="{selected:follow}" :aria-pressed="follow" @click="toggleFollow"><LocateFixed :size="16"/> 跟随</button>
         </div>
@@ -350,10 +419,10 @@ onBeforeUnmount(()=>{
           <p v-if="watching">{{watching.name}} · 企鹅到访 {{watching.state?.visits??0}} 次 · 物资 {{watching.state?.stock??0}}</p>
           <details class="district">
             <summary>场所与内部空间 · 仅旁观</summary>
-            <p>选择开放场所查看内部，受限地点只显示入口。</p>
+            <p>直接点击地图上的建筑就能旁观内部。私宅及受限区域仅显示入口。</p>
             <div class="facilities">
-              <button v-for="p in roomOptions" :key="p.id" :title="accessReason(world,p)||'查看内部'" @click="inspect(p)">
-                {{p.town>=0?net?.towns[p.town].name:regions[p.region].name}} · {{p.name}}{{accessReason(world,p)?' · 门外':''}}
+              <button v-for="p in roomOptions" :key="p.id" :title="restriction(p)||'查看内部'" @click="inspect(p)">
+                {{p.town>=0?net?.towns[p.town].name:regions[p.region].name}} · {{p.name}}{{restriction(p)?' · 门外':''}}
               </button>
             </div>
           </details>
@@ -418,6 +487,7 @@ main{display:flex;height:100%;background:#314c43;color:#493326;font:14px/1.55 "M
 .map{flex:1;position:relative;min-width:0;overflow:hidden}
 canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
 canvas:active{cursor:grabbing}
+canvas.target{cursor:pointer}
 .plaque{position:absolute;display:flex;align-items:center;border:3px solid #573624;background:#fff1c8;border-radius:12px;box-shadow:inset 0 0 0 3px #efc480,0 4px 0 #40271977}
 header{left:18px;top:18px;gap:11px;padding:10px 14px 10px 10px}
 .season{font:bold 26px/44px serif;color:#fff1c8;background:#397861;width:44px;text-align:center;border-radius:9px;border:2px solid #295341}
@@ -427,9 +497,10 @@ header span{display:block;font-size:12px}
 .controls{left:18px;bottom:18px;gap:3px;padding:6px;font:bold 13px monospace}
 .live button{padding:3px 5px;color:white;border-left:1px solid #ffffff60}
 .live button:hover{background:#ffffff36}
-.scene{position:absolute;top:100px;left:20px;color:#fff2cc;padding:5px 12px;background:#302832db;border-radius:6px}
+.scene{position:absolute;top:100px;left:20px;color:#fff2cc;padding:5px 12px;background:#302832db;border-radius:6px;pointer-events:none}
 .mini{right:18px;bottom:18px;flex-direction:column;width:150px;padding:6px 6px 4px;gap:3px}
 .mini canvas{height:auto;width:100%;border-radius:6px;cursor:zoom-in}
+.mini.compact canvas{display:none}
 .mini span,.atlas-title,.place{display:flex;align-items:center;gap:6px}
 .atlas{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#162e32f7;color:#fce8b9;gap:12px}
 .atlas-title{font-size:17px;font-weight:bold;width:92%}
@@ -500,5 +571,6 @@ footer{padding:10px 16px;text-align:center;border-top:1px solid #dbc090;backgrou
 @media(max-width:780px){header{left:9px;top:10px;gap:7px;padding:8px}.live{right:8px;top:10px}}
 @media(max-height:570px){.profile{padding:8px 16px}.activity{padding:9px 16px}.activity p{padding:6px 8px}.profile img{width:42px;height:42px}}
 @media(max-width:900px){.mini{right:10px;bottom:12px;width:120px}.mini span{font-size:11px}.controls{left:10px;bottom:12px}.scene{top:90px;left:10px}.chart button{padding:3px 5px}}
+@media(max-width:780px){.controls button{padding:6px}.mini{width:auto}.mini canvas{display:none}.mini span{font-size:0;gap:0}.mini span svg{width:20px;height:20px}}
 @media(max-height:550px){.activity .plan{display:none}.activity span{margin-top:5px}.activity .progress{margin:5px 0}.activity p{font-size:12px}.source{padding-top:4px}footer{padding:5px}.mini canvas{display:none}}
 </style>

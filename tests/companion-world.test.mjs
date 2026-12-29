@@ -16,7 +16,8 @@ for(const name of ['worldClimate','worldMap','worldCalendar','earthLand','earthW
   'worldSpecies','worldNature','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldPopulation',
   'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldProduction','worldDevelopment',
   'worldTransit','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
-  'worldEventRules','worldEvents','companionWorld']){
+  'worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
+  'worldAtlas','worldCamera','worldFauna','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
 const {'./worldClimate':climate,'./worldMap':map,'./worldCalendar':clock,'./worldEarth':earth,
@@ -267,6 +268,58 @@ test('港湾、山地及西部边界连续，住宅有独立门址、室内与�
     }
   }
   assert.ok(ids.size>0&&net.lanes.size>0)
+})
+test('全景在窄窗及全屏保留完整西岸和大陆，滚轮放大锚定光标并可缩回全景',()=>{
+  const camera=deps['./worldCamera'],atlas=deps['./worldAtlas']
+  for(const [clientWidth,clientHeight] of [[412,480],[870,740],[1920,1080],[3440,1440]]){
+    const size={clientWidth,clientHeight},at={x:clientWidth*.36,y:clientHeight*.44}
+    const {dx,dy,scale}=camera.projection(size,camera.panorama)
+    assert.ok(dx+atlas.atlasWest*24*scale>=0&&dx+camera.worldWidth*scale<=clientWidth)
+    assert.ok(dy>=100&&dy+camera.worldHeight*scale<=clientHeight-100)
+    const before=camera.worldPoint(size,camera.panorama,at)
+    const close=camera.zoomAt(size,camera.panorama,20,at),after=camera.worldPoint(size,close,at)
+    const s=camera.scaleFor(size,close.zoom)
+    assert.ok(Math.abs(after.x-before.x)*s<=.51&&Math.abs(after.y-before.y)*s<=.51)
+    assert.equal(camera.zoomAt(size,close,100).zoom,camera.maxZoom)
+    assert.deepEqual(camera.zoomAt(size,close,.01,at),camera.panorama)
+  }
+})
+test('点选学校屋顶、附楼、家园和码头，夜间公共旁观不影响真实准入或探索记录',()=>{
+  const w=createWorld(53451,new Date(2026,11,29,21,5).getTime(),mind)
+  const saved=JSON.stringify(w),{spaces,accessReason}=deps['./worldPlaces'],list=spaces(w)
+  const {X,Y}=deps['./worldScenery'],{placeAt}=deps['./worldCamera'],{roomView}=deps['./worldRooms']
+  const school=list.find(p=>p.kind==='学校'&&civ.civilization(w.seed).layout.districts[p.town].parcels.some(a=>a.p===p.p&&a.wide))
+  const home=list.find(p=>p.id==='home'),house=list.find(p=>p.kind==='民居')
+  for(const [site,x,y] of [[school,-64,-114],[school,0,-24],[home,0,-21],
+      [list.find(p=>p.id.startsWith('q')),0,44],[list.find(p=>p.kind==='法院'),0,-20]]){
+    assert.ok(site)
+    assert.equal(placeAt(w,{x:X(site.p)+x,y:Y(site.p)+y})?.id,site.id)
+  }
+  assert.equal(placeAt(w,{x:-300,y:-300}),undefined)
+  assert.equal(accessReason(w,school),'非开放时段')
+  assert.ok(roomView(w,{place:school.id,room:0}).name.includes('教室'))
+  assert.equal(roomView(w,{place:house.id,room:0}),undefined)
+  assert.equal(roomView(w,{place:school.id,room:80}),undefined)
+  assert.equal(JSON.stringify(w),saved)
+})
+test('到达集市的居民仍在街景，室内未分到家具也保留，旁观不占用家具',()=>{
+  const w=createWorld(53451,new Date(2026,11,29,12,0).getTime(),mind)
+  const {spaces,roomVisitors,occupants}=deps['./worldPlaces']
+  let market=0,total=0
+  for(const [i,t] of civ.civilization(w.seed).towns.entries()){
+    const all=society.localTravelers(w,i,true)
+    const outdoor=all.filter(a=>a.inside===undefined)
+    market+=outdoor.filter(a=>a.p===t.market).length
+    assert.deepEqual(society.localTravelers(w,i).map(a=>a.key),outdoor.map(a=>a.key))
+    for(const site of spaces(w).filter(p=>p.town===i&&p.kind==='学校')){
+      const assigned=occupants(w,site),visitors=roomVisitors(w,site)
+      total+=visitors.length
+      assert.ok(visitors.length>=all.filter(a=>a.inside===site.p).length)
+      assert.equal(visitors.filter(a=>a.object!==undefined).length,assigned.length)
+      assert.deepEqual(occupants(w,site),assigned)
+    }
+  }
+  assert.ok(market>0&&total>0)
 })
 test('新版客货运输经过线路，跨日补算与逐时推进一致，资金与在途托管守恒',()=>{
   const seed=851811,time=new Date(2026,4,1,12).getTime(),net=civ.civilization(seed)

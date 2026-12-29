@@ -23,8 +23,10 @@ import {X,Y,cascade,ledge,stall,undergrowth,uniform,type Brush} from './worldSce
 import {wildlife} from './worldFauna'
 import {caveLayer,hillside} from './worldMountains'
 import {paintRoom,roomView,type RoomCamera} from './worldRooms'
+import {atlasPainter,atlasWest,atlasWidth} from './worldAtlas'
+import {detailZoom,projection,scaleFor,unit,worldWidth as width,worldHeight as height} from './worldCamera'
+export {scaleFor} from './worldCamera'
 
-const unit=24, width=cols*unit,height=rows*unit
 type Ctx=CanvasRenderingContext2D
 const ink='#50383b',wood='#a35d3c',light='#ffd582'
 const seasons=[
@@ -362,7 +364,7 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
     }
   return block
 }
-function groundCache(ctx:Ctx){
+function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
   const blocks=new Map<string,HTMLCanvasElement>()
   let detours=new Set<number>()
   const yards=new Set<number>()
@@ -370,6 +372,15 @@ function groundCache(ctx:Ctx){
   let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined
   return (w:World,cam:Camera,left:number,top:number,t:number)=>{
     const size=scaleFor(ctx.canvas,cam.zoom)
+    if(cam.zoom<detailZoom){
+      cam.sightings=[]
+      ctx.save()
+      ctx.resetTransform()
+      ctx.fillStyle='#162f3a';ctx.fillRect(0,0,ctx.canvas.width,ctx.canvas.height)
+      ctx.restore()
+      ctx.drawImage(atlas.terrain(w),atlasWest*unit,0,atlasWidth*unit,height)
+      return
+    }
     const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(',')].join('/')
     if(key!==revision||cam.climate!==climate){
       blocks.clear();revision=key;climate=cam.climate
@@ -495,6 +506,11 @@ function settlement(r:Brush,w:World,i:number,t:number,ctx:Ctx){
   if(count.event==='洪水')for(let j=0;j<6;j++)
     oval(r,X(plan.square)+j*15-54,Y(plan.square)+30+Math.sin(j+t/1300)*6,27,6,'#69bdccad')
 }
+function marketPosition(plan:District,index:number){
+  const span=2*plan.radius+1
+  const row=Math.floor(index/span)%span
+  return plan.square+(plan.radius-row)*cols+plan.radius-index%span
+}
 function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ctx:Ctx){
   const map=civilization(w.seed)
   const walkers:ReturnType<typeof localTravelers>=[]
@@ -520,11 +536,16 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
     if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
   }
   const aboard=new Set(w.society.civic?.lines.filter(l=>l.depart<=w.time).flatMap(l=>l.riders))
+  const standing=new Map<number,number>()
   for(const {p,q,fraction,age,key,sick,role} of walkers){
     if(aboard.has(key))continue
-    const x=X(p)+(X(q)-X(p))*fraction,y=Y(p)+(Y(q)-Y(p))*fraction
+    const index=p===q?standing.get(p)??0:0
+    if(p===q)standing.set(p,index+1)
+    const market=p===q?map.towns.findIndex(a=>a.market===p):-1
+    const plot=market>0?marketPosition(map.layout.districts[market],index):p
+    const x=X(plot)+(X(q)-X(p))*fraction,y=Y(plot)+(Y(q)-Y(p))*fraction
     if(sea(xOf(p),yOf(p)))boat(r,x,y)
-    const u=x+key%3*6-6,v=y+Math.sin(t/630+key)*2
+    const u=x+(p===q?index:key)%3*6-6,v=y+Math.sin(t/630+key)*2
     if(age<18)villager((a,b,c,d,color)=>r(u+a*.78,v+b*.78,c*.78,d*.78,color),0,0,key)
     else{
       villager(r,u,v,key)
@@ -618,9 +639,6 @@ function sky(ctx:Ctx,w:World,t:number){
   ctx.restore()
 }
 export interface Camera {inside?:RoomCamera;zoom:number;follow:boolean;x:number;y:number;climate?:Climate;sightings?:Encounter[]}
-export function scaleFor(canvas:HTMLCanvasElement,zoom:number){
-  return Math.max(.8,Math.min(canvas.clientWidth/600,canvas.clientHeight/456))*zoom
-}
 function incidentScene(r:Brush,kind:Kind,x:number,y:number,t:number){
   if(kind==='closure'||kind==='repair'){
     for(const dx of [-13,10]){r(x+dx,y-14,4,17,ink);r(x+dx-3,y,10,3,wood)}
@@ -668,14 +686,15 @@ function incidentScene(r:Brush,kind:Kind,x:number,y:number,t:number){
 function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof groundCache>){
   const {from,to,fraction,walking}=location(w)
   const x=X(from)+(X(to)-X(from))*fraction,y=Y(from)+(Y(to)-Y(from))*fraction
-  const {width:cw,height:ch}=ctx.canvas,scale=scaleFor(ctx.canvas,cam.zoom)
+  const {width:cw,height:ch}=ctx.canvas
   const air=flight(w)
   if(cam.follow){
     cam.x=air?(air.x+.5)/cols:x/width
     cam.y=air?(air.y+.5)/rows:y/height
   }
-  const left=cam.x*width-cw/scale/2,top=cam.y*height-ch/scale/2
-  ctx.setTransform(scale,0,0,scale,Math.round(-left*scale),Math.round(-top*scale))
+  const {scale,dx,dy}=projection(ctx.canvas,cam)
+  const left=-dx/scale,top=-dy/scale
+  ctx.setTransform(scale,0,0,scale,dx,dy)
   ground(w,cam,left,top,t)
   const r=brush(ctx)
   const reach=rules.planning.maxRadius*unit
@@ -710,8 +729,8 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   }
   return {x,y,walking}
 }
-export function painter(canvas:HTMLCanvasElement){
-  const ctx=canvas.getContext('2d')!,ground=groundCache(ctx)
+export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
+  const ctx=canvas.getContext('2d')!,ground=groundCache(ctx,atlas)
   const images=new Map<string,HTMLImageElement>()
   return (world:World,camera:Camera,still:boolean,frozen=false)=>{
     const w={...world,time:frozen?world.time:playbackTime(world,Date.now())}
@@ -721,6 +740,12 @@ export function painter(canvas:HTMLCanvasElement){
     ctx.imageSmoothingEnabled=false
     const t=still||frozen?0:w.time,inside=camera.follow||camera.inside?roomView(w,camera.follow?undefined:camera.inside):undefined
     const pos=inside?paintRoom(ctx,w,t,inside):surface(ctx,w,camera,t,ground)
+    if(!inside&&pos&&camera.zoom<detailZoom){
+      const scale=scaleFor(canvas,camera.zoom)
+      ctx.beginPath();ctx.arc(pos.x,pos.y,5/scale,0,Math.PI*2)
+      ctx.fillStyle='#f0523e';ctx.fill();ctx.strokeStyle='#fffce5';ctx.lineWidth=2/scale;ctx.stroke()
+      return
+    }
     if(!pos||!inside&&roomView(w))return
     const {x,y,walking}=pos
     const {from,to}=location(w)

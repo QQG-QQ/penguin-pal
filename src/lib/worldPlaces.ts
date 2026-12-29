@@ -39,9 +39,9 @@ export function spaces(w:World){
   for(const [j,[key,kind]] of works.entries())if(w.built.includes(key))add('b'+j,projectSite(w.seed,j),kind)
   for(const [i,plan] of map.layout.districts.entries()){
     const town=map.towns[i]
-    add('m'+i,town.market,'集市')
+    add('m'+i,town.market,'集市',1,'集市',i)
     if(w.society.civic?.stall?.town===i)add('pet_stall',town.market,'牧场摊位',1,'企鹅的果蔬摊',i)
-    if(plan.quay!==undefined)add('q'+i,plan.quay,'码头')
+    if(plan.quay!==undefined)add('q'+i,plan.quay,'码头',1,'码头',i)
     w.society.counts[i].city?.levels.forEach((level,j)=>{
       const plot=plan.parcels[j]
       if(plot)add('t'+i+'_'+j,plot.p,plot.kind,level,plot.kind,i)
@@ -66,7 +66,7 @@ export function spaces(w:World){
 export const placeById=(w:World,id:string)=>spaces(w).find(p=>p.id===id)
 const hourOf=(w:World)=>calendar(w).hour
 const stayTime=(w:World)=>w.job.start+(w.job.route.length-1)*(w.job.pace??390)
-export function accessReason(w:World,p:Place,host?:number){
+export function accessReason(w:World,p:Place,host?:number,observer=false){
   const policy=designFor(p.kind),env=habitats[p.kind],hour=hourOf(w)
   if(p.id.startsWith('out')&&w.society.civic?.settlements.some(v=>v.town===p.town&&v.empty))return '驿站已荒废'
   if(p.id.startsWith('t')||/^a\d+_/.test(p.id)){
@@ -84,6 +84,7 @@ export function accessReason(w:World,p:Place,host?:number){
   if(policy.gate==='职员'&&!reception(p.kind))return '工作人员专用'
   if(policy.gate==='科研'&&(w.wild?.length??0)<3)return '需三种物种观察记录'
   if(policy.gate==='巢穴'&&w.spaces?.places[p.id]?.nest)return '育幼期请勿打扰'
+  if(observer&&!env&&(policy.gate==='公开'||policy.gate==='校园'))return ''
   if(policy.gate==='校园'&&((calendar(w).day+4)%7===0||(calendar(w).day+4)%7===6||calendar(w).festival))return '休校'
   if(hour<policy.hours[0]||hour>=policy.hours[1])return '非开放时段'
   if(env?.needs==='游泳'&&[5,6].includes(calendar(w).sky))return '水流危险'
@@ -212,10 +213,17 @@ function seats(w:World,p:Place,people:LocalPerson[]){
   }
   return visitors
 }
-export function occupants(w:World,p:Place){
+function visitors(w:World,p:Place){
   if(p.id==='home'||p.id==='coop'||p.id==='barn')return []
-  const people=interiorPeople(w,habitats[p.kind]?-1:p.town)
-  return seats(w,p,people.get(p.p)??[])
+  return interiorPeople(w,habitats[p.kind]?-1:p.town).get(p.p)??[]
+}
+export function occupants(w:World,p:Place){
+  return seats(w,p,visitors(w,p))
+}
+export function roomVisitors(w:World,p:Place){
+  const people=visitors(w,p),assigned=seats(w,p,people)
+  const objects=new Map(assigned.map(a=>[a.key,a.object]))
+  return people.map(a=>({...a,object:objects.get(a.key)}))
 }
 function activityDay(w:World){
   // Use a single working-hour sample for distant rooms, independent of the camera.

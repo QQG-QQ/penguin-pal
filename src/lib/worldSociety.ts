@@ -303,7 +303,7 @@ export function localTravelers(w:SocietyWorld,town:number,interiors=false){
     if(!a?.length||!b?.length)continue
     const move=commute(a,b,duration)
     const inside=move.elapsed>=0?job.p:undefined
-    if(!interiors&&move.elapsed>=0&&(inside!==undefined||noise(key,s.day)>.1))continue
+    if(!interiors&&inside!==undefined)continue
     walkers.push({...move,key,age,sick,role,inside})
   }
   return walkers

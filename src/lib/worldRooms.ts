@@ -1,5 +1,5 @@
 import type {World} from './companionWorld'
-import {accessReason,activeStay,occupants,placeById} from './worldPlaces'
+import {accessReason,activeStay,roomVisitors,placeById} from './worldPlaces'
 import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,stride,type Furniture,type Interior} from './worldInteriors'
 import {noise} from './worldMap'
 import {uniform} from './worldScenery'
@@ -12,13 +12,13 @@ export type RoomCamera={place:string;room:number}
 const width=480,height=336
 const px=(p:number)=>cellX(p)*24+12,py=(p:number)=>cellY(p)*24+12
 const routes=new WeakMap<Interior,Map<number,number[]>>()
-function move(map:Interior,item:Furniture,entry:number,seconds:number){
+function move(map:Interior,at:number,entry:number,seconds:number){
   let saved=routes.get(map)
   if(!saved)routes.set(map,saved=new Map())
-  const key=item.at*2+entry
+  const key=at*2+entry
   let route=saved.get(key)
   if(!route){
-    route=indoorRoute(map,entry?backDoor:entrance,item.at)
+    route=indoorRoute(map,entry?backDoor:entrance,at)
     saved.set(key,route)
   }
   const step=Math.max(0,seconds)*3.5,i=Math.min(route.length-1,Math.floor(step))
@@ -27,11 +27,11 @@ function move(map:Interior,item:Furniture,entry:number,seconds:number){
 }
 export function roomView(w:World,camera?:RoomCamera){
   const active=activeStay(w),place=camera?placeById(w,camera.place):active?.place
-  if(!place||camera&&accessReason(w,place))return
+  if(!place||camera&&accessReason(w,place,undefined,true))return
   const state=w.spaces?.places[place.id],map=interior(place,state)
   const start=w.job.start+(w.job.route.length-1)*(w.job.pace??390)
   const seconds=Math.min(w.time-start,w.job.end-w.time)/1000
-  const pet=active?.place.id===place.id?move(map,active.item,active.stay.entry,seconds):undefined
+  const pet=active?.place.id===place.id?move(map,active.item.at,active.stay.entry,seconds):undefined
   const room=camera?.room??pet?.room??0,area=map.areas[room]
   if(!area||camera&&area.staff||camera&&habitats[place.kind]&&room>0&&!((state?.seen??0)&(1<<room)))return
   const here=pet?.room===room?pet:undefined
@@ -253,7 +253,7 @@ function fauna(ctx:Ctx,v:View,t:number,w:World){
     const elapsed=(w.time/1000+noise(v.place.p,i)*120)%120
     const shelter=nocturnal!==night||env?.needs==='潜水'
     if(!shelter&&elapsed>=76)continue
-    const point=move(v.map,item,0,shelter?120:Math.min(elapsed,76-elapsed))
+    const point=move(v.map,item.at,0,shelter?120:Math.min(elapsed,76-elapsed))
     if(point.room!==v.room)continue
     const x=point.x+i*13-9+Math.sin(t/1320+i)*6,y=point.y+Math.cos(t/950+i)*3
     r(x-13,y-2,26,5,'#18243f65')
@@ -262,12 +262,24 @@ function fauna(ctx:Ctx,v:View,t:number,w:World){
   }
 }
 function crowd(ctx:Ctx,v:View,w:World,t:number){
-  const r=brush(ctx),visitors=occupants(w,v.place)
+  const r=brush(ctx),visitors=roomVisitors(w,v.place)
+  const reserved=new Set(v.map.items.map(item=>item.at))
+  const free=new Map<number,number[]>()
+  for(const cell of v.map.cells){
+    if(cellY(cell)<6||cellY(cell)>=12||reserved.has(cell)||v.map.links.has(cell)||cellX(cell)===10)continue
+    const room=roomAt(cell)
+    if(!free.has(room))free.set(room,[])
+    free.get(room)!.push(cell)
+  }
+  const taken=new Set<number>()
+  const lobby=v.map.areas.findIndex(area=>!area.staff)
   for(const a of visitors){
-    const item=v.map.items[a.object],pos=move(v.map,item,0,a.elapsed)
+    const item=a.object===undefined?undefined:v.map.items[a.object]
+    const at=item&&!taken.has(item.at)?item.at:free.get(item?.room??lobby)?.pop()??item?.at??entrance
+    taken.add(at)
+    const pos=move(v.map,at,0,a.elapsed)
     if(pos.room!==v.room)continue
-    const desk=item.kind==='课桌'||item.kind==='办公桌'
-    const x=pos.x+(desk?0:(a.key%3-1)*12)
+    const x=pos.x
     const y=pos.y+Math.sin(t/690+a.key)*1.6
     if(y>308)continue
     r(x-6,y-16,12,12,a.age<18?'#4278a0':a.sick?'#7c9d94':['#b05b41','#4c6d53','#946384'][a.key%3])

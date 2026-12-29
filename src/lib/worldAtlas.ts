@@ -5,8 +5,9 @@ import {color,environment} from './worldNature'
 import {flight} from './worldSurvey'
 import {civilization,locality,wilderness} from './worldCivilization'
 import {blendColor,cols,rows,regions,sea,seaDepth,terrain,wet,xOf,yOf} from './worldMap'
-import {mountainLight} from './worldScenery'
+import {mountainLight,X,Y} from './worldScenery'
 import {tint} from './worldWilderness'
+import {cityTile} from './worldTown'
 import {location,type World} from './companionWorld'
 
 export const atlasWest=marin.x-16,atlasWidth=cols-atlasWest
@@ -78,10 +79,35 @@ function chart(seed:number){
   c.strokeRect(marin.x,marin.y,marin.width,marin.height)
   return map
 }
+function streetMap(w:World,base:HTMLCanvasElement){
+  const sheet=document.createElement('canvas'),net=civilization(w.seed)
+  sheet.width=atlasWidth*3;sheet.height=rows*3
+  const ctx=sheet.getContext('2d')!
+  ctx.drawImage(base,0,0,sheet.width,sheet.height)
+  ctx.setTransform(1/8,0,0,1/8,-atlasWest*3,0)
+  for(const [town,district] of net.layout.districts.entries()){
+    for(const [p,field] of district.arable){
+      if(field>=w.society.counts[town].farms)continue
+      ctx.fillStyle='#af8653';ctx.fillRect(X(p)-12,Y(p)-12,24,24)
+      ctx.fillStyle='#d8bb69';ctx.fillRect(X(p)-8,Y(p)-12,6,24)
+    }
+  }
+  for(const [p,lot] of net.layout.land){
+    if(!lot.street||!cityTile(net.layout,w.society.counts,p,w.built))continue
+    ctx.fillStyle=lot.paving==='main'?'#cfb794':lot.paving==='plaza'?'#f5dca6':'#e9cd9d'
+    ctx.fillRect(X(p)-12,Y(p)-12,24,25)
+  }
+  return sheet
+}
 export function atlasPainter(){
   let seed=-1,base:HTMLCanvasElement,people:HTMLCanvasElement|undefined,census=''
-  return (canvas:HTMLCanvasElement,w:World,density=false,personal=false)=>{
-    if(w.seed!==seed){base=chart(w.seed);seed=w.seed;people=undefined}
+  let streets:HTMLCanvasElement|undefined,revision=''
+  function terrainMap(next:number){
+    if(next!==seed){base=chart(next);seed=next;people=undefined;streets=undefined}
+    return base
+  }
+  function draw(canvas:HTMLCanvasElement,w:World,density=false,personal=false){
+    terrainMap(w.seed)
     if(density){
       const key=w.society.counts.map(c=>c.people).join()
       if(!people||key!==census){people=settlementChart(w);census=key}
@@ -121,4 +147,11 @@ export function atlasPainter(){
     ctx.beginPath();ctx.arc((air?.x??xOf(p))+.5,(air?.y??yOf(p))+.5,canvas.width<500?10:5,0,Math.PI*2)
     ctx.fillStyle='#f0523e';ctx.fill();ctx.strokeStyle='#fffce5';ctx.lineWidth=1.6;ctx.stroke()
   }
+  draw.terrain=(w:World)=>{
+    const base=terrainMap(w.seed)
+    const key=[...w.built,...w.society.counts.map(c=>[c.city?.levels.length,c.city?.site,c.farms])].join('/')
+    if(!streets||revision!==key){streets=streetMap(w,base);revision=key}
+    return streets
+  }
+  return draw
 }
