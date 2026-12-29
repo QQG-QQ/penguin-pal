@@ -1269,7 +1269,11 @@ pub fn run() {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move { let _ = crate::files::show(&app); });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if !app.get_webview_window("main").is_some_and(|w| w.emit("companion-quit", ()).is_ok()) {
+                            app.exit(0);
+                        }
+                    }
                     _ => (),
                 })
                 .on_tray_icon_event(|tray, event| {

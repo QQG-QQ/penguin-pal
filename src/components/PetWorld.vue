@@ -7,7 +7,8 @@ import {flora,geology,microclimate} from '../lib/worldBiosphere'
 import {interests} from '../lib/worldCommunity'
 import {cropArt} from '../lib/worldFarmArt'
 import {X as tileX,Y as tileY} from '../lib/worldScenery'
-import {channelName,type Snapshot} from '../lib/worldLife'
+import {channelName,localBirthday,type Snapshot} from '../lib/worldLife'
+import {speeds,clockModes,type ClockMode} from '../lib/worldClock'
 import {flight,surveyPoint} from '../lib/worldSurvey'
 import {inMarin,marin,type Climate} from '../lib/worldEarth'
 import {inside,environment} from '../lib/worldNature'
@@ -32,6 +33,21 @@ import {companionArtwork} from '../lib/companionArtwork'
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
 const world=computed(()=>snapshot.value?.world)
 const date=computed(()=>world.value&&calendar(world.value))
+const clockLabels={foreground:'观看时',background:'后台运行',offline:'退出程序后'}
+const birthday=ref(localBirthday()??''),birthdayError=ref('')
+const today=computed(()=>new Date(date.value?.real??0))
+const celebration=computed(()=>{
+  const d=today.value,md=[d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-')
+  return [date.value?.realFestival,birthday.value===md?'生日快乐':''].filter(Boolean).join(' · ')
+})
+function updateBirthday(e:Event){
+  try{
+    const value=localBirthday((e.target as HTMLInputElement).value.trim())
+    if(value===undefined){birthdayError.value='请填写有效月日，如 06-18';return}
+    birthday.value=value
+    birthdayError.value=''
+  }catch{birthdayError.value='本机暂时无法保存生日'}
+}
 const farm=computed(()=>{
   const w=world.value
   if(!w)return
@@ -140,7 +156,7 @@ const local=computed(()=>{
   const sun=light.set-light.rise>=24?'极昼':light.set===light.rise?'极夜':hour(light.rise)+' 日出 · '+hour(light.set)+' 日落'
   return {c,basin,sun,sound,temperature,humidity,coastal,rock:geology(w.seed,c),sea:oceanClock(w.time,x,y)}
 })
-const ambience=computed(()=>local.value?.sound)
+const ambience=computed(()=>snapshot.value?.frozen?undefined:local.value?.sound)
 const soundOn=ref(false)
 let sound:AudioContext|undefined
 function stopSound(){
@@ -323,6 +339,13 @@ function finish(e:PointerEvent){
   }
 }
 const listener=new BroadcastChannel(channelName)
+function setTime(field:ClockMode|'paused',value:number|boolean){
+  if(!world.value||!snapshot.value?.canSuggest||disconnected.value)return
+  listener.postMessage({seed:world.value.seed,kind:'clock',field,value})
+}
+function reportVisibility(){
+  listener.postMessage(document.hidden?'hidden':'watch')
+}
 const requested=ref<RequestAction>('farm')
 const mode=ref<'watch'|'company'|'direct'>('watch')
 function suggest(choice:typeof mode.value){
@@ -356,11 +379,11 @@ onMounted(()=>{
     if(t-last>=(snapshot.value?.still||far?200:40)){
       disconnected.value=t-received>10000
       const interval=!snapshot.value?500:disconnected.value?3000:8000
-      if(t-lastRequest>interval){listener.postMessage('watch');lastRequest=t}
+      if(!document.hidden&&t-lastRequest>interval){reportVisibility();lastRequest=t}
       last=t
       camera.follow=follow.value;camera.zoom=zoom.value;camera.inside=watching.value?observation.value:undefined
       const w=world.value
-      if(w&&!overview.value)paint(w,camera,!!snapshot.value?.still,disconnected.value||snapshot.value?.frozen)
+      if(w&&!overview.value)paint(w,camera,!!snapshot.value?.still,disconnected.value||snapshot.value?.frozen,!snapshot.value?.canSuggest)
       if(w&&t-mapAt>250){
         if(!overview.value){
           describe()
@@ -374,11 +397,14 @@ onMounted(()=>{
     }
     frame=requestAnimationFrame(update)
   }
-  listener.postMessage('watch')
+  document.addEventListener('visibilitychange',reportVisibility)
+  reportVisibility()
   frame=requestAnimationFrame(update)
 })
 onBeforeUnmount(()=>{
   stopSound()
+  document.removeEventListener('visibilitychange',reportVisibility)
+  listener.postMessage('hidden')
   cancelAnimationFrame(frame);listener.close()
   document.removeEventListener('fullscreenchange',resized)
   window.removeEventListener('keydown',escape)
@@ -395,13 +421,13 @@ onBeforeUnmount(()=>{
         <header class="plaque">
           <div class="season">{{seasons[date.season]}}</div>
           <div><b>{{date.year}}年{{date.month}}月{{date.date}}日</b>
-            <span>{{date.festival||(!zoom?'风屿大陆与西岸':placeName)}}　{{timeLabel(world.time)}}</span></div>
+            <span>{{celebration||(!zoom?'风屿大陆与西岸':placeName)}}　{{timeLabel(world.time)}}</span></div>
           <div class="weather" :title="date.weather?'wttr.in · IP 估算 · '+timeLabel(date.weather.at)+' 更新':snapshot?.weatherStatus">
             <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][weather]" :size="20"/>
             {{skies[weather]}} {{date.weather?date.weather.temperature+'°C':''}}
           </div>
         </header>
-        <div class="live"><Eye :size="15"/> {{disconnected?'连接中断':'旁观中'}}
+        <div class="live"><Eye :size="15"/> {{disconnected?'连接中断':snapshot?.frozen?'已暂停':'旁观中'}}
           <button :aria-label="immersive?'退出全屏':'全屏观看'" @click="expand"><component :is="immersive?Minimize:Maximize" :size="16"/></button>
         </div>
         <div v-if="scene||message||hover||!follow&&zoom||flightView" class="scene" role="status">
@@ -476,6 +502,25 @@ onBeforeUnmount(()=>{
         <span v-if="date.weather">{{date.weather.city}} · IP 估算 · {{timeLabel(date.weather.at)}} 更新</span>
         <span v-if="snapshot.weatherStatus"> {{snapshot.weatherStatus}}</span>
       </div>
+      <details v-if="world.clock" class="clock">
+        <summary>时间流速　<b>{{world.clock.paused?'已暂停':world.clock.rate+'×'}}</b>
+          <small>现实 {{timeLabel(date.real)}}</small></summary>
+        <div class="clock-panel">
+          <div>世界 {{date.month}}月{{date.date}}日 {{timeLabel(world.time)}}
+            <button v-if="snapshot.canSuggest&&!disconnected" @click="setTime('paused',!world.clock.paused)">{{world.clock.paused?'继续':'暂停'}}</button>
+          </div>
+          <small>现实 {{today.getMonth()+1}}月{{today.getDate()}}日 {{timeLabel(date.real)}} · 天气和节日</small>
+          <label v-for="key in clockModes" :key="key">{{clockLabels[key]}}
+            <select :aria-label="clockLabels[key]+'倍率'" :disabled="!snapshot.canSuggest||disconnected"
+              :value="world.clock[key]" @change="setTime(key,Number(($event.target as HTMLSelectElement).value))">
+              <option v-for="rate in speeds" :key="rate" :value="rate">{{rate}}× · {{rate===1?'24 小时':1440/rate+' 分钟'}}一天</option>
+            </select>
+          </label>
+          <small>{{snapshot.canSuggest?'切换倍率保留进度，1× 从当前时间继续。':'仅主设备可调整时间。'}}</small>
+          <label>生日（仅本机）<input aria-label="生日月日" placeholder="月-日" maxlength="5" :value="birthday" @change="updateBirthday"/></label>
+          <small role="alert" v-if="birthdayError">{{birthdayError}}</small>
+        </div>
+      </details>
       <section class="activity">
         <b>{{follow&&activeRoom?activeRoom.name:flightView?'热气球考察':location(world).walking&&area!==target?'前往'+regions[target].name:actions[world.job.act]}}</b>
         <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
@@ -678,7 +723,16 @@ h1{font-size:18px;overflow-wrap:anywhere}
 .meters{font-size:12px;margin-top:4px}
 .meters svg{color:#cf5640}
 .meters i{width:1px;height:12px;background:#bf9255}
-.activity{padding:18px 20px 12px}
+.clock{position:relative;margin:7px 14px 0;font-size:13px;color:#644723}
+.clock summary{background:#f3e3bf;border-radius:6px;padding:6px 9px;cursor:pointer}
+.clock summary b{color:#276149}
+.clock summary small,.clock-panel button{float:right}
+.clock-panel{position:absolute;left:0;right:0;z-index:2;background:#fff6df;padding:12px;border:1px solid #cfac78;border-radius:6px;box-shadow:0 6px 18px #54341433;max-height:50vh;overflow:auto}
+.clock-panel button{background:#356d57;color:#fff8d7;padding:4px 12px}
+.clock-panel label{display:flex;align-items:center;justify-content:space-between;margin:9px 0;gap:3px}
+.clock-panel select,.clock-panel input{font:inherit;color:inherit;border:1px solid #c7a675;border-radius:5px;padding:4px;background:#fffaf0}
+.clock-panel input{width:68px;text-align:center}
+.activity{padding:12px 20px}
 .activity b{font-size:16px;color:#2d674e}
 .progress{background:#e7cf9d;height:6px;margin:9px 0 12px;border-radius:3px;overflow:hidden}
 .progress i{display:block;background:#68995a;height:100%}

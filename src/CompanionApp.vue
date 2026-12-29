@@ -288,7 +288,11 @@ async function openCodex() {
   try {await invoke('companion_open_codex');await toggleMenu(false);food.value=false;error.value=''}catch(e){if(!deepSeek.value)error.value=String(e)}
 }
 async function hidePet(){await toggleMenu(false);await save();if(native)await getCurrentWindow().hide()}
-async function quit(){await save();if(native)await invoke('companion_quit')}
+async function quit(){
+  try{await world.flush()}catch(e){error.value=String(e);return}
+  await save()
+  if(native)await invoke('companion_quit')
+}
 async function installHooks(){if(native)try{error.value=await invoke<string>('companion_install_hooks')}catch(e){error.value=String(e)}}
 async function refreshGeometry() {
   if(!native||!img.value)return
@@ -636,13 +640,14 @@ onMounted(async()=>{
       if(state.value.x!==null&&state.value.y!==null)await win.setPosition(new PhysicalPosition(state.value.x,state.value.y))
       const savedDock=state.value.dock;await snap();state.value.dock=savedDock;unlisten=await listen('companion-panel',()=>{void toggleMenu(true)})
       const stopPanel=unlisten
+      const stopQuit=await listen('companion-quit',()=>{void quit()})
       const stopTransfers=await listen<string>('files-notice',({payload})=>{
         if(state.value.preferences.notifications&&!state.value.preferences.quiet&&!chatOpen.value)talk(payload)
       })
       const stopQuota=await listen<QuotaSnapshot>('companion-quota',({payload})=>{
         if(state.value.preferences.notifications&&!state.value.preferences.quiet&&quotaAlerts.accept(payload))pendingQuota=Date.now()+60000
       })
-      unlisten=()=>{stopPanel();stopTransfers();stopQuota()}
+      unlisten=()=>{stopPanel();stopQuit();stopTransfers();stopQuota()}
     }
     initialized=true;await poll();if(native&&state.value.dock!=='none'&&state.value.preferences.edgeDock&&!safeMode.value)await setDock(state.value.dock);if(previewGreeting.value&&!previewPlan.some(p=>p==='music'||p==='motion'||p==='perform'||isScene(p))){updateActivity('greet',600000);await toggleMenu(true)}if(native&&!previewGreeting.value&&!still.value)booting.value=true
     void tick();void pollTick();void musicTick();runPreviewPlan()
