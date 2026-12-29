@@ -32,7 +32,10 @@ import {companionArtwork} from '../lib/companionArtwork'
 
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
 const world=computed(()=>snapshot.value?.world)
-const date=computed(()=>world.value&&calendar(world.value))
+const date=computed(()=>{
+  const w=world.value
+  return w&&calendar(disconnected.value?{...w,weather:undefined}:w)
+})
 const clockLabels={foreground:'观看时',background:'后台运行',offline:'退出程序后'}
 const birthday=ref(localBirthday()??''),birthdayError=ref('')
 const today=computed(()=>new Date(date.value?.real??0))
@@ -252,6 +255,13 @@ function watchFarm(west:boolean){
   zoom.value=west?1.1:2
 }
 const weather=computed(()=>date.value?.sky??7)
+const weatherSource=computed(()=>{
+  const obs=date.value?.weather
+  if(!obs)return ''
+  const cached=snapshot.value?.weatherStatus?'上次观测':'更新'
+  return obs.city+' · IP 估算 · '+timeLabel(obs.at)+' '+cached
+})
+const weatherStatus=computed(()=>disconnected.value?'桌宠连接中断，天气已暂停':snapshot.value?.weatherStatus)
 function lookAt(i:number){
   outside()
   zoom.value=Math.max(detailZoom,zoom.value)
@@ -422,7 +432,7 @@ onBeforeUnmount(()=>{
           <div class="season">{{seasons[date.season]}}</div>
           <div><b>{{date.year}}年{{date.month}}月{{date.date}}日</b>
             <span>{{celebration||(!zoom?'风屿大陆与西岸':placeName)}}　{{timeLabel(world.time)}}</span></div>
-          <div class="weather" :title="date.weather?'wttr.in · IP 估算 · '+timeLabel(date.weather.at)+' 更新':snapshot?.weatherStatus">
+          <div class="weather" :title="['wttr.in',weatherSource,weatherStatus].filter(Boolean).join(' · ')">
             <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][weather]" :size="20"/>
             {{skies[weather]}} {{date.weather?date.weather.temperature+'°C':''}}
           </div>
@@ -498,9 +508,9 @@ onBeforeUnmount(()=>{
         <div class="meters"><Heart :size="14" fill="currentColor"/> 心情 {{Math.round(snapshot.mood)}} <i/> 体力 {{world.energy}}</div></div>
       </div>
       <p v-if="snapshot.notice" class="notice">{{snapshot.notice}}</p>
-      <div class="source">
-        <span v-if="date.weather">{{date.weather.city}} · IP 估算 · {{timeLabel(date.weather.at)}} 更新</span>
-        <span v-if="snapshot.weatherStatus"> {{snapshot.weatherStatus}}</span>
+      <div class="source" role="status">
+        <span v-if="weatherSource" :title="weatherSource">{{weatherSource}}</span>
+        <span v-if="weatherStatus">{{weatherStatus}}</span>
       </div>
       <details v-if="world.clock" class="clock">
         <summary>时间流速　<b>{{world.clock.paused?'已暂停':world.clock.rate+'×'}}</b>
@@ -755,7 +765,9 @@ h2{font-size:14px;color:#88552e;margin:14px 0 6px}
 .bag div{display:flex;justify-content:space-between;padding:6px 10px;background:#f4e4bc;border-radius:5px}
 footer{padding:10px 16px;text-align:center;border-top:1px solid #dbc090;background:#f6e4ba}
 .notice{background:#ffe2ad;color:#8d3825;padding:8px 16px}
-.source{color:#795732;padding:8px 18px 0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.source{color:#795732;padding:8px 18px 0;font-size:12px}
+.source span{display:block;overflow-wrap:anywhere}
+.source span[title]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:780px){header{left:9px;top:10px;gap:7px;padding:8px}.live{right:8px;top:10px}}
 @media(max-height:570px){.profile{padding:8px 16px}.activity{padding:9px 16px}.activity p{padding:6px 8px}.profile img{width:42px;height:42px}}
 @media(max-width:900px){.mini{right:10px;bottom:12px;width:120px}.mini span{font-size:11px}.controls{left:10px;bottom:12px}.scene{top:90px;left:10px}.chart button{padding:3px 5px}}

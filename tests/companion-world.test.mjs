@@ -1294,6 +1294,9 @@ test('自动天气每半小时更新，关闭立即清除，不把定位写入�
   life.tick(input,stamp+=60000)
   assert.equal(calls.filter(c=>c.cmd==='companion_weather').length,2)
   api.setWeather(false)
+  send('watch')
+  assert.equal(received.at(-1).world.weather,undefined)
+  assert.equal(received.at(-1).weatherStatus,'实时天气已暂停')
   life.tick(input,stamp+=1000)
   assert.equal(received.at(-1).world.weather,undefined)
   life.close()
@@ -1316,7 +1319,7 @@ test('联网失败不伪造天气，短暂沿用上次观测，五分钟后重�
     return received.at(-1)
   }
   assert.equal(calendar((await observe(0)).world).sky,4)
-  assert.equal((await observe(30)).weatherStatus,'天气更新失败')
+  assert.match((await observe(30)).weatherStatus,/天气更新失败.*重试/)
   assert.equal(calendar((await observe(34)).world).sky,4)
   assert.equal(attempts,2)
   await observe(35)
@@ -1325,6 +1328,67 @@ test('联网失败不伪造天气，短暂沿用上次观测，五分钟后重�
   life.close()
 })
 
+
+test('天气短暂故障五秒后只切换一次格式，限流按服务给出的时间等待',async t=>{
+  let stamp=now
+  t.mock.method(Date,'now',()=>stamp)
+  const formats=[]
+  const {api,send,received}=setup((cmd,options)=>{
+    assert.equal(cmd,'companion_weather')
+    formats.push(options.backup)
+    if(formats.length===1)throw {reason:'请求超时',retryable:true}
+    if(formats.length===2)throw {reason:'天气服务限流（HTTP 429）',retryAfter:900,retryable:false}
+    return {city:'Example',sky:0,temperature:18,rise:380,set:1100}
+  })
+  const life=api.worldLife(),input={doc,native:true,allowWeather:true}
+  async function observe(ms){
+    stamp=now+ms
+    life.tick(input,stamp)
+    await new Promise(resolve=>setImmediate(resolve))
+    life.tick(input,stamp)
+    send('watch')
+    return received.at(-1)
+  }
+  assert.match((await observe(0)).weatherStatus,/请求超时.*5 秒/)
+  await observe(4999)
+  assert.deepEqual(formats,[false])
+  assert.match((await observe(5000)).weatherStatus,/429.*重试/)
+  api.setWeather(false)
+  await observe(6000)
+  api.setWeather(true)
+  assert.match((await observe(7000)).weatherStatus,/429/)
+  assert.equal(formats.length,2)
+  await observe(904999)
+  assert.deepEqual(formats,[false,true])
+  const recovered=await observe(905000)
+  assert.equal(recovered.weatherStatus,'')
+  assert.equal(recovered.world.weather.temperature,18)
+  assert.deepEqual(formats,[false,true,false])
+  life.close()
+})
+
+test('天气开关快速切换时丢弃上次返回，旧错误和原始地址不出现在界面',async t=>{
+  let stamp=now,finish
+  t.mock.method(Date,'now',()=>stamp)
+  const {api,send,received,calls}=setup(()=>{
+    if(!finish)return new Promise(resolve=>finish=resolve)
+    throw 'unexpected private diagnostic'
+  })
+  const life=api.worldLife(),input={doc,native:true,allowWeather:true}
+  life.tick(input,stamp)
+  api.setWeather(false)
+  finish({city:'OldCity',sky:0,temperature:22,rise:null,set:null})
+  await new Promise(resolve=>setImmediate(resolve))
+  api.setWeather(true)
+  life.tick(input,stamp+=1000)
+  await new Promise(resolve=>setImmediate(resolve))
+  life.tick(input,stamp+=1000);send('watch')
+  assert.equal(calls.length,2)
+  assert.equal(received.at(-1).world.weather,undefined)
+  assert.match(received.at(-1).weatherStatus,/天气更新失败/)
+  assert.ok(!JSON.stringify(received).includes('private diagnostic'))
+  life.close()
+})
 
 test('旁观机不建档、不结算、不规划，接管后按共享存档继续，失联及对时期间暂停',async()=>{
   const {api,calls,received,send}=setup((_,{payload})=>({...view,savedToken:'written',

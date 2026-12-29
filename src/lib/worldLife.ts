@@ -7,7 +7,7 @@ import {reportText} from './worldNews'
 import {foundSociety,initializeTowns,validSociety} from './worldSociety'
 import {validSpaces} from './worldPlaces'
 import {civilization} from './worldCivilization'
-import {calendar} from './worldCalendar'
+import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
@@ -35,7 +35,11 @@ export function localBirthday(value?:string){
   return value
 }
 export function weatherEnabled(){return localStorage.getItem(weatherKey)!=='off'}
-export function setWeather(on:boolean){localStorage.setItem(weatherKey,on?'on':'off')}
+let weatherRevision=0
+export function setWeather(on:boolean){
+  localStorage.setItem(weatherKey,on?'on':'off')
+  weatherRevision++
+}
 const saveKey=(id:string)=>channelName+':save:'+id
 const providerKey=(id:string)=>channelName+':model:'+id
 export function planner(id:string){return localStorage.getItem(providerKey(id))||''}
@@ -141,27 +145,50 @@ function role(view:SyncView|null|undefined,now:number){
   if(!view.lastSync||now-view.lastSync>=45000||now<view.lastSync)return 'offline'
   return view.active?'owner':'observer'
 }
+function retryLabel(now:number,next:number){
+  const d=new Date(next)
+  const day=d.toDateString()===new Date(now).toDateString()?'':(d.getMonth()+1)+'月'+d.getDate()+'日 '
+  return day+timeLabel(next)+' 重试'
+}
 function weatherReader(){
-  let next=0,pending=false,status='',last:Weather|undefined
+  let next=0,pending=false,status='',last:Weather|undefined,alternate=false
+  let revision=weatherRevision,enabled=false,started=0,limitedUntil=0
+  function request(now:number){
+    const attempt=revision,backup=alternate
+    pending=true
+    started=now
+    status=backup?'正在重新获取天气':'正在更新天气'
+    void invoke<Omit<Weather,'at'>>('companion_weather',{backup}).then(value=>{
+      if(attempt!==weatherRevision||!enabled||!weatherEnabled())return
+      last={...value,at:Date.now()}
+      next=last.at+30*60000
+      alternate=false
+      status=''
+    }).catch(error=>{
+      if(attempt!==weatherRevision||!enabled)return
+      const reason=typeof error?.reason==='string'?error.reason:'天气更新失败'
+      const wait=Number.isSafeInteger(error?.retryAfter)?Math.max(0,error.retryAfter):0
+      alternate=!backup&&error?.retryable===true&&!wait
+      const delay=alternate?5:Math.max(300,wait),at=Date.now()
+      next=Math.min(8640000000000000,at+delay*1000)
+      if(wait)limitedUntil=next
+      status=reason==='离线模式'?reason:reason+' · '+(alternate?'5 秒后重试':retryLabel(at,next))
+    }).finally(()=>{pending=false})
+  }
   return (w:World,allowed:boolean,now:number)=>{
-    if(!allowed||!weatherEnabled()){
-      next=0;last=undefined;delete w.weather
+    const on=weatherEnabled()
+    if(revision!==weatherRevision||!on||now<started){
+      revision=weatherRevision
+      started=0;last=undefined;alternate=false
+      if(now>=limitedUntil){next=0;status=''}
+    }
+    enabled=allowed&&on
+    if(!enabled){
+      delete w.weather
       return '实时天气已暂停'
     }
-    if(!pending&&(now>=next||next-now>1800000)){
-      pending=true
-      status='正在更新天气'
-      next=now+1800000
-      void invoke<Omit<Weather,'at'>>('companion_weather').then(value=>{
-        if(!next||!weatherEnabled())return
-        last={...value,at:Date.now()}
-        status=''
-      }).catch(e=>{
-        if(!next)return
-        status=String(e)==='离线模式'?'离线模式':'天气更新失败'
-        next=now+300000
-      }).finally(()=>{pending=false})
-    }
+    if(!pending&&now>=next)request(now)
+    last=freshWeather(last,now)
     w.weather=last
     return status
   }
@@ -172,7 +199,12 @@ function watchChannel(snapshot:()=>Snapshot|undefined,feedback:(message:Feedback
   const viewing=()=>performance.now()<until
   function send(){
     const value=snapshot()
-    if(value&&viewing())channel.postMessage(value)
+    if(!value||!viewing())return
+    const w=value.world
+    if(w?.weather&&(!weatherEnabled()||!freshWeather(w.weather,Date.now()))){
+      const weatherStatus=weatherEnabled()?value.weatherStatus||'上次天气已过期':'实时天气已暂停'
+      channel.postMessage({...value,weatherStatus,world:{...w,weather:undefined}})
+    }else channel.postMessage(value)
   }
   channel.onmessage=e=>{
     if(e.data!=='watch'&&e.data!=='hidden'){

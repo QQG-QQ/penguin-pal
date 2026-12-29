@@ -26,6 +26,7 @@ mod agent_runtime;
 pub(crate) use agent_runtime::workspace;
 #[path = "web_tools.rs"]
 mod web_tools;
+pub(crate) use web_tools::network_error;
 #[path = "companion_scheduler.rs"]
 mod scheduler;
 use scheduler::{Scheduler, Task};

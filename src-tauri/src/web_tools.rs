@@ -471,7 +471,7 @@ fn redirect(id: &str, base: &Url, location: &str) -> Result<Url, String> {
     next.set_fragment(None);
     Ok(next)
 }
-fn network_error(err: reqwest::Error) -> String {
+pub(crate) fn network_error(err: reqwest::Error) -> String {
     use std::error::Error;
     if err.is_timeout() {
         return "请求超时，请检查连接或代理".into();

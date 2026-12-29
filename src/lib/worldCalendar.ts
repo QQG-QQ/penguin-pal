@@ -1,10 +1,14 @@
 import {realTime,type WorldClock} from './worldClock'
 
 export const dayLength=86400000
+export const weatherLifetime=90*60000
 export const seasons=['春','夏','秋','冬']
 export const skies=['晴','雨','多云','雪','雾','雷雨','阴','天气未知']
 export interface Weather {
   at:number;sky:number;city:string;temperature:number;rise:number|null;set:number|null
+}
+export function freshWeather(obs:Weather|undefined,real:number){
+  return obs&&obs.at<=real&&real-obs.at<weatherLifetime?obs:undefined
 }
 const solar:Record<string,string>={
   '1/1':'元旦','2/14':'情人节','3/8':'妇女节','3/12':'植树节','5/1':'劳动节','5/4':'青年节',
@@ -59,7 +63,7 @@ export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp
     const elapsed=(real-today.getTime())*(w.clock.paused?0:w.clock.rate)
     dayStart=localDay(new Date(w.time-elapsed))
   }
-  const weather=obs&&obs.at<=real&&real-obs.at<90*60000?obs:undefined
+  const weather=freshWeather(obs,real)
   const localSun=holiday===day?weather:undefined
   const rise=localSun?.rise??360,set=localSun?.set??1080
   return {year,month,date,day,season,hour,festival:dayStart===day?realFestival:'',realFestival,dayStart,real,localSun,
