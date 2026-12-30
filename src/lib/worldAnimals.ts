@@ -1,0 +1,319 @@
+import type {World} from './companionWorld'
+import {dayLength} from './worldCalendar'
+import {basinAt} from './worldBiosphere'
+import {noise,regionOf} from './worldMap'
+
+export type MountKind='horse'|'deer'|'reindeer'|'camel'|'goat'|'alpaca'|'yak'
+export type PetKind='fox'|'arctic_fox'|'fennec'|'cat'|'dog'|'hare'|'squirrel'|'red_panda'|'panda'|'otter'|'hedgehog'|'duck'|'owl'|'parrot'|'seal'|'turtle'
+export type TamedKind=MountKind|PetKind
+export type LivestockKind='chicken'|'duck'|'goose'|'cow'|'sheep'|'goat'|'pig'|'rabbit'
+
+export interface TamedAnimal {
+  id:number
+  kind:TamedKind
+  name:string
+  nick:string
+  role:'mount'|'pet'
+  bond:number
+  at:number
+}
+
+export interface Livestock {
+  id:number
+  kind:LivestockKind
+  name:string
+  born:number
+  fedAt:number
+  mood:number
+}
+
+export interface AnimalBook {
+  next:number
+  tamed:TamedAnimal[]
+  mount?:number
+  livestock:Livestock[]
+  huntedAt:number
+  huntedCount:number
+}
+
+export const maxTamed=14
+export const maxLivestock=24
+const maxMounts=7
+const huntCooldown=2*dayLength
+const adultDays=7
+
+const validTamedKinds=new Set<TamedKind>([
+  'horse','deer','reindeer','camel','goat','alpaca','yak',
+  'fox','arctic_fox','fennec','cat','dog','hare','squirrel','red_panda',
+  'panda','otter','hedgehog','duck','owl','parrot','seal','turtle'
+])
+const validLivestockKinds=new Set<LivestockKind>([
+  'chicken','duck','goose','cow','sheep','goat','pig','rabbit'
+])
+
+interface TameSpec {
+  kind:TamedKind
+  name:string
+  role:'mount'|'pet'
+  regions:number[]
+  bait:'fruit'|'fish'
+  nicks:string[]
+  trait?:string
+  speed?:number
+  load?:number
+  snow?:boolean
+}
+
+const tameCatalog:TameSpec[]=[
+  {kind:'horse',name:'野马',role:'mount',regions:[0,1,9,7],bait:'fruit',nicks:['追风','赤电','流云','青鬃'],trait:'疾行',speed:1.46,load:.55},
+  {kind:'deer',name:'骡鹿',role:'mount',regions:[0,1,2,3,9],bait:'fruit',nicks:['踏雪','星角','青蹄','林风'],trait:'林间敏捷',speed:1.34,load:.55},
+  {kind:'reindeer',name:'驯鹿',role:'mount',regions:[2,6],bait:'fruit',nicks:['霜角','雪铃','极光','寒风'],trait:'雪地无阻',speed:1.38,load:.5,snow:true},
+  {kind:'camel',name:'双峰驼',role:'mount',regions:[7,8],bait:'fruit',nicks:['沙舟','金驼','驼铃','长风'],trait:'大漠负重',speed:1.3,load:.25},
+  {kind:'goat',name:'西伯利亚北山羊',role:'mount',regions:[5,6,7,8],bait:'fruit',nicks:['山风','白岩','云岭','雪角'],trait:'翻山越岭',speed:1.3,load:.45},
+  {kind:'alpaca',name:'羊驼',role:'mount',regions:[1,5,9],bait:'fruit',nicks:['糯绒','白蓬','咩团','柔云'],trait:'山地驮行',speed:1.28,load:.3},
+  {kind:'yak',name:'牦牛',role:'mount',regions:[5,6],bait:'fruit',nicks:['铁蹄','雪峰','玄角','厚背'],trait:'极地重载',speed:1.26,load:.2,snow:true},
+  {kind:'fox',name:'赤狐',role:'pet',regions:[2,3,5,9],bait:'fruit',nicks:['火尾','栗子','赤绒','枫影']},
+  {kind:'arctic_fox',name:'北极狐',role:'pet',regions:[6],bait:'fish',nicks:['白霜','冰绒','雪丸','寒星']},
+  {kind:'fennec',name:'耳廓狐',role:'pet',regions:[7,8],bait:'fruit',nicks:['大耳','沙绒','琥珀','暖风']},
+  {kind:'cat',name:'流浪猫',role:'pet',regions:[0,1,9,10],bait:'fish',nicks:['橘团','煤球','咪呜','小墨']},
+  {kind:'dog',name:'田园犬',role:'pet',regions:[0,1,9,10],bait:'fish',nicks:['阿黄','旺福','豆包','大麦']},
+  {kind:'hare',name:'北极兔',role:'pet',regions:[6,2,3],bait:'fruit',nicks:['雪球','绒耳','糯米','白跳']},
+  {kind:'squirrel',name:'加州地松鼠',role:'pet',regions:[0,1,2,9],bait:'fruit',nicks:['松果','蓬尾','花生','栗团']},
+  {kind:'red_panda',name:'小熊猫',role:'pet',regions:[2,3,5],bait:'fruit',nicks:['红豆','竹团','糖栗','绒尾']},
+  {kind:'panda',name:'大熊猫',role:'pet',regions:[2,3],bait:'fruit',nicks:['圆滚','竹芽','墨团','糯竹']},
+  {kind:'otter',name:'欧亚水獭',role:'pet',regions:[0,4,10],bait:'fish',nicks:['河宝','水滑','贝壳','浪团']},
+  {kind:'hedgehog',name:'刺猬',role:'pet',regions:[0,1,2,3],bait:'fruit',nicks:['刺球','小栗','果核','圆刺']},
+  {kind:'duck',name:'绿头鸭',role:'pet',regions:[0,4,10],bait:'fruit',nicks:['翠羽','嘎嘎','浮萍','水花']},
+  {kind:'owl',name:'雪鸮',role:'pet',regions:[6,2],bait:'fish',nicks:['白羽','夜眼','霜翼','星眸']},
+  {kind:'parrot',name:'金刚鹦鹉',role:'pet',regions:[3,11],bait:'fruit',nicks:['彩羽','红喙','果果','霓虹']},
+  {kind:'seal',name:'港海豹',role:'pet',regions:[10,11],bait:'fish',nicks:['浪花','圆滚','蓝鳍','泡影']},
+  {kind:'turtle',name:'绿海龟',role:'pet',regions:[10,11],bait:'fruit',nicks:['青壳','慢悠','珊珊','潮汐']}
+]
+
+const specByKind=new Map<TamedKind,TameSpec>(tameCatalog.map(s=>[s.kind,s]))
+
+const livestockNames:Record<LivestockKind,string[]>={
+  chicken:['花羽','金冠','小豆','绒球','晨鸣','米粒'],
+  duck:['嘎嘎','碧羽','小扁','涟漪','水豆','芦花'],
+  goose:['白雪','大鹅','曲颈','云翼','晴羽','朗声'],
+  cow:['奶团','斑点','暖铃','青草','醇香','厚蹄'],
+  sheep:['云朵','软绒','白团','铃儿','卷毛','雪绒'],
+  goat:['白须','山铃','青崖','跳跳','奶糖','小角'],
+  pig:['粉团','圆滚','拱拱','福宝','小猪','花鼻'],
+  rabbit:['雪耳','绒团','萝卜','跳跳','糯白','软绒']
+}
+
+const huntPrey:[string,number[]][]=[
+  ['北极兔',[2,3,6]],
+  ['野猪',[2,3,5,8]],
+  ['绿头鸭',[0,4,10]],
+  ['加拿大雁',[0,4,6]],
+  ['原鸽',[1,5,7,9]],
+  ['骡鹿',[1,2,9]],
+  ['西伯利亚北山羊',[5,6,8]]
+]
+
+const safeInt=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0
+const shortStr=(s:unknown)=>typeof s==='string'&&s.length>0&&s.length<=32
+
+export function validAnimals(w:World){
+  const book=w.animals
+  if(book===undefined)return true
+  if(!book||typeof book!=='object')return false
+  if(!safeInt(book.next)||!safeInt(book.huntedAt)||!safeInt(book.huntedCount))return false
+  if(!Array.isArray(book.tamed)||book.tamed.length>maxTamed)return false
+  if(!Array.isArray(book.livestock)||book.livestock.length>maxLivestock)return false
+  const ids=new Set<number>()
+  for(const t of book.tamed){
+    if(!t||!safeInt(t.id)||t.id>=book.next||ids.has(t.id))return false
+    if(!validTamedKinds.has(t.kind)||!shortStr(t.name)||!shortStr(t.nick))return false
+    if(t.role!=='mount'&&t.role!=='pet'||!safeInt(t.bond)||t.bond>100||!safeInt(t.at))return false
+    ids.add(t.id)
+  }
+  if(book.mount!==undefined){
+    const chosen=book.tamed.find(t=>t.id===book.mount)
+    if(!chosen||chosen.role!=='mount')return false
+  }
+  for(const a of book.livestock){
+    if(!a||!safeInt(a.id)||a.id>=book.next||ids.has(a.id))return false
+    if(!validLivestockKinds.has(a.kind)||!shortStr(a.name))return false
+    if(!safeInt(a.born)||!safeInt(a.fedAt)||!safeInt(a.mood)||a.mood>100)return false
+    ids.add(a.id)
+  }
+  return true
+}
+
+export function ensureAnimals(w:World):AnimalBook{
+  return w.animals??={next:1,tamed:[],livestock:[],huntedAt:0,huntedCount:0}
+}
+
+export function activeMount(w:World){
+  const book=w.animals
+  if(!book||book.mount===undefined)return undefined
+  return book.tamed.find(t=>t.id===book.mount&&t.role==='mount')
+}
+
+export function companionPets(w:World){
+  return (w.animals?.tamed.filter(t=>t.role==='pet')??[]).slice(0,2)
+}
+
+export function activeCompanionPet(w:World){
+  return w.animals?.tamed.find(t=>t.role==='pet')
+}
+
+export function mountTrait(kind:TamedKind){
+  return specByKind.get(kind)?.trait??''
+}
+
+export function livestockCapacity(w:World){
+  let cap=0
+  if(w.built.includes('coop'))cap+=6
+  if(w.built.includes('barn'))cap+=10
+  if(w.built.includes('mill'))cap+=4
+  if(w.built.includes('glasshouse'))cap+=4
+  return Math.min(maxLivestock,cap)
+}
+
+export function isAdultLivestock(a:Livestock,now:number){
+  return now-a.born>=adultDays*dayLength
+}
+
+function addLivestock(w:World,kind:LivestockKind,adult:boolean){
+  const book=ensureAnimals(w)
+  if(book.livestock.length>=livestockCapacity(w))return
+  const names=livestockNames[kind]
+  const used=new Set(book.livestock.map(a=>a.name))
+  const name=names.find(n=>!used.has(n))??names[book.next%names.length]
+  book.livestock.push({
+    id:book.next++,
+    kind,
+    name,
+    born:adult?Math.max(0,w.time-adultDays*dayLength):w.time,
+    fedAt:w.time,
+    mood:75
+  })
+}
+
+export function stockRanch(w:World){
+  const has=(k:LivestockKind)=>!!w.animals?.livestock.some(a=>a.kind===k)
+  if(w.built.includes('coop')&&!has('chicken')){
+    addLivestock(w,'chicken',true)
+    addLivestock(w,'chicken',true)
+    addLivestock(w,'duck',true)
+    addLivestock(w,'rabbit',true)
+  }
+  if(w.built.includes('barn')&&!has('cow')){
+    addLivestock(w,'cow',true)
+    addLivestock(w,'sheep',true)
+    addLivestock(w,'goat',true)
+    addLivestock(w,'pig',true)
+  }
+  if(w.built.includes('mill')&&!has('goose')){
+    addLivestock(w,'goose',true)
+    addLivestock(w,'sheep',true)
+  }
+}
+
+export function hatchChick(w:World){
+  if(!w.built.includes('coop'))return
+  const pool:LivestockKind[]=w.built.includes('mill')?['chicken','duck','goose']:['chicken','duck']
+  const kind=pool[(w.animals?.next??1)%pool.length]
+  addLivestock(w,kind,false)
+}
+
+export function feedRanchAnimals(w:World){
+  stockRanch(w)
+  const book=ensureAnimals(w)
+  let eggs=0,milk=0,woolCoin=0
+  for(const a of book.livestock){
+    a.fedAt=w.time
+    a.mood=Math.min(100,a.mood+10)
+    if(!isAdultLivestock(a,w.time))continue
+    if(a.kind==='chicken'||a.kind==='duck'||a.kind==='goose')eggs++
+    else if(a.kind==='cow'||a.kind==='goat')milk++
+    else if(a.kind==='sheep'||a.kind==='rabbit'||a.kind==='pig')woolCoin++
+  }
+  const mount=activeMount(w)
+  if(mount)mount.bond=Math.min(100,mount.bond+2)
+  return {
+    eggs:Math.max(1,Math.min(4,eggs)),
+    milk:Math.min(3,milk),
+    woolCoin:Math.min(4,woolCoin),
+    names:book.livestock.slice(0,3).map(a=>a.name)
+  }
+}
+
+export function tryTameWildlife(w:World,p:number):string|undefined{
+  const book=ensureAnimals(w)
+  if(book.tamed.length>=maxTamed)return
+  const region=regionOf(p)
+  const pool=tameCatalog.filter(c=>c.regions.includes(region)&&!book.tamed.some(t=>t.kind===c.kind))
+  if(!pool.length)return
+  const draw=noise(w.seed+Math.floor(w.time/60000),p*19+book.tamed.length)
+  if(draw>.25)return
+  const pick=pool[Math.floor(noise(w.seed+73,p+w.rng)*pool.length)]
+  const mounts=book.tamed.filter(t=>t.role==='mount').length
+  if(pick.role==='mount'&&mounts>=maxMounts)return
+  if(w.bag[pick.bait]<1)return
+  w.bag[pick.bait]--
+  const usedNicks=new Set(book.tamed.map(t=>t.nick))
+  const nick=pick.nicks.find(n=>!usedNicks.has(n))??pick.nicks[book.next%pick.nicks.length]
+  const entry:TamedAnimal={
+    id:book.next++,
+    kind:pick.kind,
+    name:pick.name,
+    nick,
+    role:pick.role,
+    bond:35,
+    at:w.time
+  }
+  book.tamed.push(entry)
+  if(entry.role==='mount'&&book.mount===undefined)book.mount=entry.id
+  if(w.wild&&!w.wild.includes(entry.name))w.wild.push(entry.name)
+  return entry.role==='mount'
+    ?`用${pick.bait==='fish'?'鲜鱼':'果蔬'}结识了一只温和的${entry.name}，取名「${nick}」，成了我的新坐骑！`
+    :`用${pick.bait==='fish'?'鲜鱼':'果蔬'}投喂了一只${entry.name}，取名「${nick}」，它决定跟着我一起生活！`
+}
+
+export function trySustainableHunt(w:World,p:number):string|undefined{
+  const lowFood=(w.pack?.food??0)<=1&&w.bag.fruit+w.bag.fish<=1
+  const lastHunt=w.animals?.huntedAt??0
+  if(!lowFood||w.time-lastHunt<huntCooldown)return
+  const basin=basinAt(w.society,p)
+  if(!basin||basin.game===undefined||basin.game<4)return
+  const book=ensureAnimals(w)
+  const region=regionOf(p)
+  const eligible=huntPrey.filter(([,list])=>list.includes(region))
+  const pickList=eligible.length?eligible:huntPrey
+  const prey=pickList[Math.floor(noise(w.seed+91,p+w.time)*pickList.length)][0]
+  basin.game--
+  book.huntedAt=w.time
+  book.huntedCount++
+  if(w.pack)w.pack.food=Math.min(120,w.pack.food+4)
+  else w.bag.fish++
+  return `口粮见底，在野外限猎了一只${prey}补足干粮，没有惊扰其余种群。`
+}
+
+export function mountSpeedFactor(w:World,sky=0){
+  const m=activeMount(w)
+  if(!m)return 1
+  const spec=specByKind.get(m.kind)
+  const base=spec?.speed??1.32
+  const snowBonus=spec?.snow&&sky===3?1.12:1
+  return (base+m.bond*.0014)*snowBonus
+}
+
+export function mountLoadFactor(w:World){
+  const m=activeMount(w)
+  if(!m)return 1
+  return specByKind.get(m.kind)?.load??.5
+}
+
+export function describeLivestock(a:Livestock,now:number){
+  const labels:Record<LivestockKind,string>={
+    chicken:'母鸡',duck:'水鸭',goose:'大白鹅',cow:'奶牛',
+    sheep:'绵羊',goat:'奶山羊',pig:'家猪',rabbit:'家兔'
+  }
+  const adult=isAdultLivestock(a,now)
+  return `${a.name}（${adult?labels[a.kind]:'幼崽 · '+labels[a.kind]}）· 状态 ${a.mood}`
+}

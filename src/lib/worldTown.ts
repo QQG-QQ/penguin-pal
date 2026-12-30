@@ -387,6 +387,13 @@ function proposal(plan:District,c:Census,day:number){
   }
   return best
 }
+export function finishSite(plan:District,city:City){
+  if(city.site<0||city.progress<100)return
+  const i=city.site,level=city.levels[i]??0
+  city.levels[i]=level+1
+  city.site=-1;city.progress=0
+  return (level?'翻修了':'建成了')+plan.parcels[i].kind
+}
 export function develop(plan:District,c:Census,day:number){
   const city=c.city??=initialCity(plan,c.people)
   if(!c.people||c.event==='洪水'||c.stores<planning.minimumStores)return
@@ -397,10 +404,7 @@ export function develop(plan:District,c:Census,day:number){
   const labor=planning.dailyWork+Math.min(12,Math.floor(c.people/14))+(c.event==='丰收'?5:0)
   city.progress+=Math.ceil(labor/(1+level*.55))
   c.stores-=planning.dailyCost
-  if(city.progress<100)return
-  city.levels[i]=level+1
-  city.site=-1;city.progress=0
-  return (level?'翻修了':'建成了')+plan.parcels[i].kind
+  return finishSite(plan,city)
 }
 export function citySummary(plan:District,c:Census){
   const city=c.city??initialCity(plan,c.people)

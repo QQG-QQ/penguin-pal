@@ -32,6 +32,8 @@ export const catalog={
   sky:rule('流星划过夜空','天文','land',[.036,96,1/60]),
   bloom:rule('成片野花盛开','生态','land',[.052,480,120]),
   birds:rule('候鸟停歇','生态','land',[.085,192,30]),
+  migration:rule('兽群迁徙过境','生态','land',[.044,360,28]),
+  rare_sighting:rule('珍稀物种现身','生态','land',[.03,480,24]),
   fire:rule('山林失火','生态','land',[.005,1440,36],'disaster'),
   regrowth:rule('林下植被恢复','生态','chain',[1,0,24*62]),
   dispute:rule('集市摊位纠纷','社会','town',[.021,144,5],'conflict'),
@@ -47,6 +49,7 @@ export const catalog={
   research:rule('野外样本研究','科研','town',[.041,216,26]),
   build:rule('邻里协助施工','建设','town',[.065,96,10]),
   pests:rule('菜地出现虫害','私人牧场','home',[.057,168,12],'setback'),
+  boar_raid:rule('野猪下山拱田','生态','home',[.034,240,10],'setback'),
   hatch:rule('鸡舍孵出雏鸡','私人牧场','home',[.056,144,36]),
   inspiration:rule('旅途中的灵感','个人生活','self',[.09,72,1]),
   reunion:rule('老友相聚','多角色关系','town',[.063,72,4])
@@ -59,7 +62,7 @@ export function responses(kind:Kind,energy:number){
   if(risky(kind))return ['避险','观察'] as Response[]
   const list:Response[]=['观察','调查','记录']
   if(['feast','reunion','wedding','market','opening'].includes(kind))list.push('社交')
-  if(energy>45&&['repair','rescue','build','pests','shortage','care'].includes(kind))list.push('帮忙')
+  if(energy>45&&['repair','rescue','build','pests','boar_raid','shortage','care'].includes(kind))list.push('帮忙')
   return list
 }
 export type Duty={key:number;role:string;task:string;start:number;route:number[];returnAt:number;back:number[];times?:number[]}

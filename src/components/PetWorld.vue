@@ -28,7 +28,9 @@ import {currentEvents,resident} from '../lib/worldSociety'
 import {citySummary} from '../lib/worldTown'
 import {censusByAge,personName} from '../lib/worldPopulation'
 import {rules} from '../lib/worldClimate'
-import {atlasPainter,atlasX,zoneColors} from '../lib/worldAtlas'
+import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth,atlasX,atlasY,inAtlas,zoneColors} from '../lib/worldAtlas'
+import {describeLivestock,livestockCapacity,maxTamed,mountTrait} from '../lib/worldAnimals'
+import {describeScar} from '../lib/worldTerrain'
 import {companionArtwork} from '../lib/companionArtwork'
 
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
@@ -223,8 +225,20 @@ function describe(){
   if(inside(x,y))viewed.value=regionOf(tile(x,y))
   else if(w){
     const place=environment(w.seed,x,y,camera.climate)
-    terrainName.value=(inMarin(x,y)?'马林海岸':'远方')+' · '+place.habitat+' ('+x+', '+y+')'
+    terrainName.value=(inMarin(x,y)?'马林海岸':inAtlas(x,y)?'远方':'远方外海')+' · '+place.habitat+' ('+x+', '+y+')'+(inAtlas(x,y)?'':' · 超出地图范围')
   }
+}
+function lookAtAtlas(e:MouseEvent){
+  const el=atlas.value
+  if(!el)return
+  const box=el.getBoundingClientRect()
+  const x=atlasWest+(e.clientX-box.left)/box.width*atlasWidth
+  const y=atlasNorth+(e.clientY-box.top)/box.height*atlasHeight
+  outside()
+  zoom.value=Math.max(1,zoom.value)
+  follow.value=false;overview.value=false
+  camera.x=x/cols;camera.y=y/rows
+  describe()
 }
 function climate(value:Climate){camera.climate=value;survey()}
 const explored=computed(()=>world.value?.lands.filter(l=>l.visits).length??0)
@@ -349,9 +363,17 @@ function finish(e:PointerEvent){
     const b=w.beds[i]
     if(b)message.value='田地 '+(i+1)+' · '+(b.untilled?'尚未开垦':!b.planted?'已开垦，待播种':
       crops[b.kind]+' · '+(mature(w,i)?'已成熟':b.watered<2?'待浇水':'生长中'))
+    else if(w.scars?.length){
+      const hit=w.scars.find(s=>Math.abs(tileX(s[0])-p.x)<14&&Math.abs(tileY(s[0])-p.y)<14)
+      if(hit)message.value=describeScar(hit,w.time)
+    }
   }
 }
 const listener=new BroadcastChannel(channelName)
+function chooseMount(id?:number){
+  if(!world.value||!snapshot.value?.canSuggest)return
+  listener.postMessage({seed:world.value.seed,kind:'mount',id})
+}
 function setTime(field:ClockMode|'paused',value:number|boolean){
   if(!world.value||!snapshot.value?.canSuggest||disconnected.value)return
   listener.postMessage({seed:world.value.seed,kind:'clock',field,value})
@@ -403,8 +425,9 @@ onMounted(()=>{
           const seen=scene.value?[]:camera.sightings??[]
           near.value=[...new Set(seen.map(g=>g.a.name+' · '+g.action))].slice(0,6)
         }
-        if(mini.value)drawMap(mini.value,w,false,personal.value)
-        if(atlas.value)drawMap(atlas.value,w,density.value,personal.value)
+        const focus=!follow.value&&zoom.value?{x:camera.x*cols,y:camera.y*rows}:undefined
+        if(mini.value)drawMap(mini.value,w,false,personal.value,focus)
+        if(atlas.value)drawMap(atlas.value,w,density.value,personal.value,focus)
         mapAt=t
       }
     }
@@ -447,7 +470,7 @@ onBeforeUnmount(()=>{
           {{scene||message||(hover?hover.name+' · '+(restriction(hover)||'点击旁观内部'):(flightView?'热气球考察 · ':'自由镜头 · ')+placeName)}}
         </div>
         <button class="mini plaque" :class="{compact:!zoom}" aria-label="世界地图" @click="overview=true">
-          <canvas ref="mini" width="440" height="240"></canvas>
+          <canvas ref="mini" width="400" height="272"></canvas>
           <span><MapIcon :size="15"/> 世界地图 · {{explored}}/{{regions.length}}</span>
         </button>
         <div class="controls plaque">
@@ -476,17 +499,17 @@ onBeforeUnmount(()=>{
             <button aria-label="关闭地图" @click="overview=false"><X :size="20"/></button>
           </div>
           <div class="chart">
-            <canvas ref="atlas" width="1408" height="768"></canvas>
-            <button v-if="!personal||world.society.civic?.knowledge.cells.includes(square(coast.x,coast.y))" class="marin-pin" :style="{left:atlasX(coast.x),top:100*coast.y/rows+'%'}" @click="survey()">马林海岸</button>
+            <canvas ref="atlas" width="1600" height="1088" @click="lookAtAtlas"></canvas>
+            <button v-if="!personal||world.society.civic?.knowledge.cells.includes(square(coast.x,coast.y))" class="marin-pin" :style="{left:atlasX(coast.x),top:atlasY(coast.y)}" @click="survey()">马林海岸</button>
             <template v-if="density">
               <button v-for="(town,i) in net?.towns" v-show="!personal||known(world,town.p)" :key="town.p" class="town"
-                :style="{left:atlasX(xOf(town.p)),top:100*yOf(town.p)/rows+'%'}"
+                :style="{left:atlasX(xOf(town.p)),top:atlasY(yOf(town.p))}"
                 :title="town.name+' · '+world.society.counts[i].people+' 人'"
                 @click="lookAtTile(town.p)">{{i+1}}</button>
             </template>
             <template v-else>
             <button v-for="(region,i) in regions" v-show="!personal||known(world,region.center)" :key="i" :class="{known:world.lands[i].visits,here:i===area}"
-              :style="{left:atlasX(region.x),top:100*region.y/rows+'%'}" :title="region.special+' · 仅移动镜头'"
+              :style="{left:atlasX(region.x),top:atlasY(region.y)}" :title="region.special+' · 仅移动镜头'"
               @click="lookAt(i)">{{region.name}}</button>
             </template>
           </div>
@@ -499,7 +522,7 @@ onBeforeUnmount(()=>{
             </div>
           </template>
           <p v-else-if="personal">暗色区域还没有探索。切换旁观全图不会改变企鹅的见闻。</p>
-          <p v-else>西侧虚线内为马林海岸。金点为聚落，蓝点为港口，红点是企鹅。</p>
+          <p v-else>西侧虚线内为马林海岸，四周已绘出周边外海与岛屿。点击任意海域或地名可移镜查看；金点为聚落，蓝点为港口，红点是企鹅。</p>
         </section>
       </template>
       <p v-else class="waiting">{{snapshot?.notice||(disconnected?'等待桌宠主窗口连接…':'正在打开小世界…')}}</p>
@@ -634,6 +657,24 @@ onBeforeUnmount(()=>{
             <small>{{regions[regionOf(a.p)].name}} · {{a.working?'已到岗':'当前'+a.task}} · 今日出勤 {{world.society.civic?.attendance?.work[a.key]?.[2]??0}} 小时</small>
             <small>{{biography(a.key)}}</small>
           </button>
+          <h2>动物伙伴 · {{world.animals?.tamed.length??0}} / {{maxTamed}}</h2>
+          <template v-if="world.animals?.tamed.length">
+            <div v-for="t in world.animals.tamed" :key="t.id" class="entry">
+              {{t.nick}} · {{t.name}}（{{t.role==='mount'?'坐骑'+(mountTrait(t.kind)?' · '+mountTrait(t.kind):''):'伙伴'}} · 亲密 {{t.bond}}）
+              <button v-if="t.role==='mount'" :disabled="!snapshot?.canSuggest"
+                :class="{selected:world.animals.mount===t.id}"
+                @click="chooseMount(world.animals.mount===t.id?undefined:t.id)">
+                {{world.animals.mount===t.id?'骑乘中（点击步行）':'设为坐骑'}}
+              </button>
+            </div>
+          </template>
+          <p v-else>野外探索时带些果蔬或鲜鱼，有机会结识野马、驯鹿、骆驼、熊猫、小熊猫、水獭等动物伙伴或坐骑。</p>
+          <h2>牧场家畜 · {{world.animals?.livestock.length??0}} / {{livestockCapacity(world)}}</h2>
+          <template v-if="world.animals?.livestock.length">
+            <small v-for="a in world.animals.livestock" :key="a.id">{{describeLivestock(a,world.time)}}</small>
+          </template>
+          <p v-else>建成鸡舍、畜棚或磨坊后，牧场会自动引入鸡、鸭、鹅、牛、羊、猪、兔等家畜。</p>
+          <small v-if="world.animals?.huntedCount">生态限猎补给累计 {{world.animals.huntedCount}} 次（珍稀保护动物永久禁猎）</small>
           <h2>村庄</h2><p>{{world.village>=24?'路灯、风车、集市钟楼':world.village>=12?'路灯、风车':world.village>=4?'路灯':'邻居们正在筹备第一盏路灯。'}}</p>
         </template>
         <template v-else-if="tab===5&&journey">
@@ -723,8 +764,8 @@ header span{display:block;font-size:12px}
 .atlas-title{font-size:17px;font-weight:bold;width:92%}
 .atlas-title button{margin-left:auto;background:#ffffff1f}
 .atlas p{font-size:12px}
-.chart{position:relative;width:min(94%, calc((100vh - 136px)*1.8333));aspect-ratio:11/6;border:4px solid #f7d597;border-radius:10px;overflow:hidden;box-shadow:0 8px 32px #0005}
-.chart canvas{cursor:default;image-rendering:pixelated}
+.chart{position:relative;width:min(94%, calc((100vh - 136px)*1.4706));aspect-ratio:25/17;border:4px solid #f7d597;border-radius:10px;overflow:hidden;box-shadow:0 8px 32px #0005}
+.chart canvas{cursor:pointer;image-rendering:pixelated}
 .chart button{position:absolute;transform:translate(-50%,-125%);padding:4px 8px;color:#fff8e4;background:#233236c9;font-size:clamp(10px,1.15vw,14px);white-space:nowrap;box-shadow:0 2px 0 #1b262865}
 .atlas-title .switch{padding:4px 9px;color:#ffecba;border-radius:6px}
 .atlas-title button+button{margin-left:8px}
@@ -742,7 +783,7 @@ summary{cursor:pointer;margin-top:10px}
 .chart .town{transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#12333e;border:1px solid #ffdc8a;font-size:11px;padding:0}
 .towns{width:94%;display:grid;grid-template-columns:repeat(auto-fit,minmax(117px,1fr));gap:4px}
 .towns button{font-size:12px;background:#ffffff14;color:#ffedc5;padding:4px 0}
-.atlas:has(.towns) .chart{max-width:calc((100vh - 218px)*1.8333)}
+.atlas:has(.towns) .chart{max-width:calc((100vh - 218px)*1.4706)}
 .chart .marin-pin{background:#165e67;color:#fff5cb}
 .chart .known{background:#fff2ce;color:#503c2c}
 .chart .here,.chart button:hover{background:#bf4b30;color:#fff}

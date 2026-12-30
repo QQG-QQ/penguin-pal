@@ -1,4 +1,5 @@
 import type {World} from './companionWorld'
+import {activeMount,mountLoadFactor,mountSpeedFactor} from './worldAnimals'
 import {civilization,nearTown} from './worldCivilization'
 import {adjust,firm,fits,petPay,shopOpen} from './worldLedger'
 import {calendar,dayLength,timeLabel} from './worldCalendar'
@@ -74,9 +75,11 @@ export function footPosition(w:World,at=w.time){
   return {i,rest,fraction:rest?0:Math.max(0,(at-depart)/(times[i+1]-depart))}
 }
 export function planWalk(w:World,route:number[],flight=0):March{
-  const {sky}=calendar(w),load=Math.min(1,(w.bag.ore+w.bag.stone+w.bag.wood)/80)
+  const {sky}=calendar(w)
+  const load=Math.min(1,(w.bag.ore+w.bag.stone+w.bag.wood)/80)*mountLoadFactor(w)
   const bonus=w.built.includes('boardwalk')?.15:0
-  const speed=Math.round(walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0)))
+  const rawSpeed=walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0))*mountSpeedFactor(w,sky)
+  const speed=Math.max(10,Math.min(50,Math.round(rawSpeed)))
   const offset=new Date(w.time).getTimezoneOffset()
   const table=timetable(w.seed,route,w.time,{speed,offset})
   return {offset,speed,arrival:table.times[route.length-1],...(flight?{flight}:{})}
@@ -184,8 +187,9 @@ export function journeyInfo(w:World){
   const boarded=bus&&w.time>=bus.depart
   const end=bus?bus.depart+Math.ceil(bus.duration/hourMs)*hourMs+bus.delay:j.survey?j.end:arrival
   const destination=bus?map.towns[bus.to].name:j.survey?'野外考察往返':regions[regionOf(to)].name
+  const mount=activeMount(w)
   const mode=boarded?modes[bus.mode].name+(bus.held?' · 暂停通行':''):rest||
-    (w.time>=arrival?bus?'候车':j.survey?'热气球':'已到达':terrain(w.seed,j.route[i+1])==='ferry'?'渡轮':bus?'步行到站':'步行')
+    (w.time>=arrival?bus?'候车':j.survey?'热气球':'已到达':terrain(w.seed,j.route[i+1])==='ferry'?'渡轮':bus?'步行到站':mount?'骑乘'+mount.nick:'步行')
   const leg=bus?bus.metres??routeProfile(map,bus.track??map.links[bus.link].route).metres:
     (j.march?.flight??0)*rules.travel.balloonKph/3600
   const progress=bus?runFraction(w.time,bus):leg?Math.max(0,Math.min(1,(w.time-arrival)/(end-arrival))):0

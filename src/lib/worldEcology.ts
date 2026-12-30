@@ -10,16 +10,17 @@ export const rangeSize=8
 const flying=(a:Species)=>a.group==='鸟类'||a.group==='昆虫'||a.sprite==='bat'
 const swims=(a:Species)=>['鱼类','甲壳类'].includes(a.group)||a.sound==='水花'||a.sprite==='duck'
 const distance=(a:Cell,b:Cell)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y)
-const migrant=(a:Species)=>['加拿大雁','帝王蝶','雪鸮'].includes(a.name)
-const townsfolk=(a:Species)=>['麻雀','原鸽','流浪猫'].includes(a.name)
+const migrant=(a:Species)=>['加拿大雁','帝王蝶','雪鸮','丹顶鹤'].includes(a.name)
+const townsfolk=(a:Species)=>['麻雀','原鸽','流浪猫','田园犬'].includes(a.name)
 const hibernates=(a:Species,c:Cell,season:number)=>season===3&&c.temperature<17&&
-  ['中国雨蛙','加州地松鼠','西部栅栏蜥','沙漠陆龟'].includes(a.name)
+  ['中国雨蛙','加州地松鼠','西部栅栏蜥','沙漠陆龟','棕熊','刺猬'].includes(a.name)
 export function suitable(a:Species,c:Cell,season:number){
   if(!a.home.includes(c.habitat)||!a.seasons.includes(seasons[season])&&!hibernates(a,c,season))return false
+  if(c.disturbed&&a.group!=='昆虫'&&a.sprite!=='crab'&&a.sprite!=='lizard')return false
   if(townsfolk(a)?(c.human??0)<.1:(c.human??0)>.57)return false
   if(inMarin(c.x,c.y)&&!observations(a.latin))return false
   if(c.kind==='water'&&!swims(a)&&!flying(a))return false
-  if((a.group==='鱼类'||a.sprite==='shrimp')&&c.kind!=='water')return false
+  if((a.group==='鱼类'||a.sprite==='shrimp'||a.sprite==='dolphin')&&c.kind!=='water')return false
   if(a.name==='港海豹'||a.name==='太平洋鲱'||a.name==='红岩蟹')return c.temperature<21
   if(a.name==='绿海龟')return c.temperature>18
   if(a.name==='虹鳟')return c.temperature<20
@@ -54,7 +55,8 @@ function weight(a:Species,c:Cell,d:DateInfo){
   const local=records?1+Math.log1p(Math.max(...records))*.18:1
   const human=c.human??0
   const affinity=townsfolk(a)?1+human*4:(1-human)**2
-  const feeding=c.stopover&&migrant(a)&&a.group==='鸟类'?4:c.flowers&&a.group==='昆虫'?2.5:1
+  const feeding=c.stopover&&migrant(a)&&a.group==='鸟类'?4:c.flowers&&a.group==='昆虫'?2.5:
+    c.browse&&a.diet==='植食'?2.2:c.stopover&&a.diet==='植食'&&a.group==='哺乳动物'?2.4:1
   return feeding*local*affinity/a.rarity
 }
 function family(seed:number,c:Cell,d:DateInfo,key:number){
@@ -116,13 +118,21 @@ function intent(g:Group,d:DateInfo,near:Group[],tick:number){
   if(predator&&a.temper!=='勇敢')return {action:'避险',other:predator.c}
   if(!g.awake)return {action:'睡觉'}
   const prey=near.find(v=>v.a.size*1.15<a.size)
-  if(a.diet==='肉食'&&prey)return {action:'追猎',other:prey.c}
+  if(a.diet==='肉食'&&prey){
+    if((a.name==='灰狼'||a.name==='郊狼')&&g.size>=2)return {action:'群猎',other:prey.c}
+    return {action:'追猎',other:prey.c}
+  }
   if(migrant(a)&&(d.season===0||d.season===2)&&Math.floor(d.day/7)%4===Math.floor(noise(g.key,81)*4))return {action:'迁徙'}
   if(pairs&&age<8)return {action:'求偶'}
   if(pairs&&age<18)return {action:a.group==='鸟类'?'筑巢':'繁殖'}
   const n=noise(key,tick)
   if(g.young&&n<.26)return {action:'育幼'}
+  if(a.name==='萤火虫'&&d.night)return {action:'荧光飞舞'}
   if(a.sprite==='bee'&&c.flowers)return {action:'授粉'}
+  if((a.name==='灰狼'||a.name==='郊狼')&&d.night&&n<.32)return {action:'夜嚎'}
+  if((a.name==='棕熊'||a.name==='欧亚水獭')&&g.routes.some(r=>r.water)&&n<.44)return {action:'河边捕鱼'}
+  if(a.sprite==='dolphin'&&c.kind==='water'&&n<.45)return {action:'跃水'}
+  if((a.name==='大红鹳'||a.name==='丹顶鹤')&&c.kind==='water'&&n<.36)return {action:'涉水栖息'}
   const rival=near.find(v=>v.a.name===a.name&&v.key!==key&&distance(c,v.c)<a.range)
   if(rival&&a.social===1)return {action:'巡护领地',other:rival.c}
   if(n<.14)return {action:'休息'}
@@ -136,10 +146,10 @@ function intent(g:Group,d:DateInfo,near:Group[],tick:number){
 }
 function journey(g:Group,plan:ReturnType<typeof intent>,tick:number){
   const {action,other}=plan
-  if(['睡觉','冬眠','育幼','休息','晒太阳','挖洞','求偶','筑巢','繁殖'].includes(action))return [g.c]
+  if(['睡觉','冬眠','育幼','休息','晒太阳','挖洞','求偶','筑巢','繁殖','夜嚎','涉水栖息'].includes(action))return [g.c]
   const score=({end,water,path}:Group['routes'][number])=>{
     if(other)return distance(end,other)*(action==='避险'||action==='巡护领地'?1:-1)
-    if(action==='饮水')return water?1:0
+    if(action==='饮水'||action==='河边捕鱼')return water?1:0
     if(action==='迁徙')return end.y*(new Date(tick*30000).getMonth()<6?-1:1)
     if(action==='攀爬')return end.height+(end.kind==='tree'?2:0)
     const food=g.a.diet==='植食'?end.cover:end.moisture

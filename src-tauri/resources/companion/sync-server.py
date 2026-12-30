@@ -1028,6 +1028,46 @@ def validate_events(data, previous):
             raise ValueError("invalid incident")
 
 
+def validate_animals(book):
+    tamed_kinds = {
+        "horse", "deer", "reindeer", "camel", "goat", "alpaca", "yak",
+        "fox", "arctic_fox", "fennec", "cat", "dog", "hare", "squirrel", "red_panda",
+        "panda", "otter", "hedgehog", "duck", "owl", "parrot", "seal", "turtle"
+    }
+    livestock_kinds = {"chicken", "duck", "goose", "cow", "sheep", "goat", "pig", "rabbit"}
+    if (not isinstance(book, dict)
+            or any(type(book.get(k)) is not int for k in ("next", "huntedAt", "huntedCount"))
+            or not 0 <= book["next"] < 2**53 or not 0 <= book["huntedCount"] < 2**53
+            or not 0 <= book["huntedAt"] < 8640000000000000
+            or not isinstance(book.get("tamed"), list) or len(book["tamed"]) > 14
+            or not isinstance(book.get("livestock"), list) or len(book["livestock"]) > 24):
+        raise ValueError("invalid animals")
+    short_str = lambda s: isinstance(s, str) and 0 < len(s.encode("utf-16-le")) <= 64
+    ids, mount_ids = set(), set()
+    for t in book["tamed"]:
+        if (not isinstance(t, dict) or any(type(t.get(k)) is not int for k in ("id", "bond", "at"))
+                or not 0 <= t["id"] < book["next"] or t["id"] in ids
+                or t.get("kind") not in tamed_kinds
+                or not short_str(t.get("name")) or not short_str(t.get("nick"))
+                or t.get("role") not in ("mount", "pet")
+                or not 0 <= t["bond"] <= 100 or not 0 <= t["at"] < 8640000000000000):
+            raise ValueError("invalid tamed animal")
+        ids.add(t["id"])
+        if t["role"] == "mount":
+            mount_ids.add(t["id"])
+    if "mount" in book and (type(book["mount"]) is not int or book["mount"] not in mount_ids):
+        raise ValueError("invalid active mount")
+    for a in book["livestock"]:
+        if (not isinstance(a, dict) or any(type(a.get(k)) is not int for k in ("id", "born", "fedAt", "mood"))
+                or not 0 <= a["id"] < book["next"] or a["id"] in ids
+                or a.get("kind") not in livestock_kinds
+                or not short_str(a.get("name"))
+                or not 0 <= a["born"] < 8640000000000000 or not 0 <= a["fedAt"] < 8640000000000000
+                or not 0 <= a["mood"] <= 100):
+            raise ValueError("invalid livestock")
+        ids.add(a["id"])
+
+
 def validate_world(data, previous):
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (2, 3):
         raise ValueError("unknown world version")
@@ -1079,6 +1119,18 @@ def validate_world(data, previous):
                        for row in rows for k in keys)
                 or any(bed["kind"] >= 40 for bed in data["beds"])):
             raise ValueError("invalid continent")
+        if "scars" in data:
+            scars = data["scars"]
+            if (not isinstance(scars, list) or len(scars) > 256
+                    or any(not isinstance(row, list) or len(row) != 4
+                           or any(type(v) is not int for v in row)
+                           or not 0 <= row[0] < cells or not 0 <= row[1] <= 6
+                           or not 0 <= row[2] < 8640000000000000 or not 1 <= row[3] <= 3
+                           for row in scars)
+                    or len({row[0] for row in scars}) != len(scars)):
+                raise ValueError("invalid terrain scars")
+    if "animals" in data:
+        validate_animals(data["animals"])
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     if len(encoded.encode()) > (524288 if modern else 65536):
         raise ValueError("oversized world snapshot")

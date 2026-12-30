@@ -38,7 +38,7 @@ export function validEvents(w:World,map:Network){
   const active=(e:Incident)=>story(e)&&number(e.phase)&&e.phase<4&&number(e.due)&&e.due>w.time&&e.due<=e.end&&
     e.start<=e.end&&e.due>=e.start&&[1,2].includes(e.strength)&&number(e.help)&&e.help<=1&&list(e.crew,3)&&e.crew.every(d=>duty(d))&&
     (e.considered===undefined||typeof e.considered==='boolean')&&
-    (e.kind!=='pests'||number(e.plot)&&e.plot<w.beds.length)&&
+    (e.kind!=='pests'&&e.kind!=='boar_raid'||number(e.plot)&&e.plot<w.beds.length)&&
     (!['closure','repair'].includes(e.kind)||number(e.link)&&e.link<map.links.length&&!map.links[e.link].sea&&
       (e.kind!=='closure'||(b.routes?.[e.link]??map.links[e.link].route).includes(e.p)))
   const report=(r:Report)=>validReport(r,b.serial,map.towns.length)

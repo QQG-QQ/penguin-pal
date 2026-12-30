@@ -14,6 +14,7 @@ export type Habitat=keyof typeof color
 export interface Cell {
   x:number;y:number;height:number;temperature:number;moisture:number;cover:number
   human?:number;farm?:boolean;recovery?:number;stopover?:boolean;flowers?:boolean
+  disturbed?:boolean;browse?:boolean
   habitat:Habitat;kind:Terrain;depth:number;precipitation:number;groundwater:number
 }
 export const inside=(x:number,y:number)=>x>=0&&y>=0&&x<cols&&y<rows

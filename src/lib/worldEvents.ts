@@ -1,21 +1,23 @@
 import {file} from './worldLaw'
 import {localNews} from './worldKnowledge'
 import {transportHour} from './worldTransit'
-import {adjust,firm,office,record,transfer} from './worldLedger'
+import {adjust,districtTitles,firm,office,record,transfer} from './worldLedger'
 import type {World} from './companionWorld'
 import {calendar,dayLength,rains} from './worldCalendar'
 import {civilization,openLand} from './worldCivilization'
 import {rules} from './worldClimate'
 import {blocked,catalog,defaultSettings,disaster,eventRegion,hourMs,marin,regionNames,resumeDuties,
   type EventBook,type Incident,type Kind,type Story} from './worldEventData'
-import {arrived,disband,dispatch,finishReturns,patientHere,reliefSupplies,rememberCrew} from './worldEventPeople'
+import {arrived,disband,dispatch,finishReturns,isEveningEvent,isNightHour,isUrgentEvent,patientHere,reliefSupplies,rememberCrew,restNightCrew} from './worldEventPeople'
 import {candidates,coolKey,intensity,type Candidate} from './worldEventRules'
 import {distance,noise,path,terrain,wet} from './worldMap'
 import {relay,spread} from './worldNews'
 import {attendanceHour,locations,progressSociety,releaseRoad} from './worldSociety'
 import {experience} from './worldCommunity'
 import {discovery} from './worldTrades'
-import {service} from './worldTown'
+import {finishSite,service} from './worldTown'
+import {hatchChick} from './worldAnimals'
+import {evolveScars,healRoadCrater,plantRegrowthSaplings,recordDisasterScar} from './worldTerrain'
 
 function nextHour(at:number){
   const next=new Date(at).setMinutes(60,0,0)
@@ -96,7 +98,10 @@ function start(w:World,e:Incident){
   if(grid&&(kind==='fire'||kind==='typhoon'||kind==='flood'))grid.houses=Math.min(100,grid.houses+14*strength)
   if(grid&&grid.houses>=95)grid.power=grid.signal=false
   if(loss)b.habitat[i]=Math.min(95,b.habitat[i]+loss*strength)
-  if(loss||kind==='closure'||kind==='birds'||kind==='bloom')b.revision++
+  if(kind==='fire'||kind==='slide'||kind==='flood'||kind==='typhoon'||kind==='closure'){
+    recordDisasterScar(w,kind,e.p,strength)
+  }
+  if(loss||kind==='closure'||kind==='birds'||kind==='bloom'||kind==='migration'||kind==='rare_sighting')b.revision++
   dispatch(w,e)
 }
 function develop(w:World,e:Incident){
@@ -151,6 +156,7 @@ function outcome(w:World,e:Incident){
       stores(w,town,detour?-12:-5)
       road.detail=detour?'新绕行道路通车':'抢修后恢复通行'
       road.end=road.due=w.time
+      healRoadCrater(w,road.p)
       return road.detail
     }
     case 'closure':b.revision++;return e.detail.endsWith('通车')||e.detail.endsWith('通行')?e.detail:'险情消退，旧路恢复'
@@ -161,7 +167,9 @@ function outcome(w:World,e:Incident){
       enqueue(w,{kind:'regrowth',p:e.p,town:-1},e)
       return power?'巡护人员控制了损失，林地开始恢复':'受损栖息地进入恢复期'
     }
-    case 'regrowth':return b.habitat[eventRegion(e.p)]?'林地仍在逐步恢复':'林地已恢复'
+    case 'regrowth':
+      plantRegrowthSaplings(w,e.p)
+      return b.habitat[eventRegion(e.p)]?'林地仍在逐步恢复':'林地已恢复'
     case 'pests':{
       const bed=w.beds[plot]
       if(!bed?.planted||bed.planted>e.start)return '作物已经收完'
@@ -169,13 +177,32 @@ function outcome(w:World,e:Incident){
       bed.watered=0;bed.planted=Math.min(w.time,bed.planted+e.strength*hourMs)
       b.ranch.damage++;return '菜地需要重新浇水'
     }
-    case 'hatch':b.ranch.chicks++;return '牧场多了一只雏鸡'
+    case 'boar_raid':{
+      const bed=w.beds[plot]
+      if(!bed?.planted||bed.planted>e.start)return '野猪扑了个空，自行退回林间'
+      if(power)return '顺利将野猪引回山林，农田安然无恙'
+      bed.watered=0;bed.planted=Math.min(w.time,bed.planted+2*e.strength*hourMs)
+      b.ranch.damage++;return '野猪拱翻了部分菜畦，补种林木可减少下山觅食'
+    }
+    case 'migration':{
+      const patch=s.civic?.basins?.[eventRegion(e.p)]
+      if(patch)patch.game=Math.min(38,(patch.game??8)+1)
+      return (e.detail||'兽群')+'顺着水草安然过境'
+    }
+    case 'rare_sighting':{
+      const reg=eventRegion(e.p)
+      if((b.habitat[reg]??0)===0)s.protectedDays=Math.min(s.day,s.protectedDays+1)
+      return (e.detail||'珍稀动物')+'在良好栖息地短暂停留后隐入荒野'
+    }
+    case 'hatch':b.ranch.chicks++;hatchChick(w);return '牧场多了一只雏鸡'
     case 'wedding':case 'reunion':{
       const [a,d]=e.people,i=s.registry!.rows.findIndex(r=>r[0]===a)
       if(![a,d].every(key=>arrived(w,e).some(m=>m.key===key)))return '没能聚齐，改日再约'
       if(kind==='wedding')b.bonds.push([a,d])
       if(i>=0&&i<s.bonds.length)s.bonds[i]=Math.min(1000,s.bonds[i]+8)
-      return kind==='wedding'?'两人结为伴侣':'一起度过了下午'
+      const h=calendar(w).hour
+      const period=h<12?'上午':h<18?'下午':h<20?'傍晚':'夜晚'
+      return kind==='wedding'?'两人结为伴侣':'一起度过了'+period
     }
     case 'care':case 'rescue':{
       if(!power)return '人手不足，居民自行避险'
@@ -184,10 +211,22 @@ function outcome(w:World,e:Incident){
       if(patient)patient[5]=Math.max(s.day,patient[5]-power)
       return patient?'伤病居民得到照料':kind==='rescue'?'应急物资已送达':'在原址没有见到病人'
     }
-    case 'build':
-      if(c.city?.site!==plot)return '原有施工计划已经变更'
-      c.city.progress=Math.min(99,c.city.progress+power*4)
-      return e.detail+(power?'工程提前推进':'按原计划施工')
+    case 'build':{
+      const city=c.city
+      if(!city||city.site!==plot)return '原有施工计划已经变更'
+      if(!power)return '未能到场协助，'+e.detail+'按原计划施工（当前 '+city.progress+'%）'
+      const gain=power*4,before=city.levels.length,map=civilization(w.seed)
+      city.progress+=gain
+      const done=finishSite(map.layout.districts[town],city)
+      if(done){
+        if(s.civic){
+          record(s.civic,town,done)
+          if(city.levels.length>before)districtTitles(s.civic,map,town,before)
+        }
+        return '协助'+e.detail+'施工，直接'+done
+      }
+      return '协助'+e.detail+'施工，进度 +'+gain+'%（当前 '+city.progress+'%）'
+    }
     case 'shortage':return relief(w,e,power)
     case 'dispute':{
       if(power)return '双方达成和解'
@@ -215,7 +254,7 @@ function invalid(w:World,e:Incident){
   if(kind==='repair'&&!w.events!.active.some(a=>a.id===e.cause&&a.kind==='closure'))return true
   if(catalog[kind].scope==='town'&&kind!=='drought'&&kind!=='care'&&disaster(w.events,town)==='洪水')return true
   if(kind==='build'&&s.counts[town].city?.site!==e.plot)return true
-  if(kind==='pests'&&(!w.beds[e.plot]?.planted||w.beds[e.plot].planted>e.start))return true
+  if((kind==='pests'||kind==='boar_raid')&&(!w.beds[e.plot]?.planted||w.beds[e.plot].planted>e.start))return true
   if(kind==='wedding'||kind==='reunion'||kind==='opening'||kind==='care'||kind==='research')
     return e.people.some(id=>!s.registry!.rows.some(r=>r[0]===id&&r[3]===town&&r[5]>=0&&
       (kind==='care'?r[5]>s.day:r[5]<=s.day)))
@@ -236,7 +275,7 @@ function archive(w:World,e:Incident){
 function close(w:World,e:Incident,cancel:boolean){
   const b=w.events!
   e.detail=cancel?'条件改变，活动中止':outcome(w,e)
-  if(e.kind==='birds'||e.kind==='bloom')b.revision++
+  if(e.kind==='birds'||e.kind==='bloom'||e.kind==='migration'||e.kind==='rare_sighting')b.revision++
   if(cancel&&e.kind==='opening')b.cool[coolKey(e.kind,e.p,e.town)]=w.time+24*hourMs
   if(e.kind==='closure'&&e.phase>0){
     resumeDuties(b,e.p,w.time)
@@ -281,8 +320,14 @@ function hourly(w:World,personal:boolean){
   if(b.returns.length)finishReturns(w)
   if(b.suggestion&&b.suggestion.until<=w.time)delete b.suggestion
   for(const e of b.active.slice())if(invalid(w,e))close(w,e,true)
+  for(const e of b.active){
+    if(e.phase<1||e.phase>3||isUrgentEvent(e.kind))continue
+    if(isNightHour(hour,isEveningEvent(e.kind)))restNightCrew(w,e)
+    else if(!e.crew.length&&(hour===7||hour===13||hour===19&&isEveningEvent(e.kind)))dispatch(w,e)
+  }
   if(hour===0){
     recover(w)
+    evolveScars(w)
     for(const e of b.active.slice())if(e.kind==='regrowth'&&!b.habitat[eventRegion(e.p)])close(w,e,false)
   }
   if(w.society.civic){

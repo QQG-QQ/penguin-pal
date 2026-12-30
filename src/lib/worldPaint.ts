@@ -27,7 +27,10 @@ import {X,Y,cascade,ledge,stall,undergrowth,uniform,type Brush} from './worldSce
 import {wildlife} from './worldFauna'
 import {caveLayer,hillside} from './worldMountains'
 import {paintRoom,roomView,type RoomCamera} from './worldRooms'
-import {atlasPainter,atlasWest,atlasWidth} from './worldAtlas'
+import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth} from './worldAtlas'
+import {activeMount,companionPets,isAdultLivestock,type TamedAnimal} from './worldAnimals'
+import {dayLength as worldDayMs} from './worldCalendar'
+import {saplingStage,scarKinds,scarMap,type TerrainScar} from './worldTerrain'
 import {detailZoom,projection,scaleFor,unit,worldWidth as width,worldHeight as height} from './worldCamera'
 export {scaleFor} from './worldCamera'
 
@@ -133,7 +136,71 @@ function wild(r:Brush,c:Cell,p:number,tone:string[],n:number){
     }
   }else tree(r,x,y,tone,n)
 }
-type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>}
+type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>;scars:Map<number,TerrainScar>}
+function drawScarFloor(r:Brush,p:number,scar:TerrainScar,now:number){
+  const [,kind,at,level]=scar,u=xOf(p)*unit,v=Y(p)-12,cx=u+12,cy=v+12
+  if(kind===scarKinds.pit){
+    const rx=7+level*2,ry=5+level
+    oval(r,cx,cy+1,rx+2,ry+2,'#8d7c68')
+    oval(r,cx,cy,rx,ry,'#4c4648')
+    oval(r,cx,cy+1,Math.max(4,rx-3),Math.max(3,ry-2),'#242229')
+    if(level>=2)oval(r,cx+1,cy+2,Math.max(2,rx-5),Math.max(2,ry-3),'#131218')
+    r(cx-rx-1,cy+ry-2,5,3,'#9f958a');r(cx-rx,cy+ry-3,3,2,'#c7beb0')
+    r(cx+rx-3,cy-ry+1,4,3,'#887c73')
+    if(level>=2){r(cx+rx-2,cy-ry-2,2,7,wood);r(cx+rx-5,cy-ry-1,6,2,'#c6935a')}
+  }else if(kind===scarKinds.scorch){
+    const days=(now-at)/worldDayMs
+    oval(r,cx,cy,11,8,'#3a302d99')
+    oval(r,cx-2,cy+1,7,5,'#251f1fc4')
+    r(cx+3,cy-3,4,2,'#6c625c');r(cx-6,cy+2,4,2,'#58504b')
+    if(days>10){r(cx-4,cy-2,2,4,'#6da847');r(cx+4,cy+1,2,3,'#84be55')}
+  }else if(kind===scarKinds.slide){
+    oval(r,cx,cy,11,7,'#9c7952cc')
+    r(cx-8,cy-3,15,4,'#7a593c99');r(cx-5,cy+1,13,3,'#b69267')
+    stone(r,cx-5,cy-1);stone(r,cx+4,cy+2)
+    if(level>=2)stone(r,cx,cy-4)
+  }else if(kind===scarKinds.flood){
+    oval(r,cx,cy,11,7,'#685a47aa')
+    oval(r,cx+1,cy+1,7,4,'#539ab5cc')
+    r(cx-2,cy,5,1,'#c6f5ffaa')
+    r(cx-6,cy-2,7,2,'#7c5b3f')
+  }else if(kind===scarKinds.crater){
+    oval(r,cx,cy,9,6,'#67503dcc')
+    oval(r,cx,cy+1,6,4,'#342824dd')
+    r(cx-7,cy-2,3,2,'#9c8875');r(cx+5,cy+2,4,2,'#8d7c6a')
+  }else if(kind===scarKinds.sapling){
+    oval(r,cx,cy+2,5,3,'#7c5438aa')
+  }
+}
+function drawScarObject(r:Brush,p:number,scar:TerrainScar,now:number,tone:string[]){
+  const [,kind,at]=scar,x=X(p),y=Y(p),days=(now-at)/worldDayMs
+  if(kind===scarKinds.stump){
+    oval(r,x,y+2,7,3,'#50392d66')
+    r(x-3,y-5,7,7,wood);r(x-2,y-6,5,2,'#e8c68e');r(x-1,y-5,3,1,'#b78652')
+    if(days<2){
+      r(x+5,y-2,13,5,ink);r(x+6,y-1,11,3,wood);r(x+7,y-1,9,1,'#b4784b')
+      r(x+17,y-2,3,5,'#e8c68e')
+      oval(r,x+16,y-4,5,3,tone[4]??'#529b58');oval(r,x+13,y-3,4,2,tone[5]??'#73b65e')
+    }
+  }else if(kind===scarKinds.sapling){
+    const stage=saplingStage(at,now)
+    if(stage===0){
+      r(x-1,y-5,2,6,'#6c8d3f');r(x-3,y-6,3,2,'#8fd14f');r(x+1,y-7,3,2,'#a7e062')
+      r(x+3,y-4,1,5,wood)
+    }else if(stage===1){
+      r(x-1,y-10,3,11,wood)
+      oval(r,x,y-11,6,5,tone[4]??'#4e9752');oval(r,x-1,y-13,4,3,tone[5]??'#7bc45d')
+    }else if(stage===2){
+      r(x-2,y-15,4,16,wood)
+      oval(r,x,y-15,9,7,tone[3]??'#3b7c4a');oval(r,x,y-19,7,5,tone[4]??'#54a357');oval(r,x-1,y-21,5,3,tone[5]??'#80c862')
+    }else{
+      r(x-2,y-18,5,19,wood)
+      oval(r,x,y-19,12,8,tone[3]??'#357245');oval(r,x,y-24,9,6,tone[4]??'#4d9852');oval(r,x-1,y-26,6,4,tone[5]??'#7ec361')
+    }
+  }else if(kind===scarKinds.scorch){
+    r(x-2,y-8,5,9,'#2f292b');r(x-1,y-9,3,2,'#4d4446')
+  }
+}
 function ground(r:Brush,p:number,view:TerrainView){
   const {w,season,read,detours}=view
   const tone=terrainColors[season](p)
@@ -180,6 +247,8 @@ function ground(r:Brush,p:number,view:TerrainView){
     }
     if(!paved){r(u+5+n*9,v+6,5,3,'#d6ad65');r(u+6,v+16*n,6,2,'#ffe0a0')}
   }
+  const scar=view.scars.get(p)
+  if(scar)drawScarFloor(r,p,scar,w.time)
   if(!wet(kind))return
   r(u,v,24,24,tone[7])
   if(sea(x,y)){
@@ -359,11 +428,16 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
       }
       const land=locality(civilization(w.seed),w.society.counts,cell,w.built)
       if(land.lot||land.farm||detours.has(tile(x,y))||view.yards.has(tile(x,y)))continue
-      const patch=w.society.civic?.basins?.[affected]
-      if(patch&&!cell.depth&&n<.29)forestFloor(r,tile(x,y),patch,n,season)
-      if(land.density>.015&&verge(r,w,tile(x,y),season,n))continue
-      if(vegetation(r,cell,n))continue
       const p=tile(x,y)
+      const scar=view.scars.get(p)
+      if(scar){
+        drawScarObject(r,p,scar,w.time,terrainColors[season](p))
+        continue
+      }
+      const patch=w.society.civic?.basins?.[affected]
+      if(patch&&!cell.depth&&n<.29)forestFloor(r,p,patch,n,season)
+      if(land.density>.015&&verge(r,w,p,season,n))continue
+      if(vegetation(r,cell,n))continue
       if((x===0||y===0||x===cols-1||y===rows-1)&&cell.kind==='rock'){
         const neighbor=read(x===0?1:x===cols-1?x-1:x,y===0?1:y===rows-1?y-1:y)
         if(neighbor.kind==='tree'||n<.08)wild(r,{...cell,kind:neighbor.kind},p,terrainColors[season](p),n)
@@ -399,7 +473,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
   let detours=new Set<number>()
   const yards=new Set<number>()
   const r=brush(ctx)
-  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined
+  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined,scars=new Map<number,TerrainScar>()
   return (w:World,cam:Camera,left:number,top:number,t:number)=>{
     const size=scaleFor(ctx.canvas,cam.zoom)
     if(cam.zoom<detailZoom){
@@ -408,12 +482,13 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
       ctx.resetTransform()
       ctx.fillStyle='#162f3a';ctx.fillRect(0,0,ctx.canvas.width,ctx.canvas.height)
       ctx.restore()
-      ctx.drawImage(atlas.terrain(w),atlasWest*unit,0,atlasWidth*unit,height)
+      ctx.drawImage(atlas.terrain(w),atlasWest*unit,atlasNorth*unit,atlasWidth*unit,atlasHeight*unit)
       return
     }
-    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(',')].join('/')
+    const scarKey=w.scars?.length?w.scars.reduce((acc,s)=>acc+s[1]+s[3]*10+(s[2]%997),w.scars.length*1000):0
+    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey].join('/')
     if(key!==revision||cam.climate!==climate){
-      blocks.clear();revision=key;climate=cam.climate
+      blocks.clear();revision=key;climate=cam.climate;scars=scarMap(w)
       detours=new Set(Object.values(w.events?.routes??{}).flat())
       yards.clear()
       for(let i=0;i<w.beds.length;i++)yards.add(fields[i])
@@ -431,7 +506,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
     const endY=Math.ceil((top+ctx.canvas.height/size)/side)
     for(let by=Math.floor(top/side);by<endY;by++)for(let bx=Math.floor(left/side);bx<endX;bx++){
       const id=bx+','+by
-      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards},bx,by)
+      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards,scars},bx,by)
       blocks.delete(id);blocks.set(id,block)
       if(blocks.size>28)blocks.delete(blocks.keys().next().value!)
       ctx.drawImage(block,bx*side,by*side)
@@ -636,6 +711,27 @@ function livestock(r:Brush,w:World,t:number){
     r(x,270,21,14,'#fff8d4');r(x+3,270,9,8,ink);r(x-4,267,9,12,wood)
     r(x+1,282,4,5,ink);r(x+16,282,4,5,ink)
   }
+  const herd=w.animals?.livestock??[]
+  for(const [i,a] of herd.entries()){
+    const adult=isAdultLivestock(a,w.time),s=adult?1:.75
+    const x=410+(i%5)*16+Math.cos(t/1150+i)*5,y=286+Math.floor(i/5)*13+Math.sin(t/920+i)*3
+    if(a.kind==='sheep'){
+      r(x,y,Math.round(14*s),Math.round(9*s),'#f8f4ea');r(x+2,y-2,Math.round(10*s),3,'#ffffff')
+      r(x-3,y+1,5,5,'#57463e');r(x+1,y+Math.round(8*s),2,4,ink);r(x+Math.round(10*s),y+Math.round(8*s),2,4,ink)
+    }else if(a.kind==='duck'||a.kind==='goose'){
+      const g=a.kind==='goose'
+      r(x,y,g?12:9,g?6:5,g?'#f8f8f5':'#d9f0e4');r(x+(g?9:6),y-(g?6:3),4,g?7:4,g?'#ffffff':'#2b7556')
+      r(x+(g?12:10),y-(g?5:2),3,2,'#e89a38')
+    }else if(a.kind==='pig'){
+      r(x,y,Math.round(13*s),Math.round(8*s),'#f3b1b8');r(x+Math.round(11*s),y+2,4,4,'#e38b96')
+      r(x+1,y+Math.round(7*s),2,3,'#9c636a');r(x+Math.round(9*s),y+Math.round(7*s),2,3,'#9c636a')
+    }else if(a.kind==='goat'){
+      r(x,y,Math.round(13*s),Math.round(8*s),'#e7dfd2');r(x+Math.round(10*s),y-4,5,6,'#e7dfd2')
+      r(x+Math.round(11*s),y-7,3,3,'#6b5e55');r(x+1,y+Math.round(7*s),2,4,ink);r(x+Math.round(9*s),y+Math.round(7*s),2,4,ink)
+    }else if(a.kind==='rabbit'){
+      r(x,y+2,Math.round(8*s),Math.round(5*s),'#f7f3eb');r(x+5,y-3,2,5,'#f7f3eb');r(x+7,y-3,2,5,'#e9b7ba')
+    }
+  }
   if(w.village>=12)projectModel(draw,fromVillage(4*34+7),'谷物风车',t,calendar(w).night)
   for(let j=0;j<30;j++){
     const v=(j*97+Math.floor(t/100))%(23*unit),u=480+j*39%150
@@ -723,6 +819,22 @@ function incidentScene(r:Brush,kind:Kind,x:number,y:number,t:number){
       const u=x+Math.sin(j*317)*43,v=y+Math.cos(j*13)*29
       r(u,v-3,2,5,'#477636');r(u-2,v-6,6,4,kind==='bloom'?j%2?'#f29ec4':'#ffe477':kind==='pests'?ink:'#94d46c')
     }
+  }else if(kind==='migration'){
+    const shift=(t/45)%140-70
+    for(let j=-2;j<=2;j++){
+      const u=x+shift+j*17,v=y+j*7+Math.sin(t/200+j)*2
+      r(u-6,v-5,12,6,'#8d5b3a');r(u+4,v-9,4,5,'#8d5b3a');r(u-4,v+1,2,4,ink);r(u+3,v+1,2,4,ink)
+    }
+  }else if(kind==='rare_sighting'){
+    for(let j=0;j<8;j++){
+      const ang=t/900+j*Math.PI/4,u=x+Math.cos(ang)*22,v=y-10+Math.sin(ang)*11
+      r(u,v,3,3,j%2?'#fff6b3':'#98f0d8')
+    }
+  }else if(kind==='boar_raid'){
+    for(let j=-1;j<=1;j++){
+      const u=x+j*18+Math.sin(t/240+j)*5,v=y+j*5
+      r(u-6,v-4,12,7,'#5c3d32');r(u+5,v-2,4,4,'#d99b88');r(u-4,v+3,2,3,ink);r(u+3,v+3,2,3,ink)
+    }
   }
 }
 function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof groundCache>){
@@ -764,6 +876,16 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
     }
   }
   if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
+  const mount=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'?activeMount(w):undefined
+  const buddies=!air&&!seat?companionPets(w):[]
+  for(const [idx,petBuddy] of buddies.entries()){
+    drawPetBuddy(r,petBuddy,x-18-idx*15+Math.sin(t/420+idx)*2,y+4+idx*3,t)
+  }
+  if(mount&&walking){
+    const bob=Math.sin(t/120)*1.5
+    drawMount(r,mount,x,y+bob)
+    return {x,y:y-8+bob,walking:false}
+  }
   if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营')||footPosition(w).rest==='扎营过夜')){
     for(let j=0;j<17;j++){
       r(x-45+j,y-2*j,49-2*j,3,'#654639')
@@ -820,6 +942,44 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
     const dy=Math.round(Math.sin(t/350)*2)
     for(let j=0;j<4;j++)r(x-6+j*2,y-51+j*2+dy,12-j*4,2,'#fff9d5')
   }
+}
+function drawPetBuddy(r:Brush,pet:TamedAnimal,bx:number,by:number,t:number){
+  const palette:Partial<Record<TamedAnimal['kind'],string>>={
+    fox:'#d96c38',arctic_fox:'#f4f6f8',fennec:'#e4bc82',cat:'#e8a852',dog:'#d28f44',
+    hare:'#f6f4ef',squirrel:'#b0683a',red_panda:'#c94c2c',panda:'#f7f6ee',otter:'#6f4e37',
+    hedgehog:'#785c49',duck:'#4a8b68',owl:'#f3f5f8',parrot:'#e0473a',seal:'#7c8f9c',turtle:'#4f8c4f'
+  }
+  const body=palette[pet.kind]??'#d96c38'
+  const fly=pet.kind==='owl'||pet.kind==='parrot'?Math.sin(t/180)*3-8:0
+  oval(r,bx,by+4,6,3,'#3c2b2244')
+  r(bx-5,by-3+fly,10,6,body);r(bx+3,by-6+fly,5,5,body)
+  if(pet.kind==='panda'){r(bx-5,by-3,3,6,ink);r(bx+2,by-3,3,6,ink);r(bx+4,by-8,2,2,ink)}
+  else if(pet.kind==='parrot'){r(bx-6,by-2+fly,5,4,'#2d82d1');r(bx+8,by-5+fly,3,2,'#f6c445')}
+  else if(pet.kind==='turtle'){r(bx-5,by-4,10,5,'#35693c');r(bx-3,by-3,6,3,'#78b352')}
+  else if(pet.kind==='hedgehog'){for(let j=-4;j<=3;j+=2)r(bx+j,by-5,1,3,ink)}
+  else if(pet.kind==='fox'||pet.kind==='red_panda'||pet.kind==='squirrel'){
+    r(bx-9,by-4,5,4,pet.kind==='red_panda'?'#3b2824':'#fff3df');r(bx+5,by-8,2,3,body)
+  }else if(pet.kind!=='seal'&&pet.kind!=='duck'&&pet.kind!=='owl'){
+    r(bx+5,by-8-(pet.kind==='hare'||pet.kind==='fennec'?2:0),2,pet.kind==='hare'||pet.kind==='fennec'?5:3,body)
+  }
+}
+function drawMount(r:Brush,mount:TamedAnimal,x:number,y:number){
+  const coats:Partial<Record<TamedAnimal['kind'],string>>={
+    horse:'#9c5634',deer:'#a86d42',reindeer:'#bfa993',camel:'#d6a76c',
+    goat:'#d8d5cc',alpaca:'#f5eee0',yak:'#423532'
+  }
+  const coat=coats[mount.kind]??'#a86d42'
+  oval(r,x,y+8,14,5,'#3c2b2244')
+  r(x-11,y-4,22,10,coat);r(x+8,y-12,7,10,coat)
+  if(mount.kind==='horse'){r(x+6,y-12,3,7,'#3d251d');r(x-15,y-3,4,8,'#3d251d')}
+  else if(mount.kind==='camel'){r(x-8,y-8,6,5,coat);r(x-1,y-8,6,5,coat)}
+  else if(mount.kind==='alpaca'){r(x+7,y-16,6,8,coat);r(x+8,y-19,2,3,coat);r(x+11,y-19,2,3,coat)}
+  else if(mount.kind==='yak'){r(x-12,y-5,24,11,coat);r(x+7,y-15,3,3,'#efe6cf');r(x+13,y-15,3,3,'#efe6cf')}
+  else if(mount.kind==='deer'||mount.kind==='reindeer'){
+    const horn=mount.kind==='reindeer'?'#e7dcc8':'#6b452c'
+    r(x+10,y-17,2,6,horn);r(x+13,y-16,4,2,horn)
+  }else{r(x+9,y-14,5,2,'#5d554f');r(x+13,y-13,2,3,'#5d554f')}
+  r(x-9,y+5,3,6,ink);r(x+7,y+5,3,6,ink)
 }
 function sprite(w:World,walking:boolean,left:boolean,t:number){
   const frame=Math.floor(t/150)

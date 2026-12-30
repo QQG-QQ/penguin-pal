@@ -1,5 +1,5 @@
 import type {World} from './companionWorld'
-import {atlasWest,atlasWidth} from './worldAtlas'
+import {atlasHeight,atlasNorth,atlasWest,atlasWidth} from './worldAtlas'
 import {hitsBuilding} from './worldBuildings'
 import {civilization} from './worldCivilization'
 import {habitats,type Place} from './worldInteriors'
@@ -11,13 +11,13 @@ type Viewport=Pick<HTMLCanvasElement,'clientWidth'|'clientHeight'>
 type Point={x:number;y:number}
 type Frame=Point&{zoom:number}
 export const unit=24,worldWidth=cols*unit,worldHeight=rows*unit
-export const panorama={x:(atlasWest+atlasWidth/2)/cols,y:.5,zoom:0}
+export const panorama={x:(atlasWest+atlasWidth/2)/cols,y:(atlasNorth+atlasHeight/2)/rows,zoom:0}
 export const detailZoom=.65,maxZoom=2.5
 
 // Zero keeps the atlas fitted when the window, sidebar or fullscreen state changes.
 export function scaleFor(canvas:Viewport,zoom:number){
   const {clientWidth:w,clientHeight:h}=canvas
-  if(!zoom)return Math.max(1/atlasWidth,Math.min((w-28)/atlasWidth,(h-202)/rows))/unit
+  if(!zoom)return Math.max(1/atlasWidth,Math.min((w-28)/atlasWidth,(h-202)/atlasHeight))/unit
   return Math.max(.8,Math.min(w/600,h/456))*zoom
 }
 export function projection(canvas:Viewport,cam:Frame){

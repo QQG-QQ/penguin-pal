@@ -4,9 +4,9 @@ import type {World} from '../lib/companionWorld'
 import type {Feedback} from '../lib/worldLife'
 import {civilization} from '../lib/worldCivilization'
 import {catalog,medium,eventRegion,kinds,phases,regionNames,responses,type Response,type Settings,type Story} from '../lib/worldEventData'
-import {participants} from '../lib/worldEventPeople'
+import {isNightHour,isUrgentEvent,participants} from '../lib/worldEventPeople'
 import {personName} from '../lib/worldPopulation'
-import {timeLabel} from '../lib/worldCalendar'
+import {calendar,timeLabel} from '../lib/worldCalendar'
 
 const props=defineProps<{world:World;enabled:boolean}>()
 const emit=defineEmits<{look:[p:number];send:[message:Feedback]}>()
@@ -17,6 +17,7 @@ const levels=['平静','日常','活跃'],risks=['关闭','适中','较强']
 const settings=[['density','世界节奏'],['disaster','自然灾害'],['conflict','社会冲突'],['setback','其他不利事件']] as const
 const active=computed(()=>book.value?.active.filter(matches)??[])
 const history=computed(()=>book.value?.history.filter(matches)??[])
+const night=computed(()=>isNightHour(calendar(props.world).hour))
 const debug=import.meta.env.DEV
 function matches(e:{p:number}){return region.value<0||eventRegion(e.p)===region.value}
 function date(at:number){const d=new Date(at);return (d.getMonth()+1)+'月'+d.getDate()+'日 '+timeLabel(at)}
@@ -24,7 +25,7 @@ function place(e:Story){return townNames.value[e.town]??regionNames[eventRegion(
 function origin(id:number){
   const b=book.value!
   const story=b.active.find(e=>e.id===id)??b.history.find(e=>e.id===id)
-  return story?catalog[story.kind].name:'较早的事件 #'+id
+  return story?catalog[story.kind].name:'此前的事件'
 }
 function set(key:keyof Settings,value:number){
   emit('send',{seed:props.world.seed,kind:'settings',settings:{...book.value!.settings,[key]:value}})
@@ -77,6 +78,7 @@ function suggest(id:number,action:Response){
         <p v-if="e.detail">{{e.detail}}</p>
         <small v-if="e.cause">起因 · {{origin(e.cause)}}</small>
         <small v-for="d in e.crew" :key="d.key">{{personName(d.key)}} · {{d.role}} · {{d.task}}</small>
+        <small v-if="!e.crew.length&&e.phase>0&&night&&!isUrgentEvent(e.kind)&&['build','repair','research','care','shortage'].includes(e.kind)">夜间休工，天亮后继续</small>
         <small v-if="e.choice">企鹅选择了{{e.choice}}</small>
         <small>{{e.phase?'预计至 '+date(e.end):'预计 '+date(e.start)+' 开始'}}</small>
       </div>

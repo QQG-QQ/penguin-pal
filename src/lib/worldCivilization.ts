@@ -235,31 +235,58 @@ export function districtTown(map:Network,region:number){
 }
 export function livingHabitat(seed:number,read:Sample){
   const net=civilization(seed)
-  let day=-1,revision=-1,animals:ReturnType<typeof ecology>
+  let day=-1,revision=-1,scarSig='',animals:ReturnType<typeof ecology>
   return (w:World,bounds:number[])=>{
-    if(w.society.day!==day||revision!==(w.events?.revision??0)){
+    const scars=w.scars??[]
+    const nextScarSig=scars.length?scars.length+':'+scars[0][0]+':'+scars[scars.length-1][0]+':'+scars[scars.length-1][1]:''
+    if(w.society.day!==day||revision!==(w.events?.revision??0)||scarSig!==nextScarSig){
       revision=w.events?.revision??0
       day=w.society.day
+      scarSig=nextScarSig
       const {counts,protectedDays}=w.society
       const recovery=unitInterval(protectedDays/45)*rules.economy.conservation
-      const feeding=w.events?.active.filter(e=>e.phase>0&&(e.kind==='birds'||e.kind==='bloom'))
+      const feeding=w.events?.active.filter(e=>e.phase>0&&(e.kind==='birds'||e.kind==='bloom'||e.kind==='migration'||e.kind==='rare_sighting'))
         .map(e=>({...eventPoint(e.p),kind:e.kind}))??[]
+      const scarBuckets=new Map<number,[number,number,number][]>()
+      for(const [p,kind] of scars){
+        const sx=xOf(p),sy=yOf(p),bx=sx>>3,by=sy>>3
+        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+          const k=(by+dy)*128+(bx+dx)
+          const list=scarBuckets.get(k)
+          if(list)list.push([sx,sy,kind])
+          else scarBuckets.set(k,[[sx,sy,kind]])
+        }
+      }
+      const scarEffect=(x:number,y:number)=>{
+        const list=scarBuckets.get((y>>3)*128+(x>>3))
+        if(!list)return {disturbed:false,browse:false}
+        let disturbed=false,browse=false
+        for(const [sx,sy,kind] of list){
+          const d2=(x-sx)**2+(y-sy)**2
+          if(kind===1){if(d2<=25)browse=true}
+          else if((kind===0||kind===2||kind===3||kind===4||kind===6)&&d2<=16)disturbed=true
+        }
+        return {disturbed,browse}
+      }
       animals=ecology(seed,(x,y)=>{
         const c=read(x,y)
         const local=inside(x,y)
         const damage=w.events?.habitat[local?eventRegion(tile(x,y)):inMarin(x,y)?eventRegion(-1):-1]??0
         const site=feeding.find(p=>(x-p.x)**2+(y-p.y)**2<24**2)
-        const food=site?{flowers:site.kind==='bloom',stopover:site.kind==='birds'}:undefined
+        const food=site?{flowers:site.kind==='bloom',stopover:site.kind==='birds'||site.kind==='migration'}:undefined
+        const eventBoost=site&&(site.kind==='migration'||site.kind==='rare_sighting')?.32:0
         const root=1-damage/100
-        if(!local)return damage||food?{...c,...food,cover:c.cover*root,recovery:-damage/150}:c
+        if(!local)return damage||food?{...c,...food,cover:c.cover*root,recovery:-damage/150+eventBoost}:c
+        const {disturbed,browse}=scarEffect(x,y)
         const {density,farm,zone,index}=locality(net,counts,c,w.built)
         const r=w.society.civic?.regions[index],green=(r?.green??0)/100
         const pollution=(r?.pollution??0)/300
-        const gain=(zone===1?recovery:0)+green*.35-damage/150-pollution
+        const gain=(zone===1?recovery:0)+green*.35-damage/150-pollution+eventBoost+(browse?.22:0)-(disturbed?.55:0)
         const patch=w.society.civic?.basins?.[regionOf(tile(x,y))]
         const canopy=farm?.74:c.cover*(1-.75*density)+green*.25+(patch?(patch.plants[0]-35)/240:0)
         const depleted=patch?.game===undefined?0:Math.max(0,1-patch.game/12)*.45
-        return {...c,flowers:!!patch&&patch.plants[4]>=25&&c.cover>.25,...food,human:density*(1-green),farm,recovery:Math.max(-.9,gain-depleted),cover:unitInterval(canopy*root)}
+        return {...c,flowers:!!patch&&patch.plants[4]>=25&&c.cover>.25,...food,disturbed,browse,human:density*(1-green),farm,
+          recovery:Math.max(-.9,gain-depleted),cover:unitInterval(canopy*root*(disturbed?.45:1))}
       })
     }
     return animals(w,bounds)

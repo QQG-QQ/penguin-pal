@@ -1,4 +1,6 @@
 import {validCivic} from './worldCivicSave'
+import {validAnimals} from './worldAnimals'
+import {validScars} from './worldTerrain'
 import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
 export {worldMindSyncEnabled,setWorldMindSync} from './worldBridge'
 import {journeyInfo,validJourney} from './worldJourney'
@@ -24,6 +26,7 @@ export const channelName='penguin-pal-world-v1'
 export type Feedback={seed:number;kind:'governance';mode:0|1|2}|{seed:number;kind:'settings';settings:Settings}|{seed:number;kind:'suggest';id:number;action:Response}
   |{seed:number;kind:'clock';field:ClockMode|'paused';value:number|boolean}
   |{seed:number;kind:'intent';mode:'company'|'direct'|'watch';act:RequestAction;start:number}
+  |{seed:number;kind:'mount';id?:number}
 export type Snapshot={canSuggest?:boolean;world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string;frozen?:boolean}
 const weatherKey=channelName+':weather'
 const birthdayKey=channelName+':birthday'
@@ -109,7 +112,7 @@ export function parseWorld(raw:string|null){
         if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
       }
     }
-    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society))return
+    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w))return
     initializeTowns(w.society,net)
     initializeCivic(w)
     return w
@@ -487,6 +490,11 @@ export function worldLife(receive?:(view:SyncView)=>void){
         if(!validIntent(intent))return
         w.intent=intent
       }
+    }else if(message.kind==='mount'){
+      if(!w.animals)return
+      if(message.id===undefined)delete w.animals.mount
+      else if(w.animals.tamed.some(t=>t.id===message.id&&t.role==='mount'))w.animals.mount=message.id
+      else return
     }else if(message.kind==='governance'&&w.society.civic&&[0,1,2].includes(message.mode)){
       w.society.civic.mode=message.mode
     }else if(message.kind==='settings'&&validSettings(message.settings)){

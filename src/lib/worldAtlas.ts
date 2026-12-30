@@ -11,17 +11,21 @@ import {tint} from './worldWilderness'
 import {cityTile} from './worldTown'
 import {location,type World} from './companionWorld'
 
-export const atlasWest=marin.x-16,atlasWidth=cols-atlasWest
+export const atlasWest=marin.x-16,atlasEast=cols+96,atlasNorth=-64,atlasSouth=rows+96
+export const atlasWidth=atlasEast-atlasWest,atlasHeight=atlasSouth-atlasNorth
 export const atlasX=(x:number)=>100*(x-atlasWest)/atlasWidth+'%'
+export const atlasY=(y:number)=>100*(y-atlasNorth)/atlasHeight+'%'
+export const inAtlas=(x:number,y:number)=>x>=atlasWest&&x<atlasEast&&y>=atlasNorth&&y<atlasSouth
 export const zoneColors=['#293749','#57996c','#829996','#f2d585','#ed9452','#b63941']
 export function settlementChart(w:World){
   const map=document.createElement('canvas'),net=civilization(w.seed)
-  map.width=atlasWidth;map.height=rows
+  map.width=atlasWidth;map.height=atlasHeight
   const c=map.getContext('2d')!
-  c.translate(-atlasWest,0)
-  for(let y=0;y<rows;y++)for(let x=atlasWest;x<cols;x++){
+  c.translate(-atlasWest,-atlasNorth)
+  for(let y=atlasNorth;y<atlasSouth;y++)for(let x=atlasWest;x<atlasEast;x++){
     const cell=environment(w.seed,x,y)
-    const zone=x<0?wilderness(cell):locality(net,w.society.counts,cell).zone
+    const inside=x>=0&&x<cols&&y>=0&&y<rows
+    const zone=!inside?wilderness(cell):locality(net,w.society.counts,cell).zone
     c.fillStyle=zoneColors[zone];c.fillRect(x,y,1,1)
     if(cell.kind==='water'){c.fillStyle='#1c5a9777';c.fillRect(x,y,1,1)}
   }
@@ -35,20 +39,26 @@ export function settlementChart(w:World){
   c.strokeRect(marin.x,marin.y,marin.width,marin.height)
   return map
 }
+function paintOuterCell(c:CanvasRenderingContext2D,seed:number,x:number,y:number,tints:string[]){
+  const cell=environment(seed,x,y)
+  const cx=Math.max(0,Math.min(cols-1,x)),cy=Math.max(0,Math.min(rows-1,y))
+  const edge=cy*cols+cx
+  const base=sea(cx,cy)?'#68b9c9':blendColor(edge,tints)
+  const dist=Math.max(x<0?-x:x>=cols?x-cols+1:0,y<0?-y:y>=rows?y-rows+1:0)
+  c.fillStyle=tint(base,color[cell.habitat],Math.min(1,dist/32));c.fillRect(x,y,1,1)
+  if(cell.kind==='water'){
+    c.fillStyle='rgba(22,57,115,'+cell.depth*.78+')';c.fillRect(x,y,1,1)
+  }
+  if(cell.height){c.fillStyle='rgba(31,46,55,'+cell.height*.027+')';c.fillRect(x,y,1,1)}
+}
 function chart(seed:number){
   const map=document.createElement('canvas')
-  map.width=atlasWidth;map.height=rows
+  map.width=atlasWidth;map.height=atlasHeight
   const c=map.getContext('2d')!,tints=regions.map(r=>r.tint)
-  c.translate(-atlasWest,0)
-  for(let y=0;y<rows;y++)for(let x=atlasWest;x<0;x++){
-    const cell=environment(seed,x,y)
-    const edge=y*cols
-    const base=sea(0,y)?'#68b9c9':blendColor(edge,tints)
-    c.fillStyle=tint(base,color[cell.habitat],Math.min(1,-x/32));c.fillRect(x,y,1,1)
-    if(cell.kind==='water'){
-      c.fillStyle='rgba(22,57,115,'+cell.depth*.78+')';c.fillRect(x,y,1,1)
-    }
-    if(cell.height){c.fillStyle='rgba(31,46,55,'+cell.height*.027+')';c.fillRect(x,y,1,1)}
+  c.translate(-atlasWest,-atlasNorth)
+  for(let y=atlasNorth;y<atlasSouth;y++)for(let x=atlasWest;x<atlasEast;x++){
+    if(x>=0&&x<cols&&y>=0&&y<rows)continue
+    paintOuterCell(c,seed,x,y,tints)
   }
   const net=civilization(seed)
   for(let p=0;p<cols*rows;p++){
@@ -82,10 +92,10 @@ function chart(seed:number){
 }
 function streetMap(w:World,base:HTMLCanvasElement){
   const sheet=document.createElement('canvas'),net=civilization(w.seed)
-  sheet.width=atlasWidth*3;sheet.height=rows*3
+  sheet.width=atlasWidth*3;sheet.height=atlasHeight*3
   const ctx=sheet.getContext('2d')!
   ctx.drawImage(base,0,0,sheet.width,sheet.height)
-  ctx.setTransform(1/8,0,0,1/8,-atlasWest*3,0)
+  ctx.setTransform(1/8,0,0,1/8,-atlasWest*3,-atlasNorth*3)
   for(const [town,district] of net.layout.districts.entries()){
     for(const [p,field] of district.arable){
       if(field>=w.society.counts[town].farms)continue
@@ -127,7 +137,7 @@ export function atlasPainter(){
     if(next!==seed){base=chart(next);seed=next;people=undefined;streets=undefined}
     return base
   }
-  function draw(canvas:HTMLCanvasElement,w:World,density=false,personal=false){
+  function draw(canvas:HTMLCanvasElement,w:World,density=false,personal=false,focus?:{x:number;y:number}){
     terrainMap(w.seed)
     if(density){
       const key=w.society.counts.map(c=>c.people).join()
@@ -137,12 +147,19 @@ export function atlasPainter(){
     ctx.setTransform(s,0,0,s,0,0)
     ctx.imageSmoothingEnabled=false
     ctx.drawImage(density&&people?people:base,0,0)
-    ctx.translate(-atlasWest,0)
+    ctx.translate(-atlasWest,-atlasNorth)
     ctx.lineJoin='round'
     drawTrip(ctx,w)
     if(!density)for(const [i,r] of regions.entries()){
       ctx.fillStyle=w.lands[i].visits?'#ffe7a6':'#37494c'
       ctx.fillRect(r.x-1.5,r.y-1.5,3,3)
+    }
+    if(!density&&w.scars?.length){
+      const scarColors=['#b58c5a','#86d964','#35333a','#2c2222','#b68755','#5898b8','#5c4637']
+      for(const [p,kind] of w.scars){
+        ctx.fillStyle=scarColors[kind]??'#5c4637'
+        ctx.fillRect(xOf(p)-1,yOf(p)-1,2.5,2.5)
+      }
     }
     for(const [i,t] of civilization(w.seed).towns.entries()){
       const radius=Math.max(2,Math.sqrt(w.society.counts[i].people)*.31)
@@ -158,12 +175,32 @@ export function atlasPainter(){
     if(personal){
       const seen=new Set(civic?.knowledge.cells)
       ctx.fillStyle='#253843'
-      for(let y=0;y<rows;y+=16)for(let x=Math.floor(atlasWest/16)*16;x<cols;x+=16)
-        if(!seen.has(square(x,y)))ctx.fillRect(x,y,16.2,16.2)
+      for(let y=Math.floor(atlasNorth/16)*16;y<atlasSouth;y+=16)
+        for(let x=Math.floor(atlasWest/16)*16;x<atlasEast;x+=16)
+          if(!seen.has(square(x,y)))ctx.fillRect(x,y,16.2,16.2)
     }
     const p=location(w).from,air=flight(w)
     ctx.beginPath();ctx.arc((air?.x??xOf(p))+.5,(air?.y??yOf(p))+.5,canvas.width<500?10:5,0,Math.PI*2)
     ctx.fillStyle='#f0523e';ctx.fill();ctx.strokeStyle='#fffce5';ctx.lineWidth=1.6;ctx.stroke()
+    if(focus){
+      const mini=canvas.width<500
+      if(inAtlas(focus.x,focus.y)){
+        const r=mini?16:10
+        ctx.strokeStyle='#fffce5';ctx.lineWidth=mini?3.5:2
+        ctx.strokeRect(focus.x-r,focus.y-r,r*2,r*2)
+        ctx.strokeStyle='#4bf2d0';ctx.lineWidth=mini?2:1.2
+        ctx.strokeRect(focus.x-r,focus.y-r,r*2,r*2)
+      }else{
+        const pad=mini?18:12
+        const cx=Math.max(atlasWest+pad,Math.min(atlasEast-pad,focus.x))
+        const cy=Math.max(atlasNorth+pad,Math.min(atlasSouth-pad,focus.y))
+        const angle=Math.atan2(focus.y-cy,focus.x-cx),len=mini?16:10
+        ctx.save();ctx.translate(cx,cy);ctx.rotate(angle)
+        ctx.beginPath();ctx.moveTo(len,0);ctx.lineTo(-len*.7,-len*.65);ctx.lineTo(-len*.7,len*.65);ctx.closePath()
+        ctx.fillStyle='#4bf2d0';ctx.fill();ctx.strokeStyle='#152c32';ctx.lineWidth=mini?2.5:1.5;ctx.stroke()
+        ctx.restore()
+      }
+    }
   }
   draw.terrain=(w:World)=>{
     const base=terrainMap(w.seed)

@@ -23,19 +23,33 @@ export function locals(w:World,town:number){
 }
 export function pair(w:World,people:LocalPerson[],marry:boolean){
   const s=w.society,b=w.events!,rows=s.registry!.rows
-  const adults=new Set(people.filter(a=>a.age>=rules.population.adult&&!a.sick).map(a=>a.key))
+  const ages=new Map(people.filter(a=>a.age>=rules.population.adult&&!a.sick).map(a=>[a.key,a.age]))
   for(const [i,bond] of s.bonds.entries()){
     const j=(i+1)%neighbors.length,[a,,,,pa]=rows[i],[c,,,,pc]=rows[j]
-    if(bond<(marry?60:8)||!adults.has(a)||!adults.has(c)||s.homes[i]!==s.homes[j])continue
-    if(marry&&(pa===c||pc===a||pa>=0&&pa===pc||b.bonds.some(p=>p.includes(a)||p.includes(c))))continue
+    const ageA=ages.get(a),ageC=ages.get(c)
+    if(bond<(marry?60:8)||ageA===undefined||ageC===undefined||s.homes[i]!==s.homes[j])continue
+    if(marry&&(Math.abs(ageA-ageC)>20||pa===c||pc===a||pa>=0&&pa===pc||b.bonds.some(p=>p.includes(a)||p.includes(c))))continue
     return [a,c]
   }
   return []
 }
 const roles:Partial<Record<Kind,string[]>>={
   rescue:['医生','草药师','护林员','救援员','警察'],care:['医生','草药师'],repair:['木匠','铁匠','矿工','工人'],
-  fire:['护林员','救援员','环保员'],birds:['护林员','科研员'],research:['科研员','研究员','测绘员','摄影师'],dispute:['调解员','律师','商人','教师'],
+  fire:['护林员','救援员','环保员'],birds:['护林员','科研员'],migration:['护林员','科研员'],
+  rare_sighting:['护林员','科研员','摄影师'],boar_raid:['护林员','农户','牧场主'],
+  research:['科研员','研究员','测绘员','摄影师'],dispute:['调解员','律师','商人','教师'],
   build:['木匠','铁匠','工人'],shortage:['商人','船长','采购员'],flood:['摆渡人','护林员','水利员'],drought:['农户','牧场主','农艺师','水利员']
+}
+const urgentKinds=new Set<Kind>(['fire','flood','rescue'])
+const eveningKinds=new Set<Kind>(['feast','reunion','market'])
+const heavyKinds=new Set<Kind>(['build','repair','fire','flood','rescue'])
+export function isUrgentEvent(kind:Kind){return urgentKinds.has(kind)}
+export function isEveningEvent(kind:Kind){return eveningKinds.has(kind)}
+export function isNightHour(hour:number,evening=false){return hour>=(evening?23:21)||hour<6}
+function shiftEnd(w:World,e:Incident){
+  if(urgentKinds.has(e.kind))return e.end
+  const cutoff=new Date(w.time).setHours(eveningKinds.has(e.kind)?23:21,0,0,0)
+  return Math.min(e.end,cutoff)
 }
 function response(e:Incident,a:LocalPerson){
   if(e.people.includes(a.key))return e.kind==='opening'?'开门迎客':e.kind==='wedding'?'参加婚礼':'赴约'
@@ -63,16 +77,18 @@ export function reliefSupplies(w:World,town:number,n:number){
 function assign(w:World,e:Incident,a:LocalPerson,target:number,task:string){
   const home=residentHome(w,e.town,a.key)
   if(home===undefined)return
+  const until=shiftEnd(w,e)
+  if(until<=w.time+1800000)return
   const route=approach(w,a,target)
   if(!route.length)return
   const speed=walkingSpeed(a.age,a.sick,calendar(w).sky),times=timesFor(w,route,speed)
   const out=times[times.length-1]
-  if(w.time+out>=e.end)return
+  if(w.time+out>=until)return
   const back=approach(w,{p:target,role:a.role},home)
   if(!back.length)return
   const hours=(out+walkDuration(civilization(w.seed),back,speed))/hourMs
   if(hours>12||hours>=4&&!reliefSupplies(w,e.town,Math.floor(hours/4)))return
-  e.crew.push({key:a.key,role:a.role,task,start:w.time,route,times,returnAt:e.end,back})
+  e.crew.push({key:a.key,role:a.role,task,start:w.time,route,times,returnAt:until,back})
 }
 function away(w:World,key:number){
   const b=w.society.civic
@@ -80,6 +96,8 @@ function away(w:World,key:number){
 }
 export function dispatch(w:World,e:Incident){
   if(e.town<0||!roles[e.kind]&&!e.people.length)return
+  const hour=calendar(w).hour
+  if(!urgentKinds.has(e.kind)&&isNightHour(hour,eveningKinds.has(e.kind)))return
   const map=civilization(w.seed),town=map.towns[e.town]
   const incident=e.kind==='repair'?w.events!.active.find(a=>a.id===e.cause):undefined
   let target=e.p
@@ -88,7 +106,9 @@ export function dispatch(w:World,e:Incident){
     target=road[road.indexOf(incident.p)+(map.links[incident.link].a===e.town?-1:1)]??town.p
   }
   const close=nearTown(map,target)===e.town,attendance=w.society.civic?.attendance
+  const heavy=heavyKinds.has(e.kind)
   const candidates=locals(w,e.town).filter(a=>(close||roles[e.kind]?.includes(a.role))&&!a.sick&&a.age>=rules.population.adult&&
+    (!heavy||a.age<rules.population.retire||e.people.includes(a.key))&&
     !away(w,a.key)&&!attendance?.rest.includes(a.key)&&!attendance?.trails.includes(a.key)&&
     !dutyAt(w.events,a.key,w.time)&&distance(a.p,target)<110)
   const known=w.society.registry!.rows.slice(0,neighbors.length)
@@ -147,11 +167,17 @@ export function disband(w:World,e:Incident){
   }
   e.crew=[]
 }
+export function restNightCrew(w:World,e:Incident){
+  if(urgentKinds.has(e.kind)||!e.crew.length)return
+  if(!isNightHour(calendar(w).hour,eveningKinds.has(e.kind))&&e.crew.every(d=>w.time<d.returnAt))return
+  if(rememberCrew(w,e)>0)e.help=1
+  disband(w,e)
+}
 export function rememberCrew(w:World,e:Incident){
   const book=w.events!,helpers=arrived(w,e).filter(d=>d.task!=='旁观')
   for(const d of helpers){
     book.service[d.key]=(book.service[d.key]??0)+1
-    if(!e.people.includes(d.key))e.people.push(d.key)
+    if(!e.people.includes(d.key)&&e.people.length<6)e.people.push(d.key)
   }
   const keys=Object.keys(book.service)
   for(const key of keys.slice(0,-96))delete book.service[Number(key)]

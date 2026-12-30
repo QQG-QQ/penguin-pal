@@ -13,10 +13,10 @@ function compile(name,deps,env={}){
 }
 const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
-  'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
+  'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
-  'worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
+  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
@@ -991,7 +991,7 @@ test('四季昼夜的生态重放覆盖八类动物，运动中始终符合水�
 test('热气球由企鹅自主决定，观察不写入，完整考察只记一次，重启、中断和非法进度处理',()=>{
   const w=createWorld(58,now,mind),{api}=setup()
   w.built.push('pier')
-  for(let n=0;n<480&&!w.job.survey;n++)advance(w,w.job.end,mind)
+  for(let n=0;n<960&&!w.job.survey;n++)advance(w,w.job.end,mind)
   assert.equal(w.job.survey,true)
   const start=w.job.start+(w.job.route.length-1)*(w.job.pace??stepMs)
   const point=t=>survey.flight({...w,time:start+(w.job.end-start)*t})
@@ -1010,7 +1010,7 @@ test('热气球由企鹅自主决定，观察不写入，完整考察只记一�
   for(const prop of [{surveys:-1},{tracks:[1]},{wild:['伪造']},{mapWidth:128},{job:{...w.job,surveyId:-1}},{job:{...w.job,act:'rest'}}])
     assert.equal(api.parseWorld(JSON.stringify({...w,...prop})),undefined)
   const cancelled=structuredClone(w)
-  advance(cancelled,new Date(w.time).setHours(3,0,0,0),mind)
+  advance(cancelled,Math.min(w.time-3600000,new Date(w.time).setHours(3,0,0,0)),mind)
   assert.equal(cancelled.surveys??0,0)
   advance(w,w.job.end,mind);advance(restored,restored.job.end,mind)
   assert.equal(w.surveys,1)
@@ -1805,4 +1805,142 @@ test('小世界高光排队、提交防丢、跨设备节流、离线合并与�
   })
   assert.equal(enrichedMind.preference.fish,2)
   assert.equal(mindOf(doc).preference,undefined)
+})
+
+test('居民大字库取名不重名且无编号后缀，非紧急施工按作息休工且不派高龄居民',()=>{
+  const names=new Set()
+  for(let id=0;id<10000;id++){
+    const name=population.personName(id)
+    assert.ok(name&&!/·\d+/.test(name),name)
+    assert.ok(!names.has(name),`duplicate name ${name} at ${id}`)
+    names.add(name)
+  }
+  const {dispatch,restNightCrew}=deps['./worldEventPeople']
+  const {candidates}=deps['./worldEventRules']
+  const {validEvents}=deps['./worldEventSave']
+  const {hourMs}=deps['./worldEventData']
+  const dayStart=new Date(2026,5,10,9,0,0,0).getTime()
+  const w=createWorld(42,dayStart,mind),net=civ.civilization(42)
+  const nightTime=new Date(2026,5,10,22,0,0,0).getTime()
+  w.time=w.stamp=nightTime
+  w.events=deps['./worldEvents'].eventBook(nightTime)
+  const buildNight={id:1,kind:'build',town:0,p:net.towns[0].p,cause:0,start:nightTime,end:nightTime+10*hourMs,
+    phase:1,due:nightTime+hourMs,strength:1,link:-1,crew:[],help:0,people:[],plot:0,detail:'住宅'}
+  w.events.active.push(buildNight)
+  dispatch(w,buildNight)
+  assert.equal(buildNight.crew.length,0)
+
+  w.time=w.stamp=dayStart
+  w.events=deps['./worldEvents'].eventBook(dayStart)
+  const repair={id:1,kind:'repair',town:0,p:net.towns[0].p,cause:0,start:dayStart,end:dayStart+36*hourMs,
+    phase:1,due:dayStart+hourMs,strength:1,link:0,crew:[],help:0,people:[],plot:-1,detail:''}
+  w.events.serial=1
+  w.events.active.push(repair)
+  dispatch(w,repair)
+  assert.ok(repair.crew.length>0)
+  const nightCutoff=new Date(dayStart).setHours(21,0,0,0)
+  for(const d of repair.crew){
+    assert.ok(d.returnAt<=nightCutoff)
+    const row=w.society.registry.rows.find(r=>r[0]===d.key)
+    const age=Math.floor((w.society.day-row[1])/365.2425)
+    assert.ok(age<65,`retired resident ${d.key} age ${age} should not be assigned heavy repair`)
+  }
+  w.time=w.stamp=nightCutoff
+  w.events.next=nightCutoff+hourMs
+  repair.due=nightCutoff+hourMs
+  restNightCrew(w,repair)
+  assert.equal(repair.crew.length,0)
+  assert.equal(validEvents(w,net),true)
+
+  const lateAfternoon=new Date(2026,5,10,17,0,0,0).getTime()
+  w.time=w.stamp=lateAfternoon
+  w.events=deps['./worldEvents'].eventBook(lateAfternoon)
+  const lateCandidates=candidates(w,false,false)
+  assert.ok(!lateCandidates.some(c=>c.kind==='build'||c.kind==='opening'||c.kind==='wedding'))
+
+  const {inAtlas}=deps['./worldAtlas']
+  assert.equal(inAtlas(273,433),true)
+  assert.equal(inAtlas(273,900),false)
+  const {isNightHour,isEveningEvent}=deps['./worldEventPeople']
+  assert.equal(isEveningEvent('feast'),true)
+  assert.equal(isNightHour(21,true),false)
+  assert.equal(isNightHour(23,true),true)
+  assert.equal(isNightHour(21,false),true)
+
+  const plan0=net.layout.districts[0],city0=w.society.counts[0].city
+  const targetPlot=city0.levels.length
+  if(targetPlot<plan0.parcels.length){
+    city0.site=targetPlot;city0.progress=96
+    const buildFinish={id:2,kind:'build',town:0,p:plan0.parcels[targetPlot].p,cause:0,start:dayStart,end:dayStart+2*hourMs,
+      phase:2,due:dayStart+2*hourMs,strength:1,link:-1,crew:[],help:1,people:[],plot:targetPlot,detail:plan0.parcels[targetPlot].kind}
+    w.events=deps['./worldEvents'].eventBook(dayStart)
+    w.events.serial=2;w.events.active.push(buildFinish)
+    w.time=w.stamp=dayStart+2*hourMs
+    deps['./worldEvents'].progressEvents(w,dayStart+2*hourMs,false)
+    assert.equal(city0.site,-1)
+    assert.equal(city0.progress,0)
+    assert.equal(city0.levels.length,targetPlot+1)
+    assert.match(w.events.history[0].detail,/直接(建成了|翻修了)/)
+  }
+
+  const terrainMod=deps['./worldTerrain']
+  const tw=createWorld(42,dayStart,mind)
+  terrainMod.recordTreeCut(tw,map.sites.wood)
+  assert.ok(tw.scars.some(s=>s[1]===terrainMod.scarKinds.stump))
+  assert.ok(tw.scars.some(s=>s[1]===terrainMod.scarKinds.sapling))
+  const sap=tw.scars.find(s=>s[1]===terrainMod.scarKinds.sapling)
+  assert.equal(terrainMod.saplingStage(sap[2],sap[2]),0)
+  assert.equal(terrainMod.saplingStage(sap[2],sap[2]+12*dayLength),2)
+  terrainMod.recordMiningPit(tw,map.sites.mine)
+  assert.ok(tw.scars.some(s=>s[1]===terrainMod.scarKinds.pit))
+  terrainMod.recordDisasterScar(tw,'fire',map.regions[2].center,2)
+  assert.ok(tw.scars.some(s=>s[1]===terrainMod.scarKinds.scorch))
+  assert.equal(terrainMod.validScars(tw),true)
+  tw.time+=26*dayLength
+  terrainMod.evolveScars(tw)
+  assert.ok(!tw.scars.some(s=>s[1]===terrainMod.scarKinds.sapling&&s[0]===sap[0]))
+  assert.ok(tw.scars.some(s=>s[1]===terrainMod.scarKinds.pit))
+
+  const animalMod=deps['./worldAnimals']
+  const {planWalk,journeyInfo}=deps['./worldJourney']
+  const aw=createWorld(42,dayStart,mind)
+  aw.built.push('coop','barn','mill')
+  animalMod.stockRanch(aw)
+  assert.equal(aw.animals.livestock.length,10)
+  assert.ok(aw.animals.livestock.some(a=>a.kind==='pig')&&aw.animals.livestock.some(a=>a.kind==='goose')&&aw.animals.livestock.some(a=>a.kind==='rabbit'))
+  animalMod.hatchChick(aw)
+  assert.equal(aw.animals.livestock.length,11)
+  const yieldRes=animalMod.feedRanchAnimals(aw)
+  assert.ok(yieldRes.eggs>=1&&yieldRes.milk>=1&&yieldRes.woolCoin>=1)
+  const route=map.path(aw.seed,map.sites.forage,map.regions[3].center)
+  const footMarch=planWalk(aw,route)
+  aw.animals.tamed.push(
+    {id:aw.animals.next++,kind:'horse',name:'野马',nick:'追风',role:'mount',bond:50,at:dayStart},
+    {id:aw.animals.next++,kind:'red_panda',name:'小熊猫',nick:'红豆',role:'pet',bond:40,at:dayStart},
+    {id:aw.animals.next++,kind:'camel',name:'双峰驼',nick:'沙舟',role:'mount',bond:45,at:dayStart}
+  )
+  aw.animals.mount=aw.animals.tamed[0].id
+  const mountMarch=planWalk(aw,route)
+  assert.ok(mountMarch.speed>footMarch.speed&&mountMarch.speed<=50)
+  assert.ok(animalMod.mountLoadFactor({...aw,animals:{...aw.animals,mount:aw.animals.tamed[2].id}})<animalMod.mountLoadFactor(aw))
+  aw.job={act:'explore',route,start:dayStart,end:mountMarch.arrival+60000,thought:'骑马远行',march:mountMarch}
+  assert.equal(journeyInfo({...aw,time:dayStart+60000}).mode,'骑乘追风')
+  assert.ok(species.species.length>=65)
+  aw.pack={food:0,water:5,tent:1};aw.bag.fruit=0;aw.bag.fish=0
+  const huntBasin=deps['./worldBiosphere'].basinAt(aw.society,map.regions[2].center)
+  huntBasin.game=6
+  const huntLine=animalMod.trySustainableHunt(aw,map.regions[2].center)
+  assert.match(huntLine,/限猎了一只/)
+  assert.equal(huntBasin.game,5)
+  assert.equal(aw.animals.huntedCount,1)
+  assert.equal(animalMod.trySustainableHunt(aw,map.regions[2].center),undefined)
+  assert.equal(animalMod.validAnimals(aw),true)
+
+  const deerSpec=species.species.find(a=>a.name==='骡鹿')
+  const baseCell={x:100,y:100,height:3,temperature:15,moisture:.5,cover:.6,habitat:'温带森林',kind:'grass',depth:0,precipitation:.4,groundwater:.5}
+  assert.equal(eco.suitable(deerSpec,baseCell,1),true)
+  assert.equal(eco.suitable(deerSpec,{...baseCell,disturbed:true},1),false)
+  const {catalog,responses}=deps['./worldEventData']
+  assert.ok(catalog.migration&&catalog.rare_sighting&&catalog.boar_raid)
+  assert.ok(responses('boar_raid',80).includes('帮忙'))
 })

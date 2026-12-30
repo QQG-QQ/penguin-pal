@@ -367,6 +367,137 @@ fn valid_clock(data: &Value) -> bool {
         })
 }
 
+fn valid_scars(data: &Value) -> bool {
+    let Some(scars) = data.get("scars") else {
+        return true;
+    };
+    let Some(rows) = scars.as_array() else {
+        return false;
+    };
+    if rows.len() > 256 {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    rows.iter().all(|row| {
+        row.as_array().is_some_and(|a| {
+            a.len() == 4
+                && a[0].as_u64().is_some_and(|p| p < 196_608 && seen.insert(p))
+                && a[1].as_u64().is_some_and(|k| k <= 6)
+                && a[2].as_u64().is_some_and(|at| at < 8_640_000_000_000_000)
+                && a[3].as_u64().is_some_and(|lv| (1..=3).contains(&lv))
+        })
+    })
+}
+
+fn valid_animals(data: &Value) -> bool {
+    let Some(book) = data.get("animals") else {
+        return true;
+    };
+    let (Some(next), Some(hunted_at), Some(hunted_count), Some(tamed), Some(livestock)) = (
+        book["next"].as_u64(),
+        book["huntedAt"].as_u64(),
+        book["huntedCount"].as_u64(),
+        book["tamed"].as_array(),
+        book["livestock"].as_array(),
+    ) else {
+        return false;
+    };
+    if next >= (1 << 53)
+        || hunted_at >= 8_640_000_000_000_000
+        || hunted_count >= (1 << 53)
+        || tamed.len() > 14
+        || livestock.len() > 24
+    {
+        return false;
+    }
+    let short_str = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 32)
+    };
+    let mut ids = std::collections::HashSet::with_capacity(tamed.len() + livestock.len());
+    let mut mount_ids = std::collections::HashSet::new();
+    for t in tamed {
+        let (Some(id), Some(kind), Some(role), Some(bond), Some(at)) = (
+            t["id"].as_u64(),
+            t["kind"].as_str(),
+            t["role"].as_str(),
+            t["bond"].as_u64(),
+            t["at"].as_u64(),
+        ) else {
+            return false;
+        };
+        if id >= next
+            || !ids.insert(id)
+            || !matches!(
+                kind,
+                "horse"
+                    | "deer"
+                    | "reindeer"
+                    | "camel"
+                    | "goat"
+                    | "alpaca"
+                    | "yak"
+                    | "fox"
+                    | "arctic_fox"
+                    | "fennec"
+                    | "cat"
+                    | "dog"
+                    | "hare"
+                    | "squirrel"
+                    | "red_panda"
+                    | "panda"
+                    | "otter"
+                    | "hedgehog"
+                    | "duck"
+                    | "owl"
+                    | "parrot"
+                    | "seal"
+                    | "turtle"
+            )
+            || !short_str(&t["name"])
+            || !short_str(&t["nick"])
+            || !matches!(role, "mount" | "pet")
+            || bond > 100
+            || at >= 8_640_000_000_000_000
+        {
+            return false;
+        }
+        if role == "mount" {
+            mount_ids.insert(id);
+        }
+    }
+    if let Some(m) = book.get("mount") {
+        if m.as_u64().is_none_or(|id| !mount_ids.contains(&id)) {
+            return false;
+        }
+    }
+    for a in livestock {
+        let (Some(id), Some(kind), Some(born), Some(fed_at), Some(mood)) = (
+            a["id"].as_u64(),
+            a["kind"].as_str(),
+            a["born"].as_u64(),
+            a["fedAt"].as_u64(),
+            a["mood"].as_u64(),
+        ) else {
+            return false;
+        };
+        if id >= next
+            || !ids.insert(id)
+            || !matches!(
+                kind,
+                "chicken" | "duck" | "goose" | "cow" | "sheep" | "goat" | "pig" | "rabbit"
+            )
+            || !short_str(&a["name"])
+            || born >= 8_640_000_000_000_000
+            || fed_at >= 8_640_000_000_000_000
+            || mood > 100
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
@@ -377,6 +508,8 @@ fn validate(data: &Value) -> Result<(), String> {
         || !valid_spaces(data)
         || !valid_events(data)
         || !valid_civic(data)
+        || !valid_scars(data)
+        || !valid_animals(data)
         || data["time"] != stamp
         || stamp >= 8_640_000_000_000_000
         || !valid_clock(data)
@@ -695,6 +828,21 @@ mod tests {
             broken["clock"][key] = value;
             assert!(validate(&broken).is_err());
         }
+        data["animals"] = json!({
+            "next": 3,
+            "mount": 1,
+            "huntedAt": 100,
+            "huntedCount": 1,
+            "tamed": [{"id": 1, "kind": "deer", "name": "骡鹿", "nick": "踏雪", "role": "mount", "bond": 40, "at": 500}],
+            "livestock": [{"id": 2, "kind": "chicken", "name": "花羽", "born": 0, "fedAt": 500, "mood": 85}]
+        });
+        validate(&data).unwrap();
+        let mut bad_mount = data.clone();
+        bad_mount["animals"]["mount"] = json!(2);
+        assert!(validate(&bad_mount).is_err());
+        let mut dup_id = data.clone();
+        dup_id["animals"]["livestock"][0]["id"] = json!(1);
+        assert!(validate(&dup_id).is_err());
     }
 
     fn exchange(path: &std::path::Path, request: Value) -> super::super::delta::Response {

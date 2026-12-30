@@ -14,11 +14,39 @@ export type Registry={next:number;rows:Life[];births:number;deaths:number;memori
 const {population:cfg}=rules
 const named=neighbors.length
 const ageAt=(row:Life,day:number)=>Math.floor((day-row[1])/cfg.yearDays)
+const nameFirst='松云南小飞青晴谷海夕兰朝杉星沙春林苏叶陆顾江周沈许程白夏秋冬温宁安方景清岚溪竹梅荷柳桑柏桐枫霜露云霞初明远朗怀知乐书锦悠'
+const nameLast='远桥川溪宁兰花叶秋风玉月雪河树林舟帆原野山泉汀洲烟波澄光晴昼微澜疏影青崖竹韵松涛寒汀落雁星移清欢嘉木令仪景行安澜知微归舟'
+const nameSurnames='林苏叶陆顾江周沈许程白夏温宁安方'
+const twoCharNames:string[]=(()=>{
+  const taken=new Set(neighbors),first=[...new Set([...nameFirst])],last=[...new Set([...nameLast])],pool:string[]=[]
+  for(const a of first){
+    for(const b of last){
+      if(a===b)continue
+      const full=a+b
+      if(!taken.has(full)){
+        taken.add(full)
+        pool.push(full)
+      }
+    }
+  }
+  return pool
+})()
+function coprimeStep(size:number,preferred:number){
+  const gcd=(a:number,b:number):number=>b?gcd(b,a%b):a
+  let step=preferred%size||1
+  while(gcd(step,size)!==1)step=(step+1)%size||1
+  return step
+}
+const twoCharStep=coprimeStep(twoCharNames.length,1973)
 export function personName(id:number){
   if(id<named)return neighbors[id]
-  const first='松云南小飞青晴谷海夕兰朝杉星沙春'
-  const last='远桥川溪宁兰花叶秋风玉月雪河树林'
-  return first[id%16]+last[(id>>4)%16]+(id>=256?'·'+Math.floor(id/256):'')
+  const index=id-named,total=twoCharNames.length
+  if(index<total)return twoCharNames[(index*twoCharStep+137)%total]
+  const extra=index-total,surnames=[...nameSurnames]
+  const slot=extra%total,round=Math.floor(extra/total)
+  const base=twoCharNames[(slot*twoCharStep+521)%total]
+  const choices=surnames.filter(s=>s!==base[0])
+  return choices[(round+slot)%choices.length]+base
 }
 export function startRegistry(seed:number,s:Society){
   const rows:Life[]=[]

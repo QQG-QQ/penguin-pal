@@ -192,7 +192,7 @@ function classifyJournal(text:string,act?:World['job']['act']):{category:WorldCa
     return {category:'建造',tone:'轻快',delta:0.6}
   if(/到达|前往|抵达|车票|渡轮|列车|飞艇|远行|启程|扎营/.test(text))
     return {category:'远行',tone:'轻快',delta:0.5}
-  if(/发现|物种|矿|宝藏|考察|热气球/.test(text))
+  if(/发现|物种|矿|宝藏|考察|热气球|坐骑|跟着我一起生活|限猎/.test(text))
     return {category:'探索',tone:'轻快',delta:0.5}
   if(/钓|鱼/.test(text)||act==='fish')
     return {category:'垂钓',tone:'舒缓',delta:0.4}

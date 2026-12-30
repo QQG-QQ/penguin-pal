@@ -84,6 +84,44 @@ fn season_label(time_ms: i64, offset_minutes: i32) -> Option<&'static str> {
     })
 }
 
+fn active_mount_nick(data: &Value) -> Option<String> {
+    let animals = data.get("animals")?;
+    let mount_id = animals["mount"].as_u64()?;
+    animals["tamed"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"].as_u64() == Some(mount_id) && t["role"] == "mount")
+        .and_then(|t| t["nick"].as_str())
+        .map(|s| scrub(s, 16))
+        .filter(|s| !s.is_empty())
+}
+
+fn animals_summary(data: &Value) -> Option<String> {
+    let animals = data.get("animals")?;
+    let mut items: Vec<String> = Vec::new();
+    if let Some(nick) = active_mount_nick(data) {
+        items.push(format!("坐骑「{nick}」"));
+    }
+    if let Some(tamed) = animals["tamed"].as_array() {
+        let pets: Vec<String> = tamed
+            .iter()
+            .filter(|t| t["role"] == "pet")
+            .filter_map(|t| t["nick"].as_str())
+            .map(|s| scrub(s, 16))
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .collect();
+        if !pets.is_empty() {
+            items.push(format!("驯养伙伴{}", pets.join("、")));
+        }
+    }
+    let livestock = animals["livestock"].as_array().map(|a| a.len()).unwrap_or(0);
+    if livestock > 0 {
+        items.push(format!("牧场家畜{livestock}只"));
+    }
+    (!items.is_empty()).then(|| format!("动物：{}", items.join("、")))
+}
+
 fn travel_summary(data: &Value) -> Option<String> {
     let job = &data["job"];
     let time = data["time"].as_u64().unwrap_or(0);
@@ -122,6 +160,9 @@ fn travel_summary(data: &Value) -> Option<String> {
             .map(region_name_for_tile)
             .unwrap_or("远方");
         let act = action_label(job["act"].as_str().unwrap_or(""));
+        if let Some(nick) = active_mount_nick(data) {
+            return Some(format!("当前骑乘「{nick}」在途（{act}），前往{dest}"));
+        }
         return Some(format!("当前步行在途（{act}），前往{dest}"));
     }
     None
@@ -179,6 +220,10 @@ pub(crate) fn summarize_world(data: &Value) -> Option<String> {
     parts.push(format!(
         "进度：已建{built}座建筑、走过{lands}处区域、发现{wild}种动物、收藏{collection}件、结识{friends}位邻居"
     ));
+
+    if let Some(animals) = animals_summary(data) {
+        parts.push(animals);
+    }
 
     if let Some(journal) = data["journal"].as_array() {
         let entries: Vec<String> = journal
@@ -290,5 +335,34 @@ mod tests {
         });
         let text = summarize_world(&data).expect("digest");
         assert!(text.chars().count() <= 480);
+    }
+
+    #[test]
+    fn summarize_world_includes_mount_pets_and_livestock() {
+        let data = json!({
+            "time": 1775000000000_i64,
+            "animals": {
+                "next": 4,
+                "mount": 1,
+                "huntedAt": 0,
+                "huntedCount": 0,
+                "tamed": [
+                    {"id": 1, "kind": "deer", "name": "骡鹿", "nick": "踏雪", "role": "mount", "bond": 45, "at": 10},
+                    {"id": 2, "kind": "fox", "name": "赤狐", "nick": "火尾", "role": "pet", "bond": 35, "at": 20}
+                ],
+                "livestock": [
+                    {"id": 3, "kind": "sheep", "name": "云朵", "born": 0, "fedAt": 10, "mood": 80}
+                ]
+            },
+            "job": {
+                "act": "explore",
+                "thought": "去风车原看看",
+                "route": [192 * 512 + 252, 248 * 512 + 366],
+                "march": {"speed": 28, "offset": -480, "arrival": 1775005000000_i64}
+            }
+        });
+        let text = summarize_world(&data).expect("digest");
+        assert!(text.contains("当前骑乘「踏雪」在途（探索自然），前往风车原"));
+        assert!(text.contains("动物：坐骑「踏雪」、驯养伙伴火尾、牧场家畜1只"));
     }
 }

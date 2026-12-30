@@ -1,4 +1,6 @@
 import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack} from './worldJourney'
+import {feedRanchAnimals,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook} from './worldAnimals'
+import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
 import {adjust,firm,petPay,startCivic} from './worldLedger'
@@ -61,6 +63,8 @@ export interface World {
   pack?:Pack
   clock?:WorldClock
   intent?:Intent
+  scars?:TerrainScar[]
+  animals?:AnimalBook
   version:1|2|3;mapWidth?:number;seed:number;rng:number;time:number;stamp:number;energy:number;feeling:number
   events?:EventBook;spaces?:Spaces;surveys?:number;tracks?:number[];wild?:string[];society:Society
   lands:Land[];trip?:Trip;nextTrip:number;nextBuild:number
@@ -631,17 +635,24 @@ function produce(w:World,act:Action){
       if(!gather(w,destination(w),1,3))return '今天的开采量已经足够了。'
       const vein=geology(w.seed,environment(w.seed,xOf(destination(w)),yOf(destination(w)))).vein
       w.depth++;b.stone+=2+Math.max(0,w.tool-Math.floor((w.spaces?.wear??0)/25))+Number(w.built.includes('crusher'));b.ore+=1+Number(roll(w)<.2+.55*vein)+Number(region===5)
+      recordMiningPit(w,destination(w))
       if(w.depth%5===0||roll(w)<.13){b.gem++;collect(w,'星辉晶石');return '矿洞深处有晶石在发光！'}
       return '从矿洞第 '+w.depth+' 层带回了石头和铁矿。'
     case 'wood':
       if(!gather(w,destination(w),2,2))return '把这片林子留给小动物。'
       if(w.time-land.cut<dayLength){b.wood++;return '小树还在长，沿路捡了一捆枯枝。'}
       land.cut=w.time;b.wood+=3+w.tool+Number(region===2)+Number(w.built.includes('sawmill'))
+      recordTreeCut(w,destination(w))
       return '锯好了木材，也在树桩旁种下了树苗。'
-    case 'forage':
+    case 'forage':{
       fieldWater(w,destination(w))
+      const hunt=trySustainableHunt(w,destination(w))
+      if(hunt)return hunt
+      const tamed=tryTameWildlife(w,destination(w))
+      if(tamed){note(w,tamed,true);return tamed}
       if(!gather(w,destination(w),3,5))return '等下一批果子成熟吧。'
       b.fruit+=2+Number(w.built.includes('orchard'));return '林子里的野果真甜。'
+    }
     case 'craft':
       if(w.tool<4&&(!nextSite(w)||b.iron>2)&&pay(w,{iron:1})){
         w.tool++;return '把工具打磨到了 '+w.tool+' 级。'
@@ -654,13 +665,20 @@ function produce(w:World,act:Action){
       collect(w,dish);w.energy+=42
       return '自己做的'+dish+'，真好吃。'
     }
-    case 'feed':
+    case 'feed':{
       if(!w.built.includes('coop')||!pay(w,{fruit:1}))return '检查了牧场的围栏。'
-      if(w.society.civic!.garden.fed===w.society.day){b.fruit++;return '已经喂过小鸡了。'}
+      if(w.society.civic!.garden.fed===w.society.day){b.fruit++;return '已经喂过牧场里的动物了。'}
       w.society.civic!.garden.fed=w.society.day;w.society.civic!.garden.manure++
-      b.egg++
-      if(w.built.includes('barn')){b.milk++;return '喂过鸡和奶牛，收了蛋和鲜奶。'}
-      return '小鸡吃饱了，捡到一枚鸡蛋。'
+      const yieldInfo=feedRanchAnimals(w)
+      b.egg+=yieldInfo.eggs
+      if(yieldInfo.woolCoin)b.coin+=yieldInfo.woolCoin
+      const who=yieldInfo.names.length?yieldInfo.names.join('、'):'小鸡'
+      if(w.built.includes('barn')){
+        b.milk+=Math.max(1,yieldInfo.milk)
+        return `喂了${who}，收了 ${yieldInfo.eggs} 枚蛋、鲜奶${yieldInfo.woolCoin?'和几缕羊毛':''}。`
+      }
+      return `喂了${who}，捡到 ${yieldInfo.eggs} 枚鸡蛋。`
+    }
     case 'trade':
       if(!encounter(w,destination(w),true))return '没遇上开市，沿街散了会步。'
       return sale(w,nearTown(civilization(w.seed),destination(w)))
@@ -699,6 +717,7 @@ function finish(w:World){
     case 'build':
       if(project&&!w.built.includes(project)&&pay(w,projects[project][1])){
         w.built.push(project);property(w,project)
+        if(project==='coop'||project==='barn')stockRanch(w)
         while(w.beds.length<fieldCount(w.built))w.beds.push(newBed(w.beds.length))
         if(w.built.length>=7)w.nextBuild=w.time+3*3600000
         return '终于建好了'+projects[project][0]+'！'
@@ -729,6 +748,10 @@ function finish(w:World){
       if(w.job.survey)return report
       const area=regionOf(destination(w))
       const p=destination(w),local=landUse(w,xOf(p),yOf(p))
+      const hunt=trySustainableHunt(w,p)
+      if(hunt)return hunt+report
+      const tamed=tryTameWildlife(w,p)
+      if(tamed){note(w,tamed,true);return tamed+report}
       if(local.zone<3){
         const traveler=local.zone?encounter(w,p):undefined
         if(traveler){

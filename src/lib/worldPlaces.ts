@@ -138,6 +138,14 @@ function candidates(w:World,act:Action,target:number,from:number){
 function hostAt(w:World,p:Place){
   return neighbors.findIndex((_,id)=>w.friends[id]>=2&&resident(w,id).home===p.p)
 }
+function stayThought(placeName:string,verb:string){
+  if(placeName==='家'){
+    const homeVerbs:Record<string,string>={睡眠:'睡一觉',坐下:'坐着歇会儿',休息:'休息一会儿',烹饪:'做顿饭',整理仪容:'收拾一下'}
+    return '想回家'+(homeVerbs[verb]??verb)+'。'
+  }
+  const placeVerbs:Record<string,string>={睡眠:'睡一觉',坐下:'坐着歇会儿'}
+  return '想去'+placeName+(placeVerbs[verb]??verb)+'。'
+}
 export function pickSpace(w:World,act:Action,target:number,from:number){
   const verbs=interests[act]
   if(!verbs||act==='explore'&&noise(w.rng,from)<.42&&!sightAt.has(target)||act==='forage'&&noise(w.rng,from)<.88)return
@@ -162,7 +170,7 @@ export function pickSpace(w:World,act:Action,target:number,from:number){
     if(!inside.length)continue
     const stay:Stay={id:p.id,object,entry}
     if(host>=0)stay.host=host
-    return {stay,to:p.doors[entry],seconds:objects[kind].seconds+Math.ceil(inside.length*2/3.5),thought:'想去'+p.name+'，'+objects[kind].verb+'。'}
+    return {stay,to:p.doors[entry],seconds:objects[kind].seconds+Math.ceil(inside.length*2/3.5),thought:stayThought(p.name,objects[kind].verb)}
   }
 }
 const jobs:Record<string,ObjectKind[]>={

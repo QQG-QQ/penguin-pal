@@ -37,21 +37,30 @@ function natural(w:World,p:number,cl:ReturnType<typeof calendar>,scale:number){
   const warm=c.temperature>9&&cl.season!==3,wet=c.moisture>.46||c.groundwater>.58
   const rain=cl.sky===7?c.precipitation>.34||wet:rains(cl.sky)
   const coast=['海岸','岛屿','珊瑚礁','海洋'].includes(c.habitat)||town>=0&&map.towns[town].harbor
+  const regDamage=w.events?.habitat[eventRegion(p)]??0
   const ok:Partial<Record<Kind,boolean>>={
     storm:rain&&wet&&warm,typhoon:coast&&rain&&c.temperature>=18&&[1,2].includes(cl.season),
     slide:c.height>=6&&rain,sky:cl.night&&(cl.sky===0||cl.sky===7),
     birds:wet&&(cl.season===0||cl.season===2)&&['湿地','河流','海岸','湖泊','岛屿'].includes(c.habitat),
+    migration:(cl.season===0||cl.season===2)&&['草原','苔原','丘陵','雪山','戈壁'].includes(c.habitat)&&regDamage<30,
+    rare_sighting:regDamage===0&&['竹林','雪山','高山','湿地','珊瑚礁','海洋','热带雨林'].includes(c.habitat),
     bloom:cl.season===0&&c.temperature>4&&c.cover>.3&&c.depth===0,
     fire:cl.season===1&&c.cover>.35&&c.moisture<.59&&!rains(cl.sky)&&c.depth===0&&town<0
   }
   const kind=possible.find(a=>ok[a.kind])?.kind
   if(!kind)return
   let origin=wilderness(c)===0?-1:town
-  if(p!==marin&&origin<0&&wilderness(c)>0&&(kind==='fire'||kind==='birds')){
+  if(p!==marin&&origin<0&&wilderness(c)>0&&(kind==='fire'||kind==='birds'||kind==='migration'||kind==='rare_sighting')){
     origin=map.towns.findIndex((t,i)=>distance(t.p,p)<55&&w.society.counts[i].people>0&&
       service(map.layout.districts[i],w.society.counts[i],'巡防所')>0)
   }
-  return {kind,town:origin,p,detail:c.habitat}
+  const detail=kind==='rare_sighting'
+    ?(c.habitat==='竹林'?'大熊猫与小熊猫':c.habitat==='雪山'||c.habitat==='高山'?'雪豹与金雕':
+      c.habitat==='湿地'?'丹顶鹤':c.habitat==='热带雨林'?'金刚鹦鹉':'宽吻海豚与绿海龟')
+    :kind==='migration'
+      ?(c.habitat==='苔原'||c.habitat==='雪山'?'驯鹿群南迁北徙':'野马与骡鹿群迁徙')
+      :c.habitat
+  return {kind,town:origin,p,detail}
 }
 function urban(w:World,town:number,cl:ReturnType<typeof calendar>,scale:number):Candidate|undefined{
   const s=w.society,c=s.counts[town],map=civilization(w.seed),t=map.towns[town]
@@ -69,7 +78,13 @@ function localEvent(w:World,town:number,kind:Kind,cl:ReturnType<typeof calendar>
     if(t.water<.68&&cl.season===1&&!rains(cl.sky)&&c.farms>0)return {...base,p:t.p}
     return
   }
-  if(cl.hour<6||cl.hour>18)return
+  const evening=kind==='feast'||kind==='reunion'||kind==='market'
+  if(evening){
+    if(cl.hour<6||cl.hour>20||kind==='market'&&cl.hour>17)return
+  }else{
+    if(cl.hour<6||cl.hour>18)return
+    if(catalog[kind].hours<=12&&cl.hour+catalog[kind].hours>20)return
+  }
   switch(kind){
     case 'feast':{
       const holiday=cl.festival||localFestival(map,town,cl.day)
@@ -120,6 +135,11 @@ export function candidates(w:World,localOnly:boolean,personal:boolean){
   if(k==='pests'&&cl.season!==3){
     const plot=w.beds.findIndex(b=>b.planted&&b.watered)
     if(plot>=0)add({kind:k,town:0,p:fields[plot],plot})
+  }
+  if(k==='boar_raid'){
+    const disturbed=w.lands[0].cut>=3||(w.events?.habitat[0]??0)>0||(w.scars?.filter(s=>s[1]===0||s[1]===3).length??0)>=3
+    const plot=w.beds.findIndex(b=>b.planted)
+    if(disturbed&&plot>=0)add({kind:k,town:0,p:fields[plot],plot})
   }
   if(personal&&w.job.act==='explore'&&!flight(w)&&!cl.night&&w.energy>25){
     const p=w.job.route[footPosition(w).i]
