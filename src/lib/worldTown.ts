@@ -410,6 +410,8 @@ export function citySummary(plan:District,c:Census){
   const city=c.city??initialCity(plan,c.people)
   const {site,levels,progress}=city
   const work=site<0?'':(levels[site]?'翻修':'新建')+plan.parcels[site].kind+' '+progress+'%'
+  const workNote=site<0?'暂无在建':c.event==='洪水'?'洪水暂缓':
+    c.stores<planning.minimumStores?'库存不足暂缓（需≥'+planning.minimumStores+'）':'正常施工'
   const name=c.people>=140?'城市':c.people>=60?'镇':'村落'
-  return {name,work,square:plan.square,buildings:cityLots(plan,city)}
+  return {name,work,workProgress:site<0?-1:progress,workNote,square:plan.square,buildings:cityLots(plan,city)}
 }
