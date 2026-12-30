@@ -3,7 +3,11 @@ import {rules} from './worldClimate'
 import {works} from './worldRegions'
 import type {Census,Town} from './worldCivilization'
 
-export type City={levels:number[];site:number;progress:number}
+export type City={
+  levels:number[];site:number;progress:number
+  kinds?:Record<string,string>;ruins?:Record<string,number>;removed?:number[]
+}
+export const townBlueprints=['民居','粮仓','诊所','医院','木工坊','冶炼厂','巡防所','消防站','学校','货栈','电力站','水塔','公园','科研站'] as const
 export type Parcel={p:number;kind:string;wide?:boolean}
 export type Annex=Parcel&{parent:number;id:string}
 const branches=[
@@ -346,19 +350,97 @@ export function initialCity(plan:District,people:number):City{
   })
   return {levels,site:-1,progress:0}
 }
+export function lotKind(plan:District,city:City|undefined,index:number){
+  return city?.kinds?.[String(index)]??plan.parcels[index]?.kind??'民居'
+}
+export function lotRemoved(city:City|undefined,index:number){
+  return !!city?.removed?.includes(index)
+}
+export function lotHp(city:City|undefined,index:number){
+  if(city?.removed?.includes(index))return 0
+  return city?.ruins?.[String(index)]??100
+}
+export function damageTownLot(city:City,index:number,amount:number){
+  if(index<0||index>=city.levels.length||lotRemoved(city,index))return 0
+  const key=String(index),before=city.ruins?.[key]??100
+  const next=Math.max(0,before-Math.max(6,Math.round(amount)))
+  if(next<100){
+    city.ruins??={}
+    city.ruins[key]=next
+  }
+  if(next===0&&city.levels[index]>1)city.levels[index]=Math.max(1,city.levels[index]-1)
+  return next
+}
+export function repairTownLot(city:City,index:number){
+  if(index<0||index>=city.levels.length)return false
+  let changed=false
+  if(city.ruins&&String(index) in city.ruins){
+    delete city.ruins[String(index)]
+    if(!Object.keys(city.ruins).length)delete city.ruins
+    changed=true
+  }
+  if(city.removed?.includes(index)){
+    city.removed=city.removed.filter(n=>n!==index)
+    if(!city.removed.length)delete city.removed
+    changed=true
+  }
+  return changed
+}
+export function repurposeTownLot(city:City,index:number,kind:string){
+  if(index<0||index>=city.levels.length||!townBlueprints.includes(kind as typeof townBlueprints[number]))return false
+  city.kinds??={}
+  city.kinds[String(index)]=kind
+  repairTownLot(city,index)
+  return true
+}
+export function demolishTownLot(city:City,index:number){
+  if(index<0||index>=city.levels.length||lotRemoved(city,index))return false
+  city.removed??=[]
+  city.removed.push(index)
+  if(city.ruins){
+    delete city.ruins[String(index)]
+    if(!Object.keys(city.ruins).length)delete city.ruins
+  }
+  if(city.kinds){
+    delete city.kinds[String(index)]
+    if(!Object.keys(city.kinds).length)delete city.kinds
+  }
+  if(city.site===index){city.site=-1;city.progress=0}
+  return true
+}
 export function validCity(city:City,plan:District){
   if(!city||!Array.isArray(city.levels)||city.levels.length>plan.parcels.length||
-    city.levels.length<Math.min(3,plan.parcels.length)||!city.levels.every(n=>Number.isInteger(n)&&n>=1&&n<=3))return false
+    city.levels.length<Math.min(3,plan.parcels.length)||!city.levels.every(n=>Number.isSafeInteger(n)&&n>=1))return false
   if(!Number.isInteger(city.progress)||city.progress<0||city.progress>=100)return false
+  if(city.kinds!==undefined){
+    if(!city.kinds||typeof city.kinds!=='object'||Array.isArray(city.kinds))return false
+    for(const [k,v] of Object.entries(city.kinds)){
+      const i=Number(k)
+      if(String(i)!==k||!Number.isInteger(i)||i<0||i>=city.levels.length||typeof v!=='string'||!v||v.length>24)return false
+    }
+  }
+  if(city.ruins!==undefined){
+    if(!city.ruins||typeof city.ruins!=='object'||Array.isArray(city.ruins))return false
+    for(const [k,v] of Object.entries(city.ruins)){
+      const i=Number(k)
+      if(String(i)!==k||!Number.isInteger(i)||i<0||i>=city.levels.length||!Number.isSafeInteger(v)||v<0||v>=100)return false
+    }
+  }
+  if(city.removed!==undefined){
+    if(!Array.isArray(city.removed)||new Set(city.removed).size!==city.removed.length||
+      !city.removed.every(i=>Number.isInteger(i)&&i>=0&&i<city.levels.length))return false
+  }
   return city.site===-1?city.progress===0:Number.isInteger(city.site)&&city.site>=0&&city.site<plan.parcels.length&&
-    city.site<=city.levels.length&&(city.levels[city.site]??0)<3
+    city.site<=city.levels.length
 }
 function operatingSite(plan:District,c:Census,kind:string){
   if(!c.people)return
-  const n=(c.city?.levels.length??0)-(c.vacant??0)
-  const i=plan.parcels.findIndex(a=>a.kind===kind)
-  if(i>=0)return i<n?{p:plan.parcels[i].p,index:i}:undefined
-  const site=plan.annexes.find(a=>a.kind===kind&&a.parent<n)
+  const city=c.city,n=(city?.levels.length??0)-(c.vacant??0)
+  for(let i=0;i<n;i++){
+    if(lotRemoved(city,i)||lotHp(city,i)===0)continue
+    if(lotKind(plan,city,i)===kind)return {p:plan.parcels[i].p,index:i}
+  }
+  const site=plan.annexes.find(a=>a.kind===kind&&a.parent<n&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)
   if(site)return {p:site.p,index:site.parent}
 }
 export function facility(plan:District,c:Census,kind:string){
@@ -369,18 +451,24 @@ export function service(plan:District,c:Census,kind:string){
   return site?c.city!.levels[site.index]:0
 }
 export function cityLots(plan:District,city:City){
-  const lots=plan.parcels.slice(0,city.levels.length).map((a,index)=>({...a,index,level:city.levels[index]}))
-  for(const a of plan.annexes)if(city.levels[a.parent])lots.push({...a,index:a.parent,level:city.levels[a.parent]})
+  const lots=plan.parcels.slice(0,city.levels.length).map((a,index)=>({
+    ...a,kind:lotKind(plan,city,index),index,level:city.levels[index],hp:lotHp(city,index),removed:lotRemoved(city,index),primary:true
+  }))
+  for(const a of plan.annexes){
+    if(city.levels[a.parent]&&!lotRemoved(city,a.parent)){
+      lots.push({...a,index:a.parent,level:city.levels[a.parent],hp:lotHp(city,a.parent),removed:false,primary:false})
+    }
+  }
   return lots
 }
 function proposal(plan:District,c:Census,day:number){
-  const levels=c.city!.levels,n=levels.length
+  const city=c.city!,levels=city.levels,n=levels.length
   if(n<plan.parcels.length&&n<demand(c.people))return n
   if(c.stores<planning.upgradeStores||!n)return -1
   let best=-1,score=0
   for(let i=0;i<n;i++){
-    const {p,kind}=plan.parcels[i]
-    if(levels[i]>=3)continue
+    if(lotRemoved(city,i)||lotHp(city,i)<100)continue
+    const p=plan.parcels[i].p,kind=lotKind(plan,city,i)
     const pressure=kind==='民居'&&c.people>n*5?1.4:1
     const value=pressure*(1+noise(p,day))/levels[i]
     if(value>score){best=i;score=value}
@@ -392,11 +480,26 @@ export function finishSite(plan:District,city:City){
   const i=city.site,level=city.levels[i]??0
   city.levels[i]=level+1
   city.site=-1;city.progress=0
-  return (level?'翻修了':'建成了')+plan.parcels[i].kind
+  return (level?'翻修了':'建成了')+lotKind(plan,city,i)
 }
 export function develop(plan:District,c:Census,day:number){
   const city=c.city??=initialCity(plan,c.people)
   if(!c.people||c.event==='洪水'||c.stores<planning.minimumStores)return
+  if(city.ruins){
+    const k=Object.keys(city.ruins)[0]
+    if(k!==undefined){
+      const idx=Number(k),wasRuined=city.ruins[k]===0
+      repairTownLot(city,idx)
+      c.stores=Math.max(0,c.stores-planning.dailyCost)
+      return (wasRuined?'从废墟重建了':'修复了')+lotKind(plan,city,idx)
+    }
+  }
+  if(city.removed?.length&&c.people>(city.levels.length-city.removed.length)*5){
+    const idx=city.removed[0]
+    repairTownLot(city,idx)
+    c.stores=Math.max(0,c.stores-planning.dailyCost)
+    return '重新修建了'+lotKind(plan,city,idx)
+  }
   if(city.site<0)city.site=proposal(plan,c,day)
   const i=city.site
   if(i<0)return
@@ -409,7 +512,7 @@ export function develop(plan:District,c:Census,day:number){
 export function citySummary(plan:District,c:Census){
   const city=c.city??initialCity(plan,c.people)
   const {site,levels,progress}=city
-  const work=site<0?'':(levels[site]?'翻修':'新建')+plan.parcels[site].kind+' '+progress+'%'
+  const work=site<0?'':(levels[site]?'翻修':'新建')+lotKind(plan,city,site)+' '+progress+'%'
   const workNote=site<0?'暂无在建':c.event==='洪水'?'洪水暂缓':
     c.stores<planning.minimumStores?'库存不足暂缓（需≥'+planning.minimumStores+'）':'正常施工'
   const name=c.people>=140?'城市':c.people>=60?'镇':'村落'

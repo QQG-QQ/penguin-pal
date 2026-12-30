@@ -14,9 +14,10 @@ function compile(name,deps,env={}){
 const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
-  'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
+  'worldEventData','worldCivilization','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
+  'worldAbyssData','worldAbyss','worldAbyssSave',
   'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
-  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
+  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
@@ -295,7 +296,7 @@ test('长期模拟涵盖四季、节日、建村、养殖、烹饪和收藏，�
   for(let i=0;i<1800;i++){
     const j=w.job
     seen.add(j.act);seasons.add(calendar(w).season)
-    if(j.act==='build'){
+    if(j.act==='build'&&j.project){
       const settled=structuredClone(w)
       advance(settled,j.end,mind,true)
       assert.ok(settled.built.includes(j.project))
@@ -305,7 +306,7 @@ test('长期模拟涵盖四季、节日、建村、养殖、烹饪和收藏，�
       }
     }
     advance(w,w.stamp+j.end-w.time,mind)
-    if(j.act==='build')assert.ok(w.built.includes(j.project))
+    if(j.act==='build'&&j.project)assert.ok(w.built.includes(j.project))
     assert.ok(Object.values(w.bag).every(n=>Number.isSafeInteger(n)&&n>=0))
     assert.ok(w.energy>=0&&w.energy<=100)
     assert.ok(w.job.end>w.time&&w.job.end-w.time>=(w.job.route.length-1)*(w.job.pace??stepMs))
@@ -1171,8 +1172,7 @@ test('自动远行可收集各地物资，长期发展能完成全部工程且�
   assert.ok(w.harvest>0&&w.lands[2].cut>0)
   assert.ok(engine.fish.filter(f=>w.collection.includes(f)).length>10)
   const body=JSON.stringify(w)
-  assert.ok(Buffer.byteLength(body)<256*1024)
-  assert.equal(api.parseWorld(body.padEnd(512*1024+1)),undefined)
+  assert.ok(api.parseWorld(body.padEnd(5*1024*1024+1)))
   assert.deepEqual(api.parseWorld(body),JSON.parse(body))
 })
 test('跨区市集的实际入口位于家园时仍可存档，行动不会记成零号远行',()=>{
@@ -1943,4 +1943,272 @@ test('居民大字库取名不重名且无编号后缀，非紧急施工按作�
   const {catalog,responses}=deps['./worldEventData']
   assert.ok(catalog.migration&&catalog.rare_sighting&&catalog.boar_raid)
   assert.ok(responses('boar_raid',80).includes('帮忙'))
+})
+
+test('地底苏醒：强制开启、1~5层深层暗脉起步、旧档迁移与存档强校验',()=>{
+  const {api}=setup(),abyssData=deps['./worldAbyssData'],abyssSave=deps['./worldAbyssSave']
+  const start=new Date(2026,5,1,9,0).getTime()
+  const w=createWorld(202612,start,mind)
+  assert.ok(w.abyss)
+  assert.equal(w.abyss.stage,'dormant')
+  assert.ok(w.abyss.sites.some(s=>s.depth===1)&&w.abyss.sites.some(s=>s.depth===3)&&w.abyss.sites.some(s=>s.depth>=4))
+  const siteMap=new Map(w.abyss.sites.map(s=>[s.id,s]))
+  assert.ok(w.abyss.groups.every(g=>siteMap.get(g.siteId).depth>=4),'初始族群仅潜伏在深度4~5深层暗脉')
+  assert.equal(w.abyss.towns.length,w.society.counts.length)
+  assert.equal(abyssSave.validAbyss(w),true)
+
+  const legacy=JSON.parse(JSON.stringify(w))
+  delete legacy.abyss
+  const restored=api.parseWorld(JSON.stringify(legacy))
+  assert.ok(restored?.abyss&&restored.abyss.stage==='dormant')
+
+  const broken=JSON.parse(JSON.stringify(w))
+  broken.abyss.towns[0].techEra=99
+  assert.equal(api.parseWorld(JSON.stringify(broken)),undefined)
+  assert.equal(abyssData.techEras.length,7)
+})
+
+test('地底苏醒：自然无跳级逐层演化、多年多世界分化与科技倒退',()=>{
+  const abyssMod=deps['./worldAbyss'],abyssData=deps['./worldAbyssData'],abyssSave=deps['./worldAbyssSave']
+  const start=new Date(2026,0,1,8,0).getTime()
+  const w=createWorld(778899,start,mind)
+  const net0=civ.civilization(w.seed)
+  let sawSurface=false,sawWar=false
+  const seenStages=new Set([w.abyss.stage])
+  for(let d=1;d<=900;d++){
+    w.society.day++
+    abyssMod.abyssDay(net0,w.society,w.home,w.abyss,w.friends)
+    seenStages.add(w.abyss.stage)
+    if(w.abyss.surfaceNests>0)sawSurface=true
+    if(w.abyss.totalMonsterLosses>0||w.abyss.totalCasualties>0)sawWar=true
+    if(d%150===0)assert.equal(abyssSave.validAbyss(w),true)
+  }
+  assert.ok(seenStages.has('gestation')&&seenStages.has('emergence'))
+  assert.ok(abyssData.stageIndex(w.abyss.stage)>=abyssData.stageIndex('warfare'))
+  assert.ok(sawSurface&&sawWar)
+
+  const outcomes=new Set()
+  for(const seed of [23,1001,2002]){
+    const cw=createWorld(seed,start,mind)
+    const net=civ.civilization(cw.seed)
+    for(let d=0;d<2400;d++){
+      cw.society.day++
+      abyssMod.abyssDay(net,cw.society,cw.home,cw.abyss,cw.friends)
+    }
+    assert.equal(abyssSave.validAbyss(cw),true)
+    assert.ok(cw.abyss.history.length>120,'多年演化历史完整保留不截断')
+    const activeKeys=cw.abyss.groups.filter(g=>g.dormantUntil<=cw.abyss.day).map(g=>`${g.siteId}:${g.clade}:${g.faction}`)
+    assert.equal(new Set(activeKeys).size,activeKeys.length,'同地同纲同派系自然合群不碎片化')
+    outcomes.add(cw.abyss.stage+':'+cw.abyss.outcome)
+  }
+  assert.ok(outcomes.size>=2)
+
+  const rw=createWorld(424242,start,mind)
+  const rnet=civ.civilization(rw.seed)
+  const td=rw.abyss.towns[0]
+  td.techEra=3;td.techPeak=3;td.techProgress=0;td.fallen=true
+  for(let d=0;d<20;d++){
+    rw.society.day++
+    abyssMod.abyssDay(rnet,rw.society,rw.home,rw.abyss,rw.friends)
+  }
+  assert.ok(td.techEra<3)
+})
+
+test('地底苏醒：牧场被毁触发桌宠重伤休养、流亡重建与人格记忆同步',()=>{
+  const abyssMod=deps['./worldAbyss'],abyssData=deps['./worldAbyssData']
+  const localStorage={data:{},getItem(k){return this.data[k]??null},setItem(k,v){this.data[k]=String(v)}}
+  const bridge=compile('worldBridge',deps,{localStorage})
+  const start=new Date(2026,0,1,8,0).getTime()
+  const w=createWorld(556677,start,mind)
+  const net=civ.civilization(w.seed)
+  const ab=abyssMod.ensureAbyss(w)
+  const snapBefore=bridge.captureWorldSnapshot(w)
+
+  const nearSite={
+    id:ab.nextId++,name:'家园裂隙',habitat:'burrow',p:w.home,region:0,depth:0,surface:true,
+    capacity:120,resources:100,spore:10,temp:18,clearedDay:0,discovered:true,links:[],shelterPop:0
+  }
+  ab.sites.push(nearSite)
+  ab.groups.push({
+    id:ab.nextId++,clade:abyssData.cladeOrder[3],name:'狂暴巨兽#999',siteId:nearSite.id,
+    pop:40,biomass:400,hunger:20,age:10,dormantUntil:0,intel:30,aggression:95,social:20,
+    tier:4,weaponAdapt:20,diseaseAdapt:0,envAdapt:30,traits:['carapace'],faction:999,diplomacy:0,kills:10,losses:0
+  })
+  ab.pet.ranchDefense=0;ab.pet.ranchIntegrity=10
+
+  w.society.day++
+  abyssMod.abyssDay(net,w.society,w.home,ab,w.friends)
+  assert.equal(ab.pet.ranchDestroyed,true)
+  assert.equal(ab.pet.exiled,true)
+  assert.ok(ab.pet.injuryDays>0)
+
+  const bstate=bridge.loadBridgeState('pet-test',start,localStorage)
+  const syncItems=bridge.collectWorldSyncItems(snapBefore,w,bstate,start+1000)
+  assert.ok(syncItems.concat(bstate.pendingHighlights).some(item=>item.key.startsWith('abyss:ranch-lost:')))
+
+  advance(w,w.job.end+1000,mind)
+  assert.equal(w.job.act,'rest')
+  assert.match(w.job.thought,/静养/)
+
+  ab.groups=ab.groups.filter(g=>g.siteId!==nearSite.id)
+  ab.pet.injuryDays=0
+  for(let d=0;d<6;d++){
+    w.society.day++
+    abyssMod.abyssDay(net,w.society,w.home,ab,w.friends)
+  }
+  assert.equal(ab.pet.ranchDestroyed,false)
+  assert.equal(ab.pet.exiled,false)
+})
+
+test('地底苏醒：程序化动态像素画覆盖6大纲目、8进化特性、7时代城防与驯养生物',()=>{
+  const art=deps['./worldAbyssArt'],abyssData=deps['./worldAbyssData']
+  const start=new Date(2026,0,1,8,0).getTime()
+  const w=createWorld(9001,start,mind)
+  const net=civ.civilization(w.seed)
+  let rects=0,arcs=0
+  const ctx={
+    save(){},restore(){},beginPath(){},stroke(){arcs++},fill(){arcs++},
+    ellipse(){},arc(){},moveTo(){},lineTo(){},setLineDash(){},
+    globalAlpha:1,fillStyle:'',strokeStyle:'',lineWidth:1
+  }
+  const brush=()=>{rects++}
+  const allTraits=Object.keys(abyssData.traitNames)
+  for(const [i,clade] of abyssData.cladeOrder.entries()){
+    art.drawMonster(ctx,brush,{clade,tier:(i%5)+1,traits:[allTraits[i],allTraits[(i+2)%allTraits.length]],pop:25},100,100,1200)
+  }
+  for(let era=0;era<=6;era++){
+    const td=w.abyss.towns[era%w.abyss.towns.length]
+    td.techEra=era;td.wall=60;td.underSiege=true;td.truceWith=era===6?1:0
+    w.abyss.sites[0].surface=true;w.abyss.sites[0].shelterPop=12
+    w.abyss.groups[0].siteId=w.abyss.sites[0].id
+    art.drawAbyssLayer(ctx,brush,w,net,()=>true,1500+era*200)
+  }
+  w.abyss.pet.tamed.push({id:99,clade:'fungal',name:'菌灵#99',bond:60,tamedDay:1,trait:'spore_cloud'})
+  art.drawTamedMonsters(ctx,brush,w,200,200,2000)
+  assert.ok(rects>300&&arcs>20)
+})
+
+test('自由开垦与建筑无上限，经典地标与自由建筑合并且全建筑支持定位、摧毁、修复、改建、拆除',()=>{
+  const exp=deps['./worldExpansion'],{api}=setup()
+  const start=new Date(2026,2,10,9,0).getTime()
+  const w=createWorld(12345,start,mind)
+  w.built.push('house','pier','coop','bridge','beacon')
+
+  for(const key of Object.keys(projects)){
+    const loc=exp.projectLocation(w,key)
+    assert.ok(Number.isSafeInteger(loc)&&loc>=0&&loc<map.cols*map.rows)
+  }
+
+  const farmTiles=[]
+  w.customPlots=[]
+  for(let i=0;i<15;i++){
+    const tile=exp.findOpenFarmTile(w,w.home)
+    assert.ok(tile!==undefined)
+    farmTiles.push(tile)
+    w.customPlots.push({p:tile,kind:i%geography.crops.length,watered:2,planted:start-dayLength*2})
+  }
+  assert.equal(w.customPlots.length,15)
+
+  w.customBuilds=[]
+  for(let i=0;i<6;i++){
+    const tile=exp.findOpenBuildTile(w,w.home)
+    assert.ok(tile!==undefined)
+    const bp=exp.customBlueprints[i%exp.customBlueprints.length]
+    w.customBuilds.push({id:exp.nextCustomBuildId(w),kind:bp.kind,name:bp.name,p:tile,level:1+i,at:start,hp:100})
+  }
+  assert.equal(exp.allPetBuilds(w,projects).length,w.built.length+w.customBuilds.length)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+
+  const targetBuild=w.customBuilds[0]
+  const hits=exp.damageNearbyStructures(w,targetBuild.p,60,120)
+  assert.ok(hits.length>0)
+  assert.ok(targetBuild.hp<100)
+  assert.ok(w.customPlots.some(p=>p.ruined===true))
+  assert.ok(w.landmarkMods&&Object.keys(w.landmarkMods).length>0)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+
+  targetBuild.hp=0
+  assert.ok(exp.repairCustomBuild(w,targetBuild.id))
+  assert.equal(targetBuild.hp,100)
+  const damagedKey=Object.keys(w.landmarkMods)[0]
+  assert.equal(exp.repairLandmark(w,damagedKey),true)
+  assert.equal(w.landmarkMods?.[damagedKey],undefined)
+
+  const changed=exp.repurposeCustomBuild(w,targetBuild.id,5)
+  assert.equal(changed.kind,exp.customBlueprints[5].kind)
+  assert.equal(changed.name,exp.customBlueprints[5].name)
+  assert.ok(exp.repurposeLandmark(w,'house',6))
+  assert.equal(exp.allPetBuilds(w,projects).find(b=>b.key==='house').name,exp.customBlueprints[6].name)
+  assert.ok(exp.upgradeLandmark(w,'house').level===2)
+  assert.ok(exp.customDefenseBonus(w)>0)
+
+  assert.equal(exp.demolishLandmark(w,'beacon'),true)
+  assert.equal(exp.allPetBuilds(w,projects).some(b=>b.key==='beacon'),false)
+  assert.equal(exp.demolishedPetLandmarks(w,projects).some(b=>b.key==='beacon'),true)
+  assert.equal(exp.repairLandmark(w,'beacon'),true)
+  assert.equal(exp.allPetBuilds(w,projects).some(b=>b.key==='beacon'),true)
+
+  const removed=exp.demolishCustomBuild(w,targetBuild.id)
+  assert.equal(removed.id,targetBuild.id)
+  assert.equal(w.customBuilds.length,5)
+
+  const net=civ.civilization(w.seed)
+  const city0=w.society.counts[0].city
+  city0.levels[0]=5
+  city0.site=0
+  city0.progress=40
+  assert.equal(town.damageTownLot(city0,1,120),0)
+  assert.equal(town.lotHp(city0,1),0)
+  assert.equal(town.validCity(city0,net.layout.districts[0]),true)
+  assert.equal(town.repairTownLot(city0,1),true)
+  assert.equal(town.lotHp(city0,1),100)
+  assert.equal(town.repurposeTownLot(city0,1,'巡防所'),true)
+  assert.equal(town.lotKind(net.layout.districts[0],city0,1),'巡防所')
+  assert.equal(town.demolishTownLot(city0,1),true)
+  assert.equal(town.lotRemoved(city0,1),true)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+
+  const {api:lifeApi,received,send,localStorage:ls}=setup()
+  const b0=w.customBuilds[0]
+  b0.hp=0
+  w.landmarkMods={...(w.landmarkMods??{}),coop:{hp:40}}
+  ls.setItem('penguin-pal-world-v1:save:one',JSON.stringify(w))
+  const life=lifeApi.worldLife()
+  life.tick({doc,native:true,allowModel:false,provider:''},w.time)
+  send('watch')
+  send({seed:w.seed,kind:'buildOp',op:'repair',id:b0.id})
+  assert.equal(received.at(-1).world.customBuilds.find(x=>x.id===b0.id).hp,100)
+  send({seed:w.seed,kind:'buildOp',op:'repair',landmark:'coop'})
+  assert.equal(received.at(-1).world.landmarkMods?.coop,undefined)
+  send({seed:w.seed,kind:'buildOp',op:'repurpose',landmark:'coop',bp:5})
+  assert.equal(received.at(-1).world.landmarkMods.coop.name,exp.customBlueprints[5].name)
+  send({seed:w.seed,kind:'buildOp',op:'demolish',landmark:'coop'})
+  assert.equal(received.at(-1).world.landmarkMods.coop.demolished,true)
+  send({seed:w.seed,kind:'buildOp',op:'rebuild',landmark:'coop'})
+  assert.equal(received.at(-1).world.landmarkMods?.coop,undefined)
+  send({seed:w.seed,kind:'buildOp',op:'repurpose',id:b0.id,bp:6})
+  assert.equal(received.at(-1).world.customBuilds.find(x=>x.id===b0.id).name,exp.customBlueprints[6].name)
+  const beforeCount=received.at(-1).world.customBuilds.length
+  send({seed:w.seed,kind:'buildOp',op:'demolish',id:b0.id})
+  assert.equal(received.at(-1).world.customBuilds.length,beforeCount-1)
+
+  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'repair'})
+  assert.equal(town.lotRemoved(received.at(-1).world.society.counts[0].city,1),false)
+  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'repurpose',nextKind:'诊所'})
+  assert.equal(received.at(-1).world.society.counts[0].city.kinds['1'],'诊所')
+  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'demolish'})
+  assert.equal(town.lotRemoved(received.at(-1).world.society.counts[0].city,1),true)
+  life.close()
+
+  const animalMod=deps['./worldAnimals']
+  const aw=createWorld(54321,start,mind)
+  aw.built.push('coop','barn')
+  animalMod.stockRanch(aw)
+  for(let k=0;k<22;k++)animalMod.hatchChick(aw)
+  assert.ok(aw.animals.livestock.length>24)
+  for(let k=0;k<18;k++){
+    aw.animals.tamed.push({id:aw.animals.next++,kind:'fox',name:'赤狐',nick:'火尾#'+k,role:'pet',bond:40,at:start})
+  }
+  assert.ok(aw.animals.tamed.length>14)
+  assert.ok(api.parseWorld(JSON.stringify(aw)))
 })

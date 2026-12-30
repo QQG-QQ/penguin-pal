@@ -1,5 +1,9 @@
 import {validCivic} from './worldCivicSave'
 import {validAnimals} from './worldAnimals'
+import {ensureAbyss} from './worldAbyss'
+import {validAbyss} from './worldAbyssSave'
+import {customBlueprints,demolishCustomBuild,demolishLandmark,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,validExpansion} from './worldExpansion'
+import {demolishTownLot,lotKind,repairTownLot,repurposeTownLot,townBlueprints} from './worldTown'
 import {validScars} from './worldTerrain'
 import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
 export {worldMindSyncEnabled,setWorldMindSync} from './worldBridge'
@@ -27,6 +31,8 @@ export type Feedback={seed:number;kind:'governance';mode:0|1|2}|{seed:number;kin
   |{seed:number;kind:'clock';field:ClockMode|'paused';value:number|boolean}
   |{seed:number;kind:'intent';mode:'company'|'direct'|'watch';act:RequestAction;start:number}
   |{seed:number;kind:'mount';id?:number}
+  |{seed:number;kind:'buildOp';op:'repair'|'repurpose'|'demolish'|'rebuild';id?:number;bp?:number;landmark?:string}
+  |{seed:number;kind:'townBuildOp';town:number;index:number;op:'repair'|'repurpose'|'demolish';nextKind?:string}
 export type Snapshot={canSuggest?:boolean;world?:World;name:string;notice:string;model:string;mood:number;still:boolean;weatherStatus?:string;storage?:string;frozen?:boolean}
 const weatherKey=channelName+':weather'
 const birthdayKey=channelName+':birthday'
@@ -56,7 +62,6 @@ export function setPlanner(id:string,provider:string){
 const owns=(obj:object,key:string)=>Object.prototype.hasOwnProperty.call(obj,key)
 function isWish(s:unknown):s is Wish{return typeof s==='string'&&owns(wishes,s)}
 const validNumber=(x:number)=>Number.isSafeInteger(x)&&x>=0
-const worldLimit=512*1024
 const replayBatch=6*dayLength
 function validContinent(w:World){
   const {trip,lands,job}=w
@@ -75,7 +80,7 @@ function validContinent(w:World){
   return job.route.every((p,i)=>unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&(!i||distance(job.route[i-1],p)===1&&connected(job.route[i-1],p)))
 }
 export function parseWorld(raw:string|null){
-  if(!raw||raw.length>worldLimit||new TextEncoder().encode(raw).length>worldLimit)return
+  if(!raw)return
   try{
     const w=JSON.parse(raw) as World,j=w.job
     if(w.clock!==undefined&&!validClock(w.clock)||w.time>=8640000000000000)return
@@ -90,7 +95,7 @@ export function parseWorld(raw:string|null){
         j.end-j.start>dayLength+(j.march?j.march.arrival-j.start+(j.act==='sleep'?2*hourMs:0):w.clock?(j.route.length-1)*(j.pace??390):0))||
       !Array.isArray(j.route)||!j.route.length||j.route.length>(old?782:2048)||!j.route.every(p=>validNumber(p)&&p<(old?782:preview?49152:cols*rows)))return
     if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=w.beds.length))return
-    if(j.act==='build'&&!owns(projects,j.project!))return
+    if(j.act==='build'&&!j.customBuild&&!owns(projects,j.project!))return
     if(!Array.isArray(w.beds)||w.beds.length!==(old?12:fieldCount(w.built))||
       !w.beds.every(b=>[b.kind,b.watered,b.planted].every(validNumber)&&b.kind<(old?4:crops.length)&&
         (b.untilled===undefined||b.untilled===true)))return
@@ -112,9 +117,10 @@ export function parseWorld(raw:string|null){
         if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
       }
     }
-    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w))return
+    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validExpansion(w))return
     initializeTowns(w.society,net)
     initializeCivic(w)
+    ensureAbyss(w)
     return w
   }catch{return}
 }
@@ -129,10 +135,14 @@ export function loadWorld(id:string,storage:Storage){
 }
 export function saveWorld(id:string,w:World,storage:Storage){
   const key=saveKey(id),raw=storage.getItem(key)
-  if(raw&&parseWorld(raw))storage.setItem(key+':previous',raw)
   const data=JSON.stringify({...w,weather:undefined})
-  if(new TextEncoder().encode(data).length>worldLimit)throw Error('小世界存档超过容量限制，已保留原数据。')
-  storage.setItem(key,data)
+  try{
+    if(raw&&parseWorld(raw))storage.setItem(key+':previous',raw)
+    storage.setItem(key,data)
+  }catch{
+    storage.removeItem(key+':previous')
+    storage.setItem(key,data)
+  }
 }
 export function worldRecall(id:string,input:string,view?:SyncView){
   const question=input.replace(/\s/g,'').replace(/[呀呢啊吗？?！!。]+$/,'')
@@ -495,6 +505,67 @@ export function worldLife(receive?:(view:SyncView)=>void){
       if(message.id===undefined)delete w.animals.mount
       else if(w.animals.tamed.some(t=>t.id===message.id&&t.role==='mount'))w.animals.mount=message.id
       else return
+    }else if(message.kind==='buildOp'){
+      const log=(text:string)=>{w!.journal.unshift({at:w!.time,text,important:true});if(w!.journal.length>80)w!.journal.pop()}
+      if(message.id!==undefined&&Number.isSafeInteger(message.id)){
+        const target=w.customBuilds?.find(item=>item.id===message.id)
+        if(!target)return
+        if(message.op==='repair'||message.op==='rebuild'){
+          if(target.hp>=100)return
+          const wasRuined=target.hp===0
+          w.bag.wood-=Math.min(w.bag.wood,2);w.bag.stone-=Math.min(w.bag.stone,1)
+          repairCustomBuild(w,target.id)
+          log((wasRuined?'从废墟重建了「':'修缮了「')+target.name+'」。')
+        }else if(message.op==='repurpose'&&Number.isSafeInteger(message.bp)&&message.bp!>=0&&message.bp!<customBlueprints.length){
+          const oldName=target.name
+          w.bag.wood-=Math.min(w.bag.wood,2)
+          const next=repurposeCustomBuild(w,target.id,message.bp!)
+          if(next)log('将「'+oldName+'」改建为「'+next.name+'」。')
+        }else if(message.op==='demolish'){
+          if(w.job.customBuild?.id===message.id)return
+          const removed=demolishCustomBuild(w,message.id)
+          if(!removed)return
+          w.bag.wood+=removed.hp>0?4:2
+          if(removed.hp>0)w.bag.stone+=2
+          log('拆除了「'+removed.name+'」，腾出了空地并回收部分建材。')
+        }else return
+      }else if(typeof message.landmark==='string'&&w.built.includes(message.landmark as keyof typeof projects)){
+        const key=message.landmark,mod=w.landmarkMods?.[key]
+        const label=mod?.name??projects[key as keyof typeof projects][0]
+        if(message.op==='repair'||message.op==='rebuild'){
+          if(!mod||(!mod.demolished&&mod.hp>=100))return
+          w.bag.wood-=Math.min(w.bag.wood,2);w.bag.stone-=Math.min(w.bag.stone,1)
+          repairLandmark(w,key)
+          log((mod.demolished||mod.hp===0?'重建了「':'修缮了「')+label+'」。')
+        }else if(message.op==='repurpose'&&Number.isSafeInteger(message.bp)&&message.bp!>=0&&message.bp!<customBlueprints.length){
+          w.bag.wood-=Math.min(w.bag.wood,2)
+          const next=repurposeLandmark(w,key,message.bp!)
+          if(next)log('将「'+label+'」改建为「'+next.name+'」。')
+        }else if(message.op==='demolish'){
+          if(w.job.customBuild?.landmark===key||!demolishLandmark(w,key))return
+          w.bag.wood+=(mod?.hp??100)>0?4:2
+          if((mod?.hp??100)>0)w.bag.stone+=2
+          log('拆除了「'+label+'」，腾出了地块并回收部分建材。')
+        }else return
+      }else return
+    }else if(message.kind==='townBuildOp'){
+      const count=w.society.counts[message.town],city=count?.city
+      const plan=civilization(w.seed).layout.districts[message.town]
+      if(!city||!plan||!Number.isInteger(message.index)||message.index<0||message.index>=city.levels.length)return
+      const townName=civilization(w.seed).towns[message.town].name
+      const log=(text:string)=>{w!.journal.unshift({at:w!.time,text,important:true});if(w!.journal.length>80)w!.journal.pop()}
+      const curKind=lotKind(plan,city,message.index)
+      if(message.op==='repair'){
+        if(!repairTownLot(city,message.index))return
+        log(townName+'修缮重建了「'+curKind+'」。')
+      }else if(message.op==='repurpose'&&typeof message.nextKind==='string'&&townBlueprints.includes(message.nextKind as typeof townBlueprints[number])){
+        if(!repurposeTownLot(city,message.index,message.nextKind))return
+        log(townName+'将「'+curKind+'」改建为「'+message.nextKind+'」。')
+      }else if(message.op==='demolish'){
+        if(!demolishTownLot(city,message.index))return
+        count.stores=Math.min(200,count.stores+4)
+        log(townName+'拆除了「'+curKind+'」，腾出空地并回收建材。')
+      }else return
     }else if(message.kind==='governance'&&w.society.civic&&[0,1,2].includes(message.mode)){
       w.society.civic.mode=message.mode
     }else if(message.kind==='settings'&&validSettings(message.settings)){

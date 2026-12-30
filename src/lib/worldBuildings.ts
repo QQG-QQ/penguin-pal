@@ -233,15 +233,28 @@ export function overgrown(r:Brush,p:number,green:number){
   r(x-8,y-16,16,11,ink);r(x-7,y-14,14,7,'#a35d3c')
   for(let a=0;a<green/4;a++)r(x-22+a*7%42,y-9-a*17%37,5,9,a%2?'#629246':'#80a54a')
 }
+function drawTownRuin(r:Brush,x:number,y:number,hp:number,t:number){
+  if(hp===0){
+    r(x-20,y-10,40,12,'#362c28aa')
+    r(x-16,y-14,13,9,'#6d6159');r(x+2,y-12,12,8,'#594f49');r(x-6,y-18,11,7,'#7d7168')
+    const puff=(t/95)%16
+    r(x-3+Math.sin(t/280)*3,y-20-puff,6,5,'#5e555988')
+    return
+  }
+  r(x-16,y-42,32,4,'#2b1f1c')
+  r(x-15,y-41,Math.max(2,Math.round(30*hp/100)),2,hp>50?'#e6b34a':'#d9534f')
+  r(x-9,y-16,3,9,'#2b1f1c99');r(x+6,y-20,2,8,'#2b1f1c99')
+}
 export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRenderingContext2D;night:boolean;t:number;region?:Region;hour?:number;festival?:boolean;dry?:boolean}){
   const {ctx,region}=view
-  const active=cityLots(plan,city)
+  const active=cityLots(plan,city).filter(lot=>!lot.removed)
   if(city.site===city.levels.length){
-    active.push({...plan.parcels[city.site],index:city.site,level:0})
-    for(const a of plan.annexes)if(a.parent===city.site)active.push({...a,index:a.parent,level:0})
+    active.push({...plan.parcels[city.site],index:city.site,level:0,hp:100,removed:false,primary:true})
+    for(const a of plan.annexes)if(a.parent===city.site)active.push({...a,index:a.parent,level:0,hp:100,removed:false,primary:false})
   }
-  for(const {p,kind,index,level,wide} of active.sort((a,b)=>Y(a.p)-Y(b.p))){
+  for(const {p,kind,index,level,wide,hp} of active.sort((a,b)=>Y(a.p)-Y(b.p))){
     const x=X(p),y=Y(p)-11
+    if(hp===0&&level>0){drawTownRuin(r,x,y+11,0,view.t);continue}
     const draw:Brush=(u,v,w,h,c)=>r(x+u,y+v,w,h,c)
     const variant=Math.floor(noise(p,19)*16)
     const closed=!!region&&index>=city.levels.length-region.vacant&&level>0
@@ -250,6 +263,7 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     const front={r:draw,kind,level,variant,night,t}
     if(level&&(kind==='学校'||kind.endsWith('公司')))institution(ctx,front,p,!!wide)
     else if(level)building(front)
+    if(hp<100&&level>0)drawTownRuin(r,x,y+11,hp,view.t)
     if(closed){overgrown(r,p,region!.green);continue}
     if(level&&kind==='民居'&&view.hour!==undefined){
       if([7,12,18].includes(Math.floor(view.hour)))for(let j=0;j<3;j++){

@@ -14,6 +14,7 @@ import {neighbors} from './worldRegions'
 import {designFor} from './worldInteriors'
 import {cityLots,companyKind,develop,facility,initialCity,service,validCity} from './worldTown'
 import {migrate,profile,startRegistry,validRegistry,vitalDay,type Registry} from './worldPopulation'
+import {abyssDay,ensureAbyss} from './worldAbyss'
 import type {World} from './companionWorld'
 
 export type Society={
@@ -21,7 +22,7 @@ export type Society={
   day:number;counts:Census[];homes:number[];moving:{id:number;to:number}|null
   bonds:number[];history:{day:number;text:string}[];protectedDays:number;traded:number
 }
-type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'|'clock'>&Partial<Pick<World,'friends'|'stamp'>>
+type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'|'clock'>&Partial<Pick<World,'friends'|'stamp'|'home'|'abyss'|'built'|'customBuilds'|'customPlots'|'landmarkMods'>>
 type RoadStop=[tile:number,from:number,until:number]
 export type Attendance={
   day:number;hour:number;sky:number;roads:RoadStop[];trails:number[];rest:number[]
@@ -146,7 +147,7 @@ function exchange(map:Network,s:Society,book?:EventBook){
   return map.towns[from].name+'有'+moved+'人迁往'+map.towns[to].name+
     (s.moving?'，包括'+profile(s,s.moving.id).name:'')
 }
-function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather']){
+function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather'],home?:number,abyss?:World['abyss'],host?:Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'>){
   const returning=overnight(map,s,book)
   if(s.moving){
     const link=connection(map,s.homes[s.moving.id],s.moving.to,false)
@@ -171,6 +172,7 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weat
   }
   notes.unshift(...vitalDay(map,s,friends))
   if(s.civic)civilDay(map,s,book,weather)
+  if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host)
   if(s.civic?.attendance)attendance({seed:map.seed,society:s,time:s.day*dayLength,weather}).returning=returning
   const migration=s.civic?'':exchange(map,s,book)
   if(migration)notes.unshift(migration)
@@ -194,9 +196,11 @@ export function progressSociety(w:SocietyWorld,at:number){
   }
   const map=civilization(w.seed)
   initializeTowns(s,map)
+  const abyss=w.home!==undefined?ensureAbyss(w as Pick<World,'seed'|'society'|'home'|'abyss'>):w.abyss
   const live=w.clock&&w.weather?calendar({...w,time:at}).weather:undefined
   const weather=w.clock?live&&{...live,at}:w.weather
-  while(s.day<day)advanceDay(map,s,w.friends,w.events,weather)
+  const host=w.home!==undefined&&w.built?w as Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'>:undefined
+  while(s.day<day)advanceDay(map,s,w.friends,w.events,weather,w.home,abyss,host)
   return true
 }
 export function landUse(w:SocietyWorld,x:number,y:number){

@@ -111,9 +111,8 @@ watch(()=>props.active, (active,_,cleanup)=>{
     if(!stopped)timer=setTimeout(poll,state.value.busy?600:2400)
   }
   void poll()
-  cleanup(()=>{stopped=true;clearTimeout(timer);void revoke()})
+  cleanup(()=>{stopped=true;clearTimeout(timer);permissionOpen.value=false})
 },{immediate:true})
-watch(selected,()=>{if(props.native)void revoke()})
 const viewingReply=ref<{input:string;answer:string}>()
 watch(()=>[props.session,props.view?.document.petId,props.active] as const,([session,id,active],old)=>{
   if(!active||session!==old[0]||id!==old[1])viewingReply.value=undefined
@@ -215,9 +214,9 @@ function send(queue=false){
     </section>
     <section v-else-if="permissionOpen" class="approval">
       <label>联网工具<select :value="state.web" @change="act('policy',{web:($event.target as HTMLSelectElement).value,delegate:state.delegate})"><option value="ask">逐次批准</option><option value="auto">帮我批准</option><option value="off">关闭</option></select></label>
-      <label><input type="checkbox" :checked="state.delegate" @change="delegateRoutine">帮我批准常规操作</label>
-      <small>代批常用应用、复核和基础查询。本地模型还可查询硬件、读取明确指定的源码和目录。联网代批涵盖公开查询、常见搜索引擎的标准浏览器搜索和读取结果链接。联网已关闭时保持关闭。</small>
-      <small>隐私数据、文件修改、桌面控制和影响不明确的命令仍会询问。关闭聊天撤销代批。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
+      <label><input type="checkbox" :checked="state.delegate" @change="delegateRoutine">帮我批准大部分操作</label>
+      <small>自动批准常用应用、桌面控件、常规 PowerShell、文件读写与单文件修改、复核、技能与 MCP。联网开启“帮我批准”时自动放行常规搜索、网页读取与浏览器打开（联网已关闭时保持关闭）。</small>
+      <small>高危/破坏性命令、敏感凭据文件与批量写入仍会询问。设置自动保存，关闭聊天框不会重置。{{state.grants.map((id:string)=>apps[id]).join('、')}}</small>
       <button @click="diagnostics?diagnostics=undefined:showDiagnostics()">{{diagnostics?'收起诊断':'查看最近任务诊断'}}</button>
       <section v-if="diagnostics" class="batch">
         <small>仅本机加密保存最近 30 个任务，不记录原始路径、提示词和工具输出。共 {{diagnostics.length}} 项</small>

@@ -1,4 +1,5 @@
 import {projects,type World} from './companionWorld'
+import {abyssStages,outcomeMeta} from './worldAbyssData'
 import type {SyncDocument} from './companionSync'
 import {catalog,eventRegion,phases,regionNames,risky} from './worldEventData'
 import {regions} from './worldMap'
@@ -26,6 +27,11 @@ export interface WorldSnapshot {
   friendTiers:number[]
   journalAt:number
   heardKey:string
+  abyssStage?:string
+  abyssOutcome?:string
+  abyssTamed?:number
+  abyssFallen?:number
+  abyssDestroyed?:boolean
 }
 
 export interface BridgeState {
@@ -177,7 +183,12 @@ export function captureWorldSnapshot(w:World):WorldSnapshot{
     visited:w.lands.map(l=>l.visits>0),
     friendTiers:w.friends.map(friendTier),
     journalAt:w.journal[0]?.at??0,
-    heardKey:heardKey(w)
+    heardKey:heardKey(w),
+    abyssStage:w.abyss?.stage,
+    abyssOutcome:w.abyss?.outcome,
+    abyssTamed:w.abyss?.pet.tamed.length??0,
+    abyssFallen:w.abyss?.pet.fallenFriends.length??0,
+    abyssDestroyed:w.abyss?.pet.ranchDestroyed??false
   }
 }
 
@@ -186,8 +197,8 @@ function cleanLine(text:string,limit=72){
 }
 
 function classifyJournal(text:string,act?:World['job']['act']):{category:WorldCategory;tone:WorldTone;delta:number}{
-  if(/退票|受阻|失败|落空|灾害|洪|火|风灾|塌方|缺|不够|疲惫/.test(text))
-    return {category:/退票|受阻/.test(text)?'远行':'见闻',tone:'波折',delta:-0.4}
+  if(/退票|受阻|失败|落空|灾害|洪|火|风灾|塌方|缺|不够|疲惫|离世|摧毁|攻陷|倒退|负伤|流亡/.test(text))
+    return {category:/退票|受阻/.test(text)?'远行':'见闻',tone:'波折',delta:-0.5}
   if(/建好|修好|翻新|装饰|布置/.test(text))
     return {category:'建造',tone:'轻快',delta:0.6}
   if(/到达|前往|抵达|车票|渡轮|列车|飞艇|远行|启程|扎营/.test(text))
@@ -317,6 +328,74 @@ function collectHighlightCandidates(prev:WorldSnapshot,w:World):WorldSyncItem[]{
         summary,
         `【近况】小世界见闻 · ${cleanLine(summary,120)}。`
       ))
+    }
+  }
+  const ab=w.abyss
+  if(ab){
+    if(prev.abyssStage&&ab.stage!==prev.abyssStage){
+      const stageName=abyssStages.find(s=>s.id===ab.stage)?.name??ab.stage
+      list.push(makeHighlight(
+        `abyss:stage:${ab.stage}`,
+        '见闻',
+        '波折',
+        -0.5,
+        `地底苏醒演化至「${stageName}」`,
+        `【近况】小世界深渊 · 地底苏醒自然演化进入「${stageName}」。`
+      ))
+    }
+    if(prev.abyssOutcome&&ab.outcome!==prev.abyssOutcome&&ab.outcome!=='evolving'){
+      const meta=outcomeMeta[ab.outcome]
+      list.push(makeHighlight(
+        `abyss:outcome:${ab.outcome}`,
+        '见闻',
+        ab.outcome==='coexistence'||ab.outcome==='surface_suppressed'||ab.outcome==='continental_grid'?'轻快':'波折',
+        ab.outcome==='coexistence'||ab.outcome==='surface_suppressed'||ab.outcome==='continental_grid'?0.6:-0.6,
+        `世界进入「${meta.name}」格局`,
+        `【近况】小世界深渊 · 世界自然演化出「${meta.name}」：${meta.summary}。`
+      ))
+    }
+    if(prev.abyssFallen!==undefined&&ab.pet.fallenFriends.length>prev.abyssFallen){
+      const n=ab.pet.fallenFriends.length
+      list.push(makeHighlight(
+        `abyss:fallen:${n}`,
+        '社交',
+        '波折',
+        -1.2,
+        '熟识的伙伴在深渊灾变中离世，心里很难过',
+        `【近况】小世界深渊 · 熟识的伙伴在灾变中离世，留下了挥之不去的难过与怀念。`
+      ))
+    }
+    if(prev.abyssDestroyed===false&&ab.pet.ranchDestroyed){
+      list.push(makeHighlight(
+        `abyss:ranch-lost:${ab.day}`,
+        '生活',
+        '波折',
+        -1.0,
+        '牧场防线被怪物摧毁，负伤流亡寻找新住所',
+        `【近况】小世界深渊 · 牧场在怪物袭击中被毁，负伤休养并踏上流亡重建之路。`
+      ))
+    }else if(prev.abyssDestroyed===true&&!ab.pet.ranchDestroyed){
+      list.push(makeHighlight(
+        `abyss:ranch-rebuilt:${ab.day}`,
+        '建造',
+        '轻快',
+        0.9,
+        '重返故土并初步重建起牧场防线',
+        `【近况】小世界深渊 · 熬过流亡后重返故土，重新建起了牧场防线。`
+      ))
+    }
+    if(prev.abyssTamed!==undefined&&ab.pet.tamed.length>prev.abyssTamed){
+      const newest=ab.pet.tamed[ab.pet.tamed.length-1]
+      if(newest){
+        list.push(makeHighlight(
+          `abyss:tame:${newest.id}`,
+          '探索',
+          '轻快',
+          0.7,
+          `收养了温顺的地底生物「${newest.name}」`,
+          `【近况】小世界深渊 · 收养并驯化了地底生物「${newest.name}」。`
+        ))
+      }
     }
   }
   const freshEntries=w.journal.filter(e=>e.at>prev.journalAt)

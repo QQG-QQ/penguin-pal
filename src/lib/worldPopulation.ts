@@ -175,6 +175,21 @@ export function vitalDay(map:Network,s:Society,visits?:number[]){
   fillHouseholds(s)
   return news
 }
+export function applyWarCasualties(s:Society,town:number,limit:number,visits?:number[]){
+  const book=s.registry
+  if(!book||limit<=0||!s.counts[town]?.people)return [] as {key:number;slot:number;wasFriend:boolean}[]
+  const away=new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
+  const fallen:{key:number;slot:number;wasFriend:boolean}[]=[]
+  for(let i=book.rows.length-1;i>=0&&fallen.length<limit;i--){
+    const row=book.rows[i]
+    if(row[3]!==town||row[5]<0||away.has(row[0]))continue
+    const wasFriend=i<named&&(visits?.[i]??0)>0
+    fallen.push({key:row[0],slot:i,wasFriend})
+    retireIdentity(s,i,visits)
+  }
+  fillHouseholds(s)
+  return fallen
+}
 export function migrate(s:Society,from:number,to:number,limit:number,busy?:Set<number>){
   const rows=s.registry!.rows
   const eligible=(row:Life)=>row[3]===from&&!busy?.has(row[0])&&row[5]>=0&&row[5]<=s.day&&ageAt(row,s.day)>=cfg.adult&&ageAt(row,s.day)<cfg.retire

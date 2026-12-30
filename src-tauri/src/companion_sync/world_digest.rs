@@ -96,6 +96,47 @@ fn active_mount_nick(data: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn abyss_summary(data: &Value) -> Option<String> {
+    let a = data.get("abyss")?;
+    let stage = match a["stage"].as_str()? {
+        "dormant" => "潜伏期",
+        "gestation" => "孕育期",
+        "emergence" => "涌现期",
+        "erosion" => "侵蚀期",
+        "warfare" => "战争期",
+        "civilization" => "文明对抗期",
+        "endgame" => "最终演化期",
+        _ => return None,
+    };
+    let path = match a["pet"]["path"].as_str().unwrap_or("ranch") {
+        "adventurer" => "冒险探渊",
+        "crafter" => "军需工匠",
+        "defender" => "协防救援",
+        "tamer" => "驯养地底生物",
+        "refugee" => "流亡寻址",
+        "diplomat" => "异族交涉",
+        _ => "守卫牧场",
+    };
+    let mut notes = vec![format!("深渊处于{stage}")];
+    let nests = a["surfaceNests"].as_u64().unwrap_or(0);
+    if nests > 0 {
+        notes.push(format!("地表巢穴{nests}处"));
+    }
+    let injury = a["pet"]["injuryDays"].as_u64().unwrap_or(0);
+    if injury > 0 {
+        notes.push(format!("正负伤休养(余{injury}天)"));
+    } else if a["pet"]["exiled"] == true {
+        notes.push("因牧场被毁流亡避难中".into());
+    } else {
+        notes.push(format!("我当前选择{path}"));
+    }
+    let tamed = a["pet"]["tamed"].as_array().map(|v| v.len()).unwrap_or(0);
+    if tamed > 0 {
+        notes.push(format!("收养地底生物{tamed}只"));
+    }
+    Some(notes.join("，"))
+}
+
 fn animals_summary(data: &Value) -> Option<String> {
     let animals = data.get("animals")?;
     let mut items: Vec<String> = Vec::new();
@@ -223,6 +264,9 @@ pub(crate) fn summarize_world(data: &Value) -> Option<String> {
 
     if let Some(animals) = animals_summary(data) {
         parts.push(animals);
+    }
+    if let Some(abyss) = abyss_summary(data) {
+        parts.push(abyss);
     }
 
     if let Some(journal) = data["journal"].as_array() {

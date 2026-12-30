@@ -36,10 +36,10 @@ for(const provider of ['ollama','codex','deepseek'])test(provider+' uses the sam
  t.text.value='追加';await t.send()
  t.text.value='下一项';await t.send(true)
  await t.act('stop')
- await t.revoke()
  t.props.active=false
  await nextTick()
- assert.deepEqual(t.calls.map(v=>v.op),['start','approve','decline','append','queue','stop','revoke'])
+ assert.deepEqual(t.calls.map(v=>v.op),['start','approve','decline','append','queue','stop'])
+ await t.revoke()
  assert.equal(t.calls.at(-1).op,"revoke")
 })
 test('open chat tracks external engine changes without refreshing each poll',async()=>{

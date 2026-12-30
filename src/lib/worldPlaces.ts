@@ -4,7 +4,7 @@ import {learn,known} from './worldKnowledge'
 import {civilJobs,civilRooms,outpostLots,stock} from './worldLedger'
 import type {Action,World} from './companionWorld'
 import {calendar} from './worldCalendar'
-import {cityTile} from './worldTown'
+import {cityTile,lotHp,lotKind,lotRemoved} from './worldTown'
 import {civilization,nearTown,projectSite} from './worldCivilization'
 import {localTravelers,resident,type LocalPerson} from './worldSociety'
 import {cols,connected,distance,fromVillage,noise,passable,regionOf,sightAt,sites,terrain,waterfalls} from './worldMap'
@@ -14,7 +14,9 @@ import {backDoor,designFor,reception,entrance,habitats,indoorRoute,interior,obje
 const caveTypes=['天然洞穴','矿洞','树洞','溶洞','地下河','山体裂隙','冰洞','山体裂隙','天然洞穴','溶洞','潮汐洞','水下礁洞']
 const catalog=new WeakMap<World['society'],{key:string;list:Place[]}>()
 export function spaces(w:World){
-  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.p,v.homes]),...w.built,...w.society.counts.map(c=>c.city?.levels.join(''))].join('/')
+  const lmKey=w.landmarkMods?Object.entries(w.landmarkMods).map(([k,m])=>k+':'+m.hp+(m.kind??'')+(m.demolished?'d':'')).join(','):''
+  const cityKey=w.society.counts.map(c=>[c.city?.levels.join(''),c.city?.removed?.join(','),c.city?.ruins?Object.entries(c.city.ruins).join(','):'',c.city?.kinds?Object.entries(c.city.kinds).join(','):''].join('|'))
+  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.p,v.homes]),...w.built,lmKey,...cityKey].join('/')
   const old=catalog.get(w.society)
   if(old?.key===key)return old.list
   const list:Place[]=[],map=civilization(w.seed)
@@ -28,28 +30,40 @@ export function spaces(w:World){
     }
     list.push({id,p,kind,doors,name,level,town,region:regionOf(p)})
   }
-  add('home',w.home,w.built.includes('house')?'木屋':'帐篷',w.built.includes('loft')?3:1,'家')
+  const activeLm=(k:string)=>{
+    const m=w.landmarkMods?.[k]
+    return !m||(!m.demolished&&m.hp>0)
+  }
+  const houseMod=w.landmarkMods?.house
+  add('home',w.home,w.built.includes('house')&&activeLm('house')?(houseMod?.kind??'木屋'):'帐篷',w.built.includes('loft')&&activeLm('loft')?3:(houseMod?.level??1),houseMod?.name??'家')
   add('friend',sites.visit,'民居',1,'邻居家')
   add('forge',sites.craft,'工坊');add('fire',sites.cook,'露天厨房');add('ruin',sites.explore,'遗迹')
   if(w.village>=12)add('annex',fromVillage(4*34+7),'谷物风车')
   if(w.village>=24)add('clock',fromVillage(10*34+26),'钟楼',2)
-  if(w.built.includes('coop'))add('coop',sites.feed,'鸡舍')
-  if(w.built.includes('barn'))add('barn',sites.feed+3,'牛棚')
-  if(w.built.includes('beacon'))add('beacon',sites.beacon,'山顶灯塔',2)
-  if(w.built.includes('pier'))add('pier',sites.fish,'河畔凉亭')
-  for(const [j,[key,kind]] of works.entries())if(w.built.includes(key))add('b'+j,projectSite(w.seed,j),kind)
+  if(w.built.includes('coop')&&activeLm('coop'))add('coop',sites.feed,w.landmarkMods?.coop?.kind??'鸡舍',w.landmarkMods?.coop?.level??1,w.landmarkMods?.coop?.name??'鸡舍')
+  if(w.built.includes('barn')&&activeLm('barn'))add('barn',sites.feed+3,w.landmarkMods?.barn?.kind??'牛棚',w.landmarkMods?.barn?.level??1,w.landmarkMods?.barn?.name??'牛棚')
+  if(w.built.includes('beacon')&&activeLm('beacon'))add('beacon',sites.beacon,w.landmarkMods?.beacon?.kind??'山顶灯塔',w.landmarkMods?.beacon?.level??2,w.landmarkMods?.beacon?.name??'山顶灯塔')
+  if(w.built.includes('pier')&&activeLm('pier'))add('pier',sites.fish,w.landmarkMods?.pier?.kind??'河畔凉亭',w.landmarkMods?.pier?.level??1,w.landmarkMods?.pier?.name??'河畔凉亭')
+  for(const [j,[key,kind]] of works.entries()){
+    if(!w.built.includes(key)||!activeLm(key))continue
+    const m=w.landmarkMods?.[key]
+    add('b'+j,projectSite(w.seed,j),m?.kind??kind,m?.level??1,m?.name??kind)
+  }
   for(const [i,plan] of map.layout.districts.entries()){
-    const town=map.towns[i]
+    const town=map.towns[i],city=w.society.counts[i].city
     add('m'+i,town.market,'集市',1,'集市',i)
     if(w.society.civic?.stall?.town===i)add('pet_stall',town.market,'牧场摊位',1,'企鹅的果蔬摊',i)
     if(plan.quay!==undefined)add('q'+i,plan.quay,'码头',1,'码头',i)
-    w.society.counts[i].city?.levels.forEach((level,j)=>{
+    city?.levels.forEach((level,j)=>{
       const plot=plan.parcels[j]
-      if(plot)add('t'+i+'_'+j,plot.p,plot.kind,level,plot.kind,i)
+      if(plot&&!lotRemoved(city,j)&&lotHp(city,j)>0){
+        const k=lotKind(plan,city,j)
+        add('t'+i+'_'+j,plot.p,k,level,k,i)
+      }
     })
     for(const a of plan.annexes){
-      const level=w.society.counts[i].city?.levels[a.parent]
-      if(level)add(a.id,a.p,a.kind,level,a.kind,i)
+      const level=city?.levels[a.parent]
+      if(level&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)add(a.id,a.p,a.kind,level,a.kind,i)
     }
   }
   for(const v of w.society.civic?.settlements??[]){

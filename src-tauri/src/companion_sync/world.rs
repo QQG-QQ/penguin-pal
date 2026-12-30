@@ -71,11 +71,43 @@ fn valid_city(c: &Value) -> bool {
     ) else {
         return false;
     };
-    levels.len() <= 48
-        && levels.iter().all(|v| v.as_u64().is_some_and(|n| (1..=3).contains(&n)))
-        && (site == -1 && progress == 0
-            || (0..48).contains(&site) && site as usize <= levels.len() && progress < 100
-                && levels.get(site as usize).is_none_or(|v| v != 3))
+    if !levels.iter().all(|v| v.as_u64().is_some_and(|n| n >= 1 && n < (1 << 53)))
+        || !(site == -1 && progress == 0
+            || site >= 0 && site as usize <= levels.len() && progress < 100)
+    {
+        return false;
+    }
+    if let Some(kinds) = city.get("kinds") {
+        let Some(obj) = kinds.as_object() else { return false };
+        for (k, v) in obj {
+            let Ok(idx) = k.parse::<usize>() else { return false };
+            if idx >= levels.len()
+                || idx.to_string() != *k
+                || !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 24)
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(ruins) = city.get("ruins") {
+        let Some(obj) = ruins.as_object() else { return false };
+        for (k, v) in obj {
+            let Ok(idx) = k.parse::<usize>() else { return false };
+            if idx >= levels.len() || idx.to_string() != *k || v.as_u64().is_none_or(|hp| hp >= 100) {
+                return false;
+            }
+        }
+    }
+    if let Some(removed) = city.get("removed") {
+        let Some(arr) = removed.as_array() else { return false };
+        let mut seen = std::collections::HashSet::with_capacity(arr.len());
+        for v in arr {
+            if v.as_u64().is_none_or(|idx| idx as usize >= levels.len() || !seen.insert(idx)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn valid_registry(s: &Value, counts: &[Value], day: u64) -> bool {
@@ -405,8 +437,6 @@ fn valid_animals(data: &Value) -> bool {
     if next >= (1 << 53)
         || hunted_at >= 8_640_000_000_000_000
         || hunted_count >= (1 << 53)
-        || tamed.len() > 14
-        || livestock.len() > 24
     {
         return false;
     }
@@ -498,11 +528,197 @@ fn valid_animals(data: &Value) -> bool {
     true
 }
 
+fn valid_abyss(data: &Value) -> bool {
+    let Some(a) = data.get("abyss") else {
+        return true;
+    };
+    let Some(counts) = data["society"]["counts"].as_array() else {
+        return false;
+    };
+    let Some(next_id) = a["nextId"].as_u64() else {
+        return false;
+    };
+    let Some(stage) = a["stage"].as_str() else {
+        return false;
+    };
+    let Some(outcome) = a["outcome"].as_str() else {
+        return false;
+    };
+    let (Some(sites), Some(groups), Some(_relations), Some(towns), Some(_history)) = (
+        a["sites"].as_array(),
+        a["groups"].as_array(),
+        a["relations"].as_array(),
+        a["towns"].as_array(),
+        a["history"].as_array(),
+    ) else {
+        return false;
+    };
+    if a["version"] != 1
+        || next_id == 0
+        || !matches!(
+            stage,
+            "dormant"
+                | "gestation"
+                | "emergence"
+                | "erosion"
+                | "warfare"
+                | "civilization"
+                | "endgame"
+        )
+        || !matches!(
+            outcome,
+            "evolving"
+                | "surface_suppressed"
+                | "protracted_war"
+                | "dead_zones"
+                | "underground_refuge"
+                | "continental_grid"
+                | "collapsed_rebirth"
+                | "monster_kingdom"
+                | "coexistence"
+        )
+        || !a["day"].is_u64()
+        || a["seismic"].as_u64().is_none_or(|n| n > 100)
+        || towns.len() != counts.len()
+    {
+        return false;
+    }
+    let valid_mats = |m: &Value| {
+        ["chitin", "core", "spore", "ectoplasm"]
+            .iter()
+            .all(|k| m[*k].is_u64())
+    };
+    let mut site_ids = std::collections::HashSet::new();
+    for s in sites {
+        let Some(id) = s["id"].as_u64() else { return false };
+        if id == 0
+            || id >= next_id
+            || !site_ids.insert(id)
+            || !s["name"].as_str().is_some_and(|v| !v.is_empty() && v.len() <= 256)
+            || !matches!(
+                s["habitat"].as_str(),
+                Some("burrow" | "mine" | "dungeon" | "subriver" | "volcanic" | "ruin")
+            )
+            || s["p"].as_u64().is_none_or(|n| n >= 196_608)
+            || s["depth"].as_u64().is_none_or(|n| n > 5)
+            || !s["surface"].is_boolean()
+            || !s["discovered"].is_boolean()
+            || s["links"]
+                .as_array()
+                .is_none_or(|l| l.iter().any(|v| v.as_u64().is_none_or(|n| n == 0 || n >= next_id)))
+        {
+            return false;
+        }
+    }
+    for g in groups {
+        if g["id"].as_u64().is_none_or(|id| id == 0 || id >= next_id)
+            || !matches!(
+                g["clade"].as_str(),
+                Some("swarm" | "mineral" | "fungal" | "behemoth" | "spectral" | "sapient")
+            )
+            || g["siteId"].as_u64().is_none_or(|sid| !site_ids.contains(&sid))
+            || g["tier"].as_u64().is_none_or(|n| !(1..=10).contains(&n))
+            || !g["traits"].is_array()
+        {
+            return false;
+        }
+    }
+    for (idx, t) in towns.iter().enumerate() {
+        if t["town"].as_u64() != Some(idx as u64)
+            || t["techEra"].as_u64().is_none_or(|n| n > 6)
+            || t["techPeak"].as_u64().is_none_or(|n| n > 6)
+            || !t["roles"].is_object()
+            || !valid_mats(&t["materials"])
+        {
+            return false;
+        }
+    }
+    let pet = &a["pet"];
+    matches!(
+        pet["path"].as_str(),
+        Some("ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat")
+    ) && pet["ranchIntegrity"].as_u64().is_some_and(|n| n <= 100)
+        && pet["injuryDays"].is_u64()
+        && valid_mats(&pet["materials"])
+        && pet["tamed"].is_array()
+        && pet["fallenFriends"].is_array()
+}
+
+fn valid_expansion(data: &Value) -> bool {
+    if let Some(plots) = data.get("customPlots") {
+        let Some(rows) = plots.as_array() else { return false };
+        let mut seen = std::collections::HashSet::with_capacity(rows.len());
+        for b in rows {
+            if b["p"].as_u64().is_none_or(|p| p >= 196_608 || !seen.insert(p))
+                || b["kind"].as_u64().is_none_or(|k| k >= 40)
+                || b["watered"].as_u64().is_none_or(|w| w > 10)
+                || !b["planted"].is_u64()
+                || b.get("ruined").is_some_and(|r| r != true)
+            {
+                return false;
+            }
+        }
+    }
+    let mut build_ids = std::collections::HashSet::new();
+    if let Some(builds) = data.get("customBuilds") {
+        let Some(rows) = builds.as_array() else { return false };
+        for b in rows {
+            let Some(id) = b["id"].as_u64() else { return false };
+            if id == 0
+                || !build_ids.insert(id)
+                || !b["kind"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48)
+                || !b["name"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 64)
+                || b["p"].as_u64().is_none_or(|p| p >= 196_608)
+                || b["level"].as_u64().is_none_or(|lv| lv == 0 || lv >= (1 << 53))
+                || !b["at"].is_u64()
+                || b["hp"].as_u64().is_none_or(|hp| hp > 100)
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(mods) = data.get("landmarkMods") {
+        let Some(obj) = mods.as_object() else { return false };
+        let built = data["built"].as_array();
+        for (k, m) in obj {
+            if built.is_none_or(|arr| !arr.iter().any(|x| x.as_str() == Some(k.as_str())))
+                || !m.is_object()
+                || m["hp"].as_u64().is_none_or(|hp| hp > 100)
+                || m.get("kind").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48))
+                || m.get("name").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 64))
+                || m.get("level").is_some_and(|v| v.as_u64().is_none_or(|lv| lv == 0 || lv >= (1 << 53)))
+                || m.get("demolished").is_some_and(|v| v != true)
+            {
+                return false;
+            }
+        }
+    }
+    let job = &data["job"];
+    if let Some(tile) = job.get("customTile") {
+        if job["act"] != "farm" || tile.as_u64().is_none_or(|p| p >= 196_608) {
+            return false;
+        }
+    }
+    if let Some(cb) = job.get("customBuild") {
+        if job["act"] != "build"
+            || !matches!(
+                cb["op"].as_str(),
+                Some("new" | "upgrade" | "repair" | "repurpose" | "repairLandmark" | "repurposeLandmark" | "upgradeLandmark")
+            )
+            || cb["p"].as_u64().is_none_or(|p| p >= 196_608)
+            || cb.get("id").is_some_and(|id| id.as_u64().is_none_or(|n| !build_ids.contains(&n)))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
     let stamp = data["stamp"].as_u64().ok_or(INVALID)?;
-    let max_size = if data["version"] == 3 { 524288 } else { 65536 };
+    let legacy_limit = data["version"] != 3;
     if !valid_map(data)
         || !valid_society(data)
         || !valid_spaces(data)
@@ -510,6 +726,8 @@ fn validate(data: &Value) -> Result<(), String> {
         || !valid_civic(data)
         || !valid_scars(data)
         || !valid_animals(data)
+        || !valid_abyss(data)
+        || !valid_expansion(data)
         || data["time"] != stamp
         || stamp >= 8_640_000_000_000_000
         || !valid_clock(data)
@@ -543,7 +761,7 @@ fn validate(data: &Value) -> Result<(), String> {
         || !job["thought"].is_string()
         || job["start"].as_u64().is_none_or(|n| n > stamp)
         || job["end"].as_u64().is_none_or(|n| n <= stamp)
-        || serde_json::to_vec(data).map_err(|_| INVALID)?.len() > max_size
+        || (legacy_limit && serde_json::to_vec(data).map_err(|_| INVALID)?.len() > 65536)
     {
         return Err(INVALID.into());
     }

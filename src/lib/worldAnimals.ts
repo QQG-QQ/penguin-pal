@@ -36,9 +36,6 @@ export interface AnimalBook {
   huntedCount:number
 }
 
-export const maxTamed=14
-export const maxLivestock=24
-const maxMounts=7
 const huntCooldown=2*dayLength
 const adultDays=7
 
@@ -121,8 +118,8 @@ export function validAnimals(w:World){
   if(book===undefined)return true
   if(!book||typeof book!=='object')return false
   if(!safeInt(book.next)||!safeInt(book.huntedAt)||!safeInt(book.huntedCount))return false
-  if(!Array.isArray(book.tamed)||book.tamed.length>maxTamed)return false
-  if(!Array.isArray(book.livestock)||book.livestock.length>maxLivestock)return false
+  if(!Array.isArray(book.tamed))return false
+  if(!Array.isArray(book.livestock))return false
   const ids=new Set<number>()
   for(const t of book.tamed){
     if(!t||!safeInt(t.id)||t.id>=book.next||ids.has(t.id))return false
@@ -171,7 +168,7 @@ export function livestockCapacity(w:World){
   if(w.built.includes('barn'))cap+=10
   if(w.built.includes('mill'))cap+=4
   if(w.built.includes('glasshouse'))cap+=4
-  return Math.min(maxLivestock,cap)
+  return cap
 }
 
 export function isAdultLivestock(a:Livestock,now:number){
@@ -180,10 +177,9 @@ export function isAdultLivestock(a:Livestock,now:number){
 
 function addLivestock(w:World,kind:LivestockKind,adult:boolean){
   const book=ensureAnimals(w)
-  if(book.livestock.length>=livestockCapacity(w))return
   const names=livestockNames[kind]
   const used=new Set(book.livestock.map(a=>a.name))
-  const name=names.find(n=>!used.has(n))??names[book.next%names.length]
+  const name=names.find(n=>!used.has(n))??(names[book.next%names.length]+'#'+book.next)
   book.livestock.push({
     id:book.next++,
     kind,
@@ -245,19 +241,19 @@ export function feedRanchAnimals(w:World){
 
 export function tryTameWildlife(w:World,p:number):string|undefined{
   const book=ensureAnimals(w)
-  if(book.tamed.length>=maxTamed)return
   const region=regionOf(p)
-  const pool=tameCatalog.filter(c=>c.regions.includes(region)&&!book.tamed.some(t=>t.kind===c.kind))
-  if(!pool.length)return
+  const regional=tameCatalog.filter(c=>c.regions.includes(region))
+  if(!regional.length)return
+  const fresh=regional.filter(c=>!book.tamed.some(t=>t.kind===c.kind))
+  const pool=fresh.length?fresh:regional
   const draw=noise(w.seed+Math.floor(w.time/60000),p*19+book.tamed.length)
-  if(draw>.25)return
+  const chance=fresh.length?.25:.025/(1+book.tamed.length*0.25)
+  if(draw>chance)return
   const pick=pool[Math.floor(noise(w.seed+73,p+w.rng)*pool.length)]
-  const mounts=book.tamed.filter(t=>t.role==='mount').length
-  if(pick.role==='mount'&&mounts>=maxMounts)return
-  if(w.bag[pick.bait]<1)return
+  if(w.bag[pick.bait]<(fresh.length?1:6))return
   w.bag[pick.bait]--
   const usedNicks=new Set(book.tamed.map(t=>t.nick))
-  const nick=pick.nicks.find(n=>!usedNicks.has(n))??pick.nicks[book.next%pick.nicks.length]
+  const nick=pick.nicks.find(n=>!usedNicks.has(n))??(pick.nicks[book.next%pick.nicks.length]+'#'+book.next)
   const entry:TamedAnimal={
     id:book.next++,
     kind:pick.kind,

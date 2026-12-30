@@ -1,4 +1,6 @@
 import {footPosition} from './worldJourney'
+import {drawAbyssLayer,drawTamedMonsters} from './worldAbyssArt'
+import {customPlotMature,isLandmarkDemolished,landmarkMod,projectLocation} from './worldExpansion'
 import {cropArt,produceStand} from './worldFarmArt'
 import {daylight,oceanClock} from './worldCalendar'
 import {culture,localFestival} from './worldCommunity'
@@ -293,9 +295,11 @@ function house(r:Brush,x:number,y:number,roof:string,loft=false){
   r(x-19,y-h-18,38,4,ink);r(x-17,y-h-18,34,2,light)
 }
 function farmyard(r:Brush,w:World){
-  const x=X(w.home),y=Y(w.home)-10
-  if(w.built.includes('house'))house(r,x,y,['#c74f38','#498b94','#8b6093'][w.renovations%3],w.built.includes('loft'))
-  else{
+  const x=X(w.home),y=Y(w.home)-10,hm=landmarkMod(w,'house')
+  if(w.built.includes('house')&&!hm?.demolished&&hm?.hp!==0){
+    if(hm?.kind)projectModel(r,w.home,hm.kind,0,calendar(w).night)
+    else house(r,x,y,['#c74f38','#498b94','#8b6093'][w.renovations%3],w.built.includes('loft')&&!isLandmarkDemolished(w,'loft'))
+  }else if(!w.built.includes('house')||hm?.demolished){
     r(x-23,y,46,4,ink)
     for(let i=0;i<15;i++){
       r(x-23+i,y-2*i,46-i*2,2,ink);r(x-21+i,y-2*i,42-i*2,2,'#f9b94c')
@@ -333,9 +337,13 @@ function landmarks(r:Brush,w:World){
   house(r,X(sites.visit),Y(sites.visit)-10,'#498797')
   const [fx,fy]=at(sites.fish)
   for(let j=0;j<5;j++){r(fx-6,fy-11+5*j,42,5,wood);r(fx-5,fy-11+5*j,41,3,'#e2a565')}
-  if(w.built.includes('pier')){
-    for(const d of [-6,28])r(fx+d,fy-29,4,35,ink)
-    for(let i=0;i<6;i++)r(fx-13+3*i,fy-28-3*i,54-6*i,4,i%2?'#ac4941':'#d45d42')
+  const pm=landmarkMod(w,'pier')
+  if(w.built.includes('pier')&&!pm?.demolished&&pm?.hp!==0){
+    if(pm?.kind)projectModel(r,sites.fish,pm.kind,0,calendar(w).night)
+    else{
+      for(const d of [-6,28])r(fx+d,fy-29,4,35,ink)
+      for(let i=0;i<6;i++)r(fx-13+3*i,fy-28-3*i,54-6*i,4,i%2?'#ac4941':'#d45d42')
+    }
   }
   if(w.society.civic?.stall?.town!==0){
     const [tx,ty]=at(sites.trade)
@@ -344,17 +352,21 @@ function landmarks(r:Brush,w:World){
   }
   const [ax,ay]=at(sites.feed)
   fence(r,ax-20,ay+17,6)
-  if(w.built.includes('coop'))projectModel(r,sites.feed,'鸡舍',0,calendar(w).night)
-  if(w.built.includes('barn'))projectModel(r,sites.feed+3,'牛棚',0,calendar(w).night)
-  if(w.built.includes('beacon')){
-    const x=X(sites.beacon)+12,y=Y(sites.beacon)-8
-    for(let i=0;i<4;i++){
-      r(x-16+i*2,y-i*11-11,32-4*i,12,ink)
-      r(x-14+i*2,y-i*11-11,28-4*i,11,i%2?'#e46344':'#ffedb3')
+  const cm=landmarkMod(w,'coop'),bm=landmarkMod(w,'barn'),bem=landmarkMod(w,'beacon')
+  if(w.built.includes('coop')&&!cm?.demolished&&cm?.hp!==0)projectModel(r,sites.feed,cm?.kind??'鸡舍',0,calendar(w).night)
+  if(w.built.includes('barn')&&!bm?.demolished&&bm?.hp!==0)projectModel(r,sites.feed+3,bm?.kind??'牛棚',0,calendar(w).night)
+  if(w.built.includes('beacon')&&!bem?.demolished&&bem?.hp!==0){
+    if(bem?.kind)projectModel(r,sites.beacon,bem.kind,0,calendar(w).night)
+    else{
+      const x=X(sites.beacon)+12,y=Y(sites.beacon)-8
+      for(let i=0;i<4;i++){
+        r(x-16+i*2,y-i*11-11,32-4*i,12,ink)
+        r(x-14+i*2,y-i*11-11,28-4*i,11,i%2?'#e46344':'#ffedb3')
+      }
+      r(x-14,y-62,28,19,ink);r(x-10,y-59,20,12,'#fff97e')
+      r(x-17,y-65,34,5,wood);r(x-11,y-70,22,5,'#d75a38');r(x-6,y-74,12,4,ink)
+      r(x-4,y-11,8,12,ink)
     }
-    r(x-14,y-62,28,19,ink);r(x-10,y-59,20,12,'#fff97e')
-    r(x-17,y-65,34,5,wood);r(x-11,y-70,22,5,'#d75a38');r(x-6,y-74,12,4,ink)
-    r(x-4,y-11,8,12,ink)
   }
   const [cx,cy]=at(sites.cook)
   for(let j=0;j<6;j++)stone(r,cx+Math.sin(j)*11,cy+Math.cos(j)*6)
@@ -486,12 +498,15 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
       return
     }
     const scarKey=w.scars?.length?w.scars.reduce((acc,s)=>acc+s[1]+s[3]*10+(s[2]%997),w.scars.length*1000):0
-    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey].join('/')
+    const expKey=(w.customPlots?.length??0)*1000+(w.customBuilds?.length??0)
+    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey,expKey].join('/')
     if(key!==revision||cam.climate!==climate){
       blocks.clear();revision=key;climate=cam.climate;scars=scarMap(w)
       detours=new Set(Object.values(w.events?.routes??{}).flat())
       yards.clear()
       for(let i=0;i<w.beds.length;i++)yards.add(fields[i])
+      for(const b of w.customPlots??[])yards.add(b.p)
+      for(const b of w.customBuilds??[])for(const d of offsets)yards.add(b.p+d)
       for(const site of w.society.civic?.settlements??[]){
         for(const p of site.spur)detours.add(p)
         for(const lot of outpostLots(site)){
@@ -640,9 +655,11 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   }
   for(const [n,[id,kind]] of works.entries()){
     if(!w.built.includes(id))continue
+    const m=landmarkMod(w,id)
+    if(m?.demolished||m?.hp===0)continue
     const p=projectSite(w.seed,n)
     if(!visible(p))continue
-    projectModel(r,p,kind,t,calendar(w).night)
+    projectModel(r,p,m?.kind??kind,t,calendar(w).night)
   }
   for(let id=0;id<neighbors.length;id++){
     const a=resident(w,id)
@@ -711,7 +728,7 @@ function livestock(r:Brush,w:World,t:number){
     r(x,270,21,14,'#fff8d4');r(x+3,270,9,8,ink);r(x-4,267,9,12,wood)
     r(x+1,282,4,5,ink);r(x+16,282,4,5,ink)
   }
-  const herd=w.animals?.livestock??[]
+  const herd=(w.animals?.livestock??[]).slice(0,30)
   for(const [i,a] of herd.entries()){
     const adult=isAdultLivestock(a,w.time),s=adult?1:.75
     const x=410+(i%5)*16+Math.cos(t/1150+i)*5,y=286+Math.floor(i/5)*13+Math.sin(t/920+i)*3
@@ -837,6 +854,61 @@ function incidentScene(r:Brush,kind:Kind,x:number,y:number,t:number){
     }
   }
 }
+function damageOverlay(r:Brush,x:number,y:number,hp:number,t:number){
+  if(hp===0){
+    oval(r,x,y,24,9,'#2e2420aa')
+    for(const [dx,dy,w,h,c] of [[-14,-10,12,8,'#6a5f58'],[4,-8,11,7,'#554c47'],[-5,-14,9,6,'#7d7066'],[-10,-4,22,4,'#3e312b']] as const)
+      r(x+dx,y+dy,w,h,c)
+    const puff=(t/90)%18
+    oval(r,x-2+Math.sin(t/300)*3,y-14-puff,5,4,'#5a525677')
+    return
+  }
+  r(x-16,y-36,32,4,'#2b1f1c')
+  r(x-15,y-35,Math.max(2,Math.round(30*hp/100)),2,hp>50?'#e6b34a':'#d9534f')
+  r(x-8,y-14,3,8,'#2b1f1c99');r(x+5,y-18,2,7,'#2b1f1c99')
+}
+function expansionLayer(r:Brush,w:World,visible:(p:number)=>boolean,t:number){
+  const duration=farmDuration(w,0),night=calendar(w).night
+  for(const b of w.customPlots??[]){
+    if(!visible(b.p))continue
+    const a=X(b.p),v=Y(b.p)
+    if(b.ruined){
+      r(a-12,v-12,24,24,'#4d3a32');r(a-9,v-9,18,18,'#3a2c27')
+      r(a-5,v-3,5,4,'#6d5a50');r(a+2,v+2,4,3,'#5a4a42')
+      continue
+    }
+    r(a-12,v-12,24,24,'#a46842');r(a-10,v-10,20,20,b.planted&&b.watered>=2?'#744735':'#bf7a48')
+    for(const d of [-7,0,7])r(a-8,v+d,16,2,'#6d423750')
+    if(!b.planted)continue
+    const growth=customPlotMature(w,b,duration)?1:Math.min(.86,(w.time-b.planted)/duration)
+    cropArt(r,a,v,crops[b.kind],growth)
+  }
+  for(const b of w.customBuilds??[]){
+    if(!visible(b.p))continue
+    const x=X(b.p),y=Y(b.p)
+    if(b.hp>0){
+      projectModel(r,b.p,b.kind,t,night)
+      if(b.level>1){
+        const stars=Math.min(5,b.level-1)
+        for(let i=0;i<stars;i++)r(x-stars*3+i*6,y-42,4,4,'#ffd866')
+      }
+      if(b.hp<100)damageOverlay(r,x,y,b.hp,t)
+    }else damageOverlay(r,x,y,0,t)
+  }
+  if(w.landmarkMods){
+    for(const [key,m] of Object.entries(w.landmarkMods)){
+      if(m.demolished||!w.built.includes(key as World['built'][number]))continue
+      const p=projectLocation(w,key)
+      if(!visible(p))continue
+      const x=X(p),y=Y(p)
+      if(m.hp>0&&(m.level??1)>1){
+        const stars=Math.min(5,(m.level??1)-1)
+        for(let i=0;i<stars;i++)r(x-stars*3+i*6,y-42,4,4,'#ffd866')
+      }
+      if(m.hp<100)damageOverlay(r,x,y,m.hp,t)
+    }
+  }
+}
 function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof groundCache>){
   const {from,to,fraction,walking}=location(w)
   const x=X(from)+(X(to)-X(from))*fraction,y=Y(from)+(Y(to)-Y(from))*fraction
@@ -863,6 +935,8 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   }
   const network=civilization(w.seed)
   if(w.society.civic)infrastructure(r,w,network,visible)
+  expansionLayer(r,w,visible,t)
+  drawAbyssLayer(ctx,r,w,network,visible,t)
   populationLayer(r,w,t,visible,ctx)
   if(w.society.civic)fleet(r,w,network,{t,night:calendar(w).night,visible})
   for(const p of waterfalls(w.seed))if(visible(p)&&wet(terrain(w.seed,p)))cascade(r,X(p),Y(p)-10,t)
@@ -881,6 +955,7 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   for(const [idx,petBuddy] of buddies.entries()){
     drawPetBuddy(r,petBuddy,x-18-idx*15+Math.sin(t/420+idx)*2,y+4+idx*3,t)
   }
+  if(!air&&!seat)drawTamedMonsters(ctx,r,w,x,y,t)
   if(mount&&walking){
     const bob=Math.sin(t/120)*1.5
     drawMount(r,mount,x,y+bob)

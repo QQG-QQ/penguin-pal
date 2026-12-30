@@ -825,11 +825,31 @@ def valid_city(city):
     if not isinstance(city, dict):
         return False
     levels, site, progress = city.get("levels"), city.get("site"), city.get("progress")
-    return (isinstance(levels, list) and len(levels) <= 48
-            and all(type(n) is int and 1 <= n <= 3 for n in levels)
+    if not (isinstance(levels, list)
+            and all(type(n) is int and 1 <= n < 2**53 for n in levels)
             and type(site) is int and type(progress) is int
-            and (site == -1 and progress == 0 or 0 <= site <= len(levels) and site < 48
-                 and 0 <= progress < 100 and (site == len(levels) or levels[site] < 3)))
+            and (site == -1 and progress == 0 or 0 <= site <= len(levels) and 0 <= progress < 100)):
+        return False
+    if "kinds" in city:
+        kinds = city["kinds"]
+        if (not isinstance(kinds, dict)
+                or any(not k.isdigit() or str(int(k)) != k or int(k) >= len(levels)
+                       or not isinstance(v, str) or not 0 < len(v.encode("utf-16-le")) <= 48
+                       for k, v in kinds.items())):
+            return False
+    if "ruins" in city:
+        ruins = city["ruins"]
+        if (not isinstance(ruins, dict)
+                or any(not k.isdigit() or str(int(k)) != k or int(k) >= len(levels)
+                       or type(v) is not int or not 0 <= v < 100
+                       for k, v in ruins.items())):
+            return False
+    if "removed" in city:
+        removed = city["removed"]
+        if (not isinstance(removed, list) or len(set(removed)) != len(removed)
+                or any(type(i) is not int or not 0 <= i < len(levels) for i in removed)):
+            return False
+    return True
 
 
 def validate_registry(s, prior):
@@ -1039,8 +1059,8 @@ def validate_animals(book):
             or any(type(book.get(k)) is not int for k in ("next", "huntedAt", "huntedCount"))
             or not 0 <= book["next"] < 2**53 or not 0 <= book["huntedCount"] < 2**53
             or not 0 <= book["huntedAt"] < 8640000000000000
-            or not isinstance(book.get("tamed"), list) or len(book["tamed"]) > 14
-            or not isinstance(book.get("livestock"), list) or len(book["livestock"]) > 24):
+            or not isinstance(book.get("tamed"), list)
+            or not isinstance(book.get("livestock"), list)):
         raise ValueError("invalid animals")
     short_str = lambda s: isinstance(s, str) and 0 < len(s.encode("utf-16-le")) <= 64
     ids, mount_ids = set(), set()
@@ -1131,8 +1151,73 @@ def validate_world(data, previous):
                 raise ValueError("invalid terrain scars")
     if "animals" in data:
         validate_animals(data["animals"])
+    if "abyss" in data:
+        abyss = data["abyss"]
+        if (not isinstance(abyss, dict) or abyss.get("version") != 1
+                or type(abyss.get("nextId")) is not int or abyss["nextId"] < 1
+                or abyss.get("stage") not in ("dormant", "gestation", "emergence", "erosion", "warfare", "civilization", "endgame")
+                or abyss.get("outcome") not in ("evolving", "surface_suppressed", "protracted_war", "dead_zones", "underground_refuge", "continental_grid", "collapsed_rebirth", "monster_kingdom", "coexistence")
+                or not isinstance(abyss.get("sites"), list)
+                or not isinstance(abyss.get("groups"), list)
+                or not isinstance(abyss.get("relations"), list)
+                or not isinstance(abyss.get("towns"), list) or len(abyss["towns"]) != len(data["society"]["counts"])
+                or not isinstance(abyss.get("history"), list)
+                or not isinstance(abyss.get("pet"), dict)):
+            raise ValueError("invalid abyss")
+    if "customPlots" in data:
+        plots = data["customPlots"]
+        if not isinstance(plots, list):
+            raise ValueError("invalid custom plots")
+        seen_p = set()
+        for b in plots:
+            if (not isinstance(b, dict)
+                    or type(b.get("p")) is not int or not 0 <= b["p"] < 196608 or b["p"] in seen_p
+                    or type(b.get("kind")) is not int or not 0 <= b["kind"] < 40
+                    or type(b.get("watered")) is not int or not 0 <= b["watered"] <= 10
+                    or type(b.get("planted")) is not int or b["planted"] < 0
+                    or "ruined" in b and b["ruined"] is not True):
+                raise ValueError("invalid custom plot")
+            seen_p.add(b["p"])
+    build_ids = set()
+    if "customBuilds" in data:
+        builds = data["customBuilds"]
+        if not isinstance(builds, list):
+            raise ValueError("invalid custom builds")
+        for b in builds:
+            if (not isinstance(b, dict)
+                    or type(b.get("id")) is not int or b["id"] < 1 or b["id"] in build_ids
+                    or not isinstance(b.get("kind"), str) or not 0 < len(b["kind"].encode("utf-16-le")) <= 96
+                    or not isinstance(b.get("name"), str) or not 0 < len(b["name"].encode("utf-16-le")) <= 128
+                    or type(b.get("p")) is not int or not 0 <= b["p"] < 196608
+                    or type(b.get("level")) is not int or not 1 <= b["level"] < 2**53
+                    or type(b.get("at")) is not int or b["at"] < 0
+                    or type(b.get("hp")) is not int or not 0 <= b["hp"] <= 100):
+                raise ValueError("invalid custom build")
+            build_ids.add(b["id"])
+    if "landmarkMods" in data:
+        mods = data["landmarkMods"]
+        if not isinstance(mods, dict):
+            raise ValueError("invalid landmark mods")
+        for k, m in mods.items():
+            if (k not in data.get("built", []) or not isinstance(m, dict)
+                    or type(m.get("hp")) is not int or not 0 <= m["hp"] <= 100
+                    or "kind" in m and (not isinstance(m["kind"], str) or not 0 < len(m["kind"].encode("utf-16-le")) <= 96)
+                    or "name" in m and (not isinstance(m["name"], str) or not 0 < len(m["name"].encode("utf-16-le")) <= 128)
+                    or "level" in m and (type(m["level"]) is not int or not 1 <= m["level"] < 2**53)
+                    or "demolished" in m and m["demolished"] is not True):
+                raise ValueError("invalid landmark mod")
+    job = data["job"]
+    if "customTile" in job and (job.get("act") != "farm" or type(job["customTile"]) is not int or not 0 <= job["customTile"] < 196608):
+        raise ValueError("invalid custom farm job")
+    if "customBuild" in job:
+        cb = job["customBuild"]
+        if (job.get("act") != "build" or not isinstance(cb, dict)
+                or cb.get("op") not in ("new", "upgrade", "repair", "repurpose", "repairLandmark", "repurposeLandmark", "upgradeLandmark")
+                or type(cb.get("p")) is not int or not 0 <= cb["p"] < 196608
+                or "id" in cb and (type(cb["id"]) is not int or cb["id"] not in build_ids)):
+            raise ValueError("invalid custom build job")
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    if len(encoded.encode()) > (524288 if modern else 65536):
+    if not modern and len(encoded.encode()) > 65536:
         raise ValueError("oversized world snapshot")
     return encoded
 
