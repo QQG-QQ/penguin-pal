@@ -2,7 +2,7 @@
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {browsing,browseNote,setBrowsing,savingBrowse,preferences as bili,saveSettings,limits,localThought,watching,currentTitle,pauseWatch,watchPaused,progress as watchProgress,label,hours,browse,diaryFor,schedule} from '../lib/companionBili'
 import BiliLogin from './BiliLogin.vue'
-import {planner,setPlanner,setWeather,weatherEnabled} from '../lib/worldLife'
+import {planner,setPlanner,setWeather,weatherEnabled,worldMindSyncEnabled,setWorldMindSync} from '../lib/worldLife'
 import WebSettings from './WebSettings.vue'
 import {invoke} from '@tauri-apps/api/core'
 import {mindConfig,emotionLabels,moodFace,type MindConfig} from '../lib/companionMind'
@@ -16,13 +16,19 @@ const failedVideo=computed(()=>diary.value?.entries.find(e=>e.status==='播放�
 const cloudViewing=ref(false)
 const worldProvider=ref('')
 const liveWeather=ref(false)
+const worldMindSync=ref(true)
 function toggleWeather(event:Event){
   const input=event.target as HTMLInputElement
   try{setWeather(input.checked);liveWeather.value=input.checked}
   catch{input.checked=liveWeather.value;error.value='无法保存天气设置。'}
 }
+function toggleWorldMindSync(event:Event){
+  const input=event.target as HTMLInputElement
+  try{setWorldMindSync(input.checked);worldMindSync.value=input.checked}
+  catch{input.checked=worldMindSync.value;error.value='无法保存小世界互通设置。'}
+}
 watch(()=>props.view?.document.petId,id=>{
-  try{worldProvider.value=id?planner(id):'';liveWeather.value=weatherEnabled()}catch{error.value='无法读取本机小世界设置。'}
+  try{worldProvider.value=id?planner(id):'';liveWeather.value=weatherEnabled();worldMindSync.value=worldMindSyncEnabled()}catch{error.value='无法读取本机小世界设置。'}
 },{immediate:true})
 function togglePlanning(event:Event){
   if(!props.view)return
@@ -66,6 +72,8 @@ const reflections=computed(()=>{
 })
 const viewing=computed(()=>(props.view?.document.moodHistory??[]).slice(-40)
   .filter(row=>row.reason.startsWith('B站片段 · ')).reverse())
+const worldImprints=computed(()=>(props.view?.document.moodHistory??[]).slice(-40)
+  .filter(row=>row.reason.startsWith('小世界 · ')).reverse())
 const experiences=computed(()=>[...(brain.value?.experiences??[])].sort((a,b)=>b.at-a.at).slice(0,12))
 const recalledExperiences=ref<{gist:string;vague:boolean}[]>([])
 const personality=computed(()=>{const raw=(props.view?.document.pet as any)?.personality??'gentle';return ({gentle:'温和',cheerful:'开朗',happy:'开朗',tsundere:'傲娇'} as Record<string,string>)[raw]??raw})
@@ -78,7 +86,8 @@ let runtimeTimer:ReturnType<typeof setInterval>|undefined,runtimeBusy=false,moun
 async function refreshRuntime(){if(!props.native||runtimeBusy)return;runtimeBusy=true;try{const value=await call('runtime');if(mounted)runtime.value=value}catch{/* The action itself reports errors. */}finally{runtimeBusy=false}}
 onMounted(()=>{mounted=true;if(props.native){void loadLlm();void call('biliCloud').then(v=>cloudViewing.value=v).catch(()=>{})}runtimeTimer=setInterval(()=>{if(tab.value==='outreach')void refreshRuntime()},500)})
 onBeforeUnmount(()=>{mounted=false;clearInterval(runtimeTimer);if(manualPending.value)void call('cancelOutreach').catch(()=>{})})
-const memories=computed(()=>[...(props.view?.document.memories??[])].filter(m=>!m.deleted&&(!query.value||m.text.includes(query.value))&&(filter.value==='all'||(brain.value?.memories[m.id]?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference'))===filter.value)).sort((a,b)=>order.value==='old'?a.at-b.at:b.at-a.at))
+const isWorldText=(text:string)=>text.startsWith('小世界 · ')||text.startsWith('【近况】小世界')
+const memories=computed(()=>[...(props.view?.document.memories??[])].filter(m=>!m.deleted&&(!query.value||m.text.includes(query.value))&&(filter.value==='all'||(filter.value==='world'?isWorldText(m.text):(brain.value?.memories[m.id]?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference'))===filter.value))).sort((a,b)=>order.value==='old'?a.at-b.at:b.at-a.at))
 const selected=ref<string>(),edit=ref({key:'',importance:.5,emotion:0,tags:'',kind:'recent'}),expected=ref('')
 const selectedMemory=computed(()=>props.view?.document.memories.find(m=>m.id===selected.value&&!m.deleted))
 watch(selected,id=>{const m=props.view?.document.memories.find(m=>m.id===id);if(m){expected.value=m.text;const meta=brain.value?.memories[m.id];edit.value={key:meta?.key??'',importance:meta?.importance??.5,emotion:meta?.emotion??0,tags:meta?.tags.join('、')??'',kind:meta?.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference')}}})
@@ -217,6 +226,8 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <small>默认仅本地自主决策。开启后每小时最多发起一轮规划，模型可能重试。仅提供性格、心情分值和游戏统计，云端会消耗额度。仅匹配已保存的服务商时生效。</small>
       <label><input type="checkbox" :disabled="!native" :checked="liveWeather" @change="toggleWeather"/>小世界跟随现实天气</label>
       <small>每半小时向 wttr.in 查询天气，城市由公网出口 IP 估算。代理可能影响定位。离线模式下暂停查询。</small>
+      <label><input type="checkbox" :disabled="!native" :checked="worldMindSync" @change="toggleWorldMindSync"/>小世界经历同步到人格与记忆</label>
+      <small>高光里程碑与定时日常摘要按现实时间节流写入记忆库，温和沉淀踏实与开心基线；聊天也会结合小世界近况自然回复。</small>
     </div>
     <div v-if="tab==='outreach'">
       <label><input type="checkbox" :checked="browsing" :disabled="busy||!native||savingBrowse" @change="run(()=>setBrowsing(!browsing))"/>按计划自己逛 B 站</label>
@@ -309,7 +320,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
         <p v-for="event in experiences" :key="event.id"><small>{{event.important?'深刻记忆 · ':''}}{{event.detail?date(event.at):'只记得大意'}}</small>{{event.gist}}</p>
       </details>
       <p v-for="(item,index) in recalledExperiences" :key="index"><small>{{item.vague?'想起一点印象':'想起一段经历'}}</small>{{item.gist}}</p>
-      <input v-model="query" placeholder="查找记忆或测试一句话会想起什么" aria-label="搜索记忆"/><div class="buttons"><button :disabled="busy||!native" @click="lookup">测试召回</button><select v-model="filter" aria-label="记忆分类"><option value="all">全部</option><option value="preference">喜好</option><option value="agreement">约定</option><option value="recent">近况</option></select><select v-model="order" aria-label="记忆排序"><option value="new">新到旧</option><option value="old">旧到新</option></select></div>
+      <input v-model="query" placeholder="查找记忆或测试一句话会想起什么" aria-label="搜索记忆"/><div class="buttons"><button :disabled="busy||!native" @click="lookup">测试召回</button><select v-model="filter" aria-label="记忆分类"><option value="all">全部</option><option value="preference">喜好</option><option value="agreement">约定</option><option value="recent">近况</option><option value="world">小世界</option></select><select v-model="order" aria-label="记忆排序"><option value="new">新到旧</option><option value="old">旧到新</option></select></div>
       <details v-if="report"><summary>召回解释：选中 {{report.selected}} / {{report.total}} 条，{{report.chars}} 字</summary><p v-for="row in report.rows" :key="row.id"><b>{{row.selected?'✓':'—'}} {{row.reason}}</b><br/>{{row.text}}<small>相关性 {{Math.round(row.evidence*100)}}% · 鲜活度 {{Math.round(row.freshness*100)}}% · 重要度 {{Math.round(row.importance*100)}}%</small></p><small v-if="report.truncated">仅展示评分前80条。</small></details>
       <div class="memory-list"><button v-for="m in memories.slice(0,100)" :key="m.id" @click="selected=m.id"><small>{{date(m.at)}}</small>{{m.text.split('\n')[0]}}</button></div>
       <div v-if="selectedMemory" class="buttons">
@@ -325,6 +336,11 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <p><small>性格：{{personality}} · 七维基线由性格与记忆沉淀，聊天只在基线上波动</small></p>
       <p v-if="tendency"><small>当前倾向：{{(tendency as any).name}}（亲近 {{Math.round((tendency as any).warmth*100)}} · 压力 {{Math.round((tendency as any).stress*100)}}）</small></p>
       <div class="emotions"><label v-for="(label,key) in emotionLabels" :key="key">{{label}}<meter min="0" max="100" :value="brain?.emotions[key]??0"/>{{(brain?.emotions[key]??0).toFixed(1)}}</label></div>
+      <details v-if="worldImprints.length">
+        <summary>小世界印记 · 近期 {{worldImprints.length}} 条</summary>
+        <small>舒缓经历温和增强踏实，轻快经历温和增强开心，波折带来轻微起伏；单项偏移有上限，不会覆盖你们的日常相处。</small>
+        <p v-for="row in worldImprints" :key="row.id"><small>{{date(row.at)}}</small>{{row.reason}}</p>
+      </details>
       <details><summary>心情时间线</summary><p v-for="event in [...(brain?.timeline??[])].reverse()" :key="event.id"><small>{{date(event.at)}} · {{event.source==='speak-up'?'主动找你':'你的消息'}} · 把握 {{event.confidence}}%</small>{{event.delta>0?'+':''}}{{event.delta}}：{{event.reason}}<small>{{Object.entries(event.dims).filter(([,v])=>v>=1).map(([k,v])=>emotionLabels[k]+' '+v.toFixed(1)).join(' · ')}}</small></p><small v-if="!brain?.timeline.length">旧版总分记录仍保留在备份；新增互动将在这里展示细分情绪。</small></details>
       <details><summary>它会听到什么</summary><p>当前方式：{{draft.injectMode==='off'?'不影响回复':draft.injectMode==='state'?'当前状态':'新事件只带入一次'}}</p><p v-if="brain?.event">最新判断：{{brain.event.reason}} · 把握 {{brain.event.confidence}}%<br/>{{brain.event.confidence<draft.confidence?'可信度不足，只留后台':(brain.event.id===brain.consumed||brain.consumedIds?.includes(brain.event.id))?'已经带入过':'等待下一轮带入'}}</p><p v-if="brain?.injection">实际带入（{{date(brain.injectedAt)}}）：{{brain.injection}}</p></details>
       <details>

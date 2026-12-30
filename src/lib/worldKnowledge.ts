@@ -1,11 +1,13 @@
 import type {World} from './companionWorld'
+import {arrivalTime,footPosition,stepTimeAt} from './worldJourney'
 import {civilization,nearTown} from './worldCivilization'
 import {distance,noise,regionOf,xOf,yOf} from './worldMap'
 import type {resident} from './worldSociety'
 import {species} from './worldSpecies'
 import {flight} from './worldSurvey'
 import {calendar} from './worldCalendar'
-import {position} from './worldTransit'
+import {passengers,position} from './worldTransit'
+import type {Report} from './worldEventData'
 import type {Civic} from './worldLedger'
 
 export const square=(x:number,y:number)=>(Math.floor(y/16)+128)*512+Math.floor(x/16)+128
@@ -37,17 +39,17 @@ export function sight(w:World,p:number){
   return changed
 }
 export function trace(w:World,until:number){
-  const {route,start,pace=390,survey,ride}=w.job
-  const end=start+(route.length-1)*pace
+  const {route,survey,ride}=w.job
+  const end=arrivalTime(w.job)
   let changed=false
-  const first=Math.max(0,Math.floor((w.time-start)/(4*pace))+1)
-  for(let i=first*4;i<route.length&&start+i*pace<=until;i+=4)
-    changed=sight({...w,time:start+i*pace},route[i])||changed
+  const first=Math.floor(footPosition(w).i/4)+1
+  for(let i=first*4;i<route.length&&stepTimeAt(w,i)<=until;i+=4)
+    changed=sight({...w,time:stepTimeAt(w,i)},route[i])||changed
   const p=route[route.length-1]
   if(w.time<end&&end<=until)changed=sight({...w,time:end},p)||changed
   if(!survey&&!ride)return changed
   const bus=ride&&w.society.civic?.lines.find(l=>l.id===ride)
-  const begin=bus?bus.depart:end,interval=bus?600000:10000
+  const begin=bus?bus.depart:end,interval=bus?600000:w.job.march?120000:10000
   const tick=Math.max(0,Math.floor((w.time-begin)/interval)+1)
   for(let time=begin+tick*interval;time<=until;time+=interval){
     const at={...w,time}
@@ -84,27 +86,36 @@ export function opinion(b:Civic,key:number,id:number){
   const v=noise(key,id)+worker[5]/100+(worker[8]-50)/400
   return v<.32?'持保留态度':v<.67?'想再了解一些':'愿意相信'
 }
+export function informed(w:World,key:number,r:Report){
+  return r.at<=w.time&&!!r.listeners?.includes(key)&&!!w.society.civic?.knowledge.locals[key]?.includes(r.id)
+}
 export function localNews(w:World,people:ReturnType<typeof resident>[]){
   const b=w.society.civic!,news=w.events!.reports,map=civilization(w.seed)
   if(!news.length)return
   const latest=b.regions.map((_,i)=>news.filter(r=>r.town===i&&r.at<=w.time).slice(-5))
-  for(const {key,alive,p,inside,home} of people){
-    if(!alive||b.lines.some(l=>l.riders.includes(key)))continue
+  const nearby=people.filter(a=>a.alive&&!b.lines.some(l=>passengers(l).includes(a.key)))
+  const learned:[number,Report][]=[]
+  for(const {key,p,inside,home} of nearby){
     const town=nearTown(map,p)
     if(town<0)continue
-    const person=b.workers[key]
     for(const r of latest[town]){
+      if(informed(w,key,r))continue
       if((r.via===2||r.via===5)&&(inside!==undefined||distance(map.towns[town].p,p)>7&&distance(map.towns[town].market,p)>5))continue
       if(r.via===1||r.via===6){
-        const witness=inside===undefined&&w.events!.active.some(e=>e.id===r.id&&e.p>=0&&distance(p,e.p)<=6)
-        if(!witness&&!people.some(n=>n.alive&&n.key!==key&&n.inside===inside&&distance(n.p,p)<=3&&b.knowledge.locals[n.key]?.includes(r.id)))continue
+        const witness=inside===undefined&&w.events!.active.some(e=>e.id===r.id&&e.phase>=r.phase&&e.p>=0&&distance(p,e.p)<=6)
+        if(!witness&&!nearby.some(n=>n.key!==key&&n.inside===inside&&distance(n.p,p)<=3&&informed(w,n.key,r)))continue
       }
       if(r.via===4&&inside!==home)continue
       if(r.via===3&&!b.regions[town].upkeep?.signal)continue
       if(r.via===3&&(r.tv?inside===undefined:inside!==undefined&&!b.lives?.[key]?.radio))continue
       if(noise(key+r.id,Math.floor(w.time/3600000))>r.trust/100)continue
-      if(remember(b.knowledge.locals[key]??=[],r.id,8))
-        person[5]=Math.max(-20,Math.min(20,person[5]+(r.trust>=90?1:-1)))
+      learned.push([key,r])
     }
+  }
+  for(const [key,r] of learned){
+    remember(r.listeners??=[],key,24)
+    const person=b.workers[key]
+    if(remember(b.knowledge.locals[key]??=[],r.id,8)&&person)
+      person[5]=Math.max(-20,Math.min(20,person[5]+(r.trust>=90?1:-1)))
   }
 }

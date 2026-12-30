@@ -15,6 +15,7 @@ export function tokens(text){
   return [...new Set(result)]
 }
 export const defaults={memoryHalfDays:30,maxRecall:8,recallChars:1600,factsMax:3,evidence:.25,freshnessWeight:.3,importanceWeight:.2,emotionWeight:.1,injectMode:'event',confidence:60,baseline:70,romance:false}
+const isWorldMemory=text=>text.startsWith('小世界 · ')||text.startsWith('【近况】小世界')
 export function freshness(memory,meta={},at=Date.now(),config={}){
   const cfg={...defaults,...config},kind=meta.kind??(memory.text.startsWith('【近况】')?'recent':'preference')
   if(kind!=='recent')return 1
@@ -43,19 +44,20 @@ export function recall(document,prompt='',at=Date.now(),{proactive=false}={}){
     if(!query.length&&timeHit)evidence=1
     const fresh=freshness(m,meta,at,cfg),importance=meta.importance??.5,emotion=(meta.emotion??0)*Math.pow(.5,Math.max(0,at-m.at)/(7*DAY))
     const score=(proactive?1:evidence)*(1+cfg.freshnessWeight*fresh+cfg.importanceWeight*importance+cfg.emotionWeight*emotion)*(timeHit?1.3:1)
-    const kind=meta.kind??(m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference')
+    const kind=meta.kind??(isWorldMemory(m.text)?'world':m.text.startsWith('【近况】')?'recent':m.text.startsWith('【约定】')?'agreement':'preference')
     return {id:m.id,text:body.slice(0,180),at:m.at,kind,evidence,freshness:fresh,importance,score,hit:hit.slice(0,12),selected:false,reason:!proactive&&evidence<cfg.evidence?'相关证据不足':''}
   }).sort((a,b)=>b.score-a.score||b.at-a.at)
-  let chars=0,facts=0;const chosen=[]
+  let chars=0,facts=0,worlds=0;const chosen=[]
   for(const row of rows){
     if(row.reason)continue
     const memory=all.find(m=>m.id===row.id),text=memory.text.split('\n依据：')[0]
     const words=new Set(tokens(text))
     if(chosen.some(c=>{const other=new Set(tokens(c.text));const overlap=[...words].filter(x=>other.has(x)).length;return overlap/Math.max(1,Math.max(words.size,other.size))>.85})){row.reason='与已选记忆重复';continue}
     if(chosen.length>=cfg.maxRecall){row.reason='本轮条数已满';continue}
-    if(row.kind!=='recent'&&facts>=cfg.factsMax){row.reason='长期事实名额已满';continue}
+    if(row.kind==='world'&&worlds>=2){row.reason='小世界记忆名额已满';continue}
+    if(row.kind!=='recent'&&row.kind!=='world'&&facts>=cfg.factsMax){row.reason='长期事实名额已满';continue}
     if(chars+text.length>cfg.recallChars){row.reason='本轮字数预算已满';continue}
-    row.selected=true;row.reason='相关且在本轮预算内';chars+=text.length;if(row.kind!=='recent')facts++
+    row.selected=true;row.reason='相关且在本轮预算内';chars+=text.length;if(row.kind==='world')worlds++;else if(row.kind!=='recent')facts++
     chosen.push({id:memory.id,text,at:memory.at})
   }
   return {memories:chosen,report:{at,query:prompt.slice(0,160),proactive,total:active.length,selected:chosen.length,chars,rows:rows.slice(0,80),truncated:rows.length>80}}

@@ -48,7 +48,7 @@ function purchase(s:Society,i:number,key:number,k:Good,price:number){
 export function householdDay(map:Network,s:Society,season:number){
   const b=s.civic!,lives=b.lives??={}
   for(const [key,born,,i,,health] of s.registry!.rows.slice(0,s.homes.length)){
-    if(health<0||b.lines.some(l=>l.riders.includes(key)))continue
+    if(health<0||b.visitors?.[key]||b.lines.some(l=>l.riders.includes(key)))continue
     const custom=culture(map,i),r=b.regions[i],worker=b.workers[key]
     const a=lives[key]??={wear:10,winter:season===3,radio:0,comfort:60,visits:0,met:-1,bond:0,last:0}
     const cold=season===3,holiday=localFestival(map,i,s.day)
@@ -65,7 +65,8 @@ export function householdDay(map:Network,s:Society,season:number){
     }
     const dinner=(holiday||key%7===s.day%7)&&purchase(s,i,key,custom.food,r.price)
     if(dinner&&holiday)record(b,i,holiday+' · '+personName(key)+' 家做了'+custom.dish)
-    const target=55+Math.min(20,b.cash[person(key)]/6)+r.tech-r.outages*9-(worn?14:0)-(health>s.day?16:0)
+    const shift=b.attendance?.work[key],fatigue=Math.max(0,(shift?.[2]??0)-8)
+    const target=55+Math.min(20,b.cash[person(key)]/6)+r.tech-r.outages*9-(worn?14:0)-(health>s.day?16:0)-fatigue
     a.comfort=Math.max(0,Math.min(100,Math.round((9*a.comfort+target)/10)+(dinner?4:0)))
     if(s.day%30===key%30&&s.day-born>rules.population.adult*365)
       worker[8]=Math.min(100,Math.max(0,worker[8]+(a.comfort>65?1:a.comfort<40?-1:0)))

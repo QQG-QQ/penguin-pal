@@ -66,7 +66,7 @@ export function specialist(r:Region,name:string){
 }
 export function staffed(s:Society,i:number,name:string){
   const b=s.civic!,r=b.regions[i],key=specialist(r,name)
-  if(key<0||b.lines.some(l=>l.riders.includes(key)))return false
+  if(key<0||b.visitors?.[key]||b.lines.some(l=>l.riders.includes(key)))return false
   const role=trades[r.industry!.staff.indexOf(key)],worker=b.workers[key]
   return worker?.[0]===role.sector&&!r.companies[role.sector].closed&&s.registry!.rows.some(a=>
     a[0]===key&&a[3]===i&&a[5]>=0&&a[5]<=s.day)

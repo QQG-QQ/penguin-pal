@@ -573,7 +573,8 @@ pub fn tendency(doc: &Value, brain: &Brain) -> Tendency {
         .map(|action| if *action == "wait" { -0.05 } else { 0.05 })
         .sum();
     let [calm, happy] = viewing_bias(doc, brain);
-    let interest = (happy - calm) / 100.0;
+    let [world_calm, world_happy, _] = world_bias(doc, brain);
+    let interest = ((happy + world_happy) - (calm + world_calm)) / 100.0;
     Tendency {
         label: label.into(),
         name: name.into(),
@@ -611,6 +612,29 @@ fn viewing_bias(doc: &Value, brain: &Brain) -> [f64; 2] {
     bias.map(|v| v.min(2.0))
 }
 
+pub fn world_bias(doc: &Value, brain: &Brain) -> [f64; 3] {
+    let mut bias = [0.0_f64; 3];
+    if !brain.config.mood_enabled {
+        return bias;
+    }
+    for row in doc["moodHistory"].as_array().into_iter().flatten().rev().take(40) {
+        let Some(reason) = row["reason"].as_str().and_then(|s| s.strip_prefix("小世界 · ")) else {
+            continue;
+        };
+        let mut parts = reason.split(" · ");
+        let first = parts.next();
+        let tone = parts.next();
+        match tone {
+            Some("舒缓") => bias[0] += 0.35,
+            Some("轻快") => bias[1] += 0.35,
+            Some("波折") => bias[2] += 0.25,
+            None if first.is_some_and(|s| s.contains("建好了")) => bias[1] += 0.35,
+            _ => {}
+        }
+    }
+    [bias[0].min(2.5), bias[1].min(2.5), bias[2].min(1.2)]
+}
+
 pub fn derive_traits(doc: &Value, brain: &Brain) -> BTreeMap<String, f64> {
     let personality = doc["pet"]["personality"].as_str().unwrap_or("gentle");
     let template: [(&str, f64); 7] = match personality {
@@ -639,16 +663,19 @@ pub fn derive_traits(doc: &Value, brain: &Brain) -> BTreeMap<String, f64> {
     }
     let habits = brain.habits();
     let viewing = viewing_bias(doc, brain);
+    let world = world_bias(doc, brain);
     let quiet_habits = habits.values().filter(|action| **action == "wait").count();
     let mut traits = emotions();
     for (name, base) in template {
         let average = history.get(name).map(|(sum, count)| sum / count.max(1.0)).unwrap_or(base);
         let mut value = base * 0.7 + average * 0.3;
         if name == "calm" {
-            value += viewing[0] + volume * 0.6 + quiet_habits as f64 * 2.0;
+            value += viewing[0] + world[0] + volume * 0.6 + quiet_habits as f64 * 2.0;
         } else if name == "happy" {
             value += (habits.len() - quiet_habits) as f64 * 2.0;
-            value += viewing[1] + volume * 0.6;
+            value += viewing[1] + world[1] + volume * 0.6;
+        } else if name == "worry" {
+            value += world[2];
         }
         if !brain.config.romance && matches!(name, "sweet" | "jealous") {
             value = 0.0;
@@ -1119,5 +1146,41 @@ mod trait_tests {
             assert_eq!(brain.traits[key], 0.0);
             assert_eq!(brain.emotions[key], 0.0);
         }
+    }
+    #[test]
+    fn world_imprints_gently_bias_traits_and_respect_caps_and_mood_toggle() {
+        let base_doc = json!({"pet":{"personality":"gentle","mood":70.0},"memories":[],"moodHistory":[],"brain":{}});
+        let base = super::load(&base_doc).unwrap();
+        let base_tendency = super::tendency(&base_doc, &base);
+        let mut history = Vec::new();
+        for i in 0..12 {
+            history.push(json!({"id":format!("c{i}"),"value":70.5,"reason":"小世界 · 垂钓 · 舒缓 · 河边钓到鲜鱼","at":1000+i}));
+            history.push(json!({"id":format!("h{i}"),"value":71.0,"reason":"小世界 · 建造 · 轻快 · 我自己建好了木屋","at":2000+i}));
+            history.push(json!({"id":format!("w{i}"),"value":70.0,"reason":"小世界 · 见闻 · 波折 · 雷雨挡路退票","at":3000+i}));
+        }
+        let world_doc = json!({"pet":{"personality":"gentle","mood":70.0},"memories":[],"moodHistory":history,"brain":{}});
+        let loaded = super::load(&world_doc).unwrap();
+        let bias = super::world_bias(&world_doc, &loaded);
+        assert_eq!(bias, [2.5, 2.5, 1.2]);
+        assert!((loaded.traits["calm"] - (base.traits["calm"] + 2.5)).abs() < 0.11);
+        assert!((loaded.traits["happy"] - (base.traits["happy"] + 2.5)).abs() < 0.11);
+        assert!((loaded.traits["worry"] - (base.traits["worry"] + 1.2)).abs() < 0.11);
+        let legacy_doc = json!({
+            "pet":{"personality":"gentle","mood":70.0},
+            "memories":[],
+            "moodHistory":[{"id":"old","value":70.5,"reason":"小世界 · 我自己建好了木屋。","at":100}],
+            "brain":{}
+        });
+        let legacy_brain = super::load(&legacy_doc).unwrap();
+        assert_eq!(super::world_bias(&legacy_doc, &legacy_brain), [0.0, 0.35, 0.0]);
+        assert!(super::tendency(&legacy_doc, &legacy_brain).proactive > base_tendency.proactive);
+        let disabled_doc = json!({
+            "pet":{"personality":"gentle","mood":70.0},
+            "memories":[],
+            "moodHistory":[{"id":"d1","value":70.5,"reason":"小世界 · 建造 · 轻快 · 我自己建好了木屋","at":100}],
+            "brain":{"config":{"moodEnabled":false}}
+        });
+        let disabled_brain = super::load(&disabled_doc).unwrap();
+        assert_eq!(super::world_bias(&disabled_doc, &disabled_brain), [0.0, 0.0, 0.0]);
     }
 }

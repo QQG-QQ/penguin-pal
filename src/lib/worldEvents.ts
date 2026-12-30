@@ -6,13 +6,13 @@ import type {World} from './companionWorld'
 import {calendar,dayLength,rains} from './worldCalendar'
 import {civilization,openLand} from './worldCivilization'
 import {rules} from './worldClimate'
-import {blocked,catalog,defaultSettings,disaster,eventRegion,hourMs,marin,regionNames,stepTime,
+import {blocked,catalog,defaultSettings,disaster,eventRegion,hourMs,marin,regionNames,resumeDuties,
   type EventBook,type Incident,type Kind,type Story} from './worldEventData'
-import {arrived,disband,dispatch,rememberCrew} from './worldEventPeople'
+import {arrived,disband,dispatch,finishReturns,patientHere,reliefSupplies,rememberCrew} from './worldEventPeople'
 import {candidates,coolKey,intensity,type Candidate} from './worldEventRules'
 import {distance,noise,path,terrain,wet} from './worldMap'
 import {relay,spread} from './worldNews'
-import {fieldDay,localTravelers,progressSociety,resident} from './worldSociety'
+import {attendanceHour,locations,progressSociety,releaseRoad} from './worldSociety'
 import {experience} from './worldCommunity'
 import {discovery} from './worldTrades'
 import {service} from './worldTown'
@@ -98,7 +98,6 @@ function start(w:World,e:Incident){
   if(loss)b.habitat[i]=Math.min(95,b.habitat[i]+loss*strength)
   if(loss||kind==='closure'||kind==='birds'||kind==='bloom')b.revision++
   dispatch(w,e)
-  if(kind==='opening'&&e.crew.some(d=>d.key===e.people[0]))b.cool[coolKey(kind,e.p,town)]=Number.MAX_SAFE_INTEGER
 }
 function develop(w:World,e:Incident){
   const {kind,town,p}=e,map=civilization(w.seed),c=w.society.counts[town]
@@ -179,13 +178,11 @@ function outcome(w:World,e:Incident){
       return kind==='wedding'?'两人结为伴侣':'一起度过了下午'
     }
     case 'care':case 'rescue':{
-      const patient=s.registry!.rows.find(r=>r[3]===town&&r[5]>s.day&&(!e.people.length||kind==='rescue'||r[0]===e.people[0]))
-      if(patient&&power)patient[5]=Math.max(s.day,patient[5]-power)
-      if(kind==='rescue'&&power){
-        const civic=s.civic!
-        if(transfer(civic,office(town),firm(town,2),power,'服务'))stores(w,town,-Math.min(power,c.stores))
-      }
-      return power?patient?'伤病居民得到照料':'应急物资已送达':'人手不足，居民自行避险'
+      if(!power)return '人手不足，居民自行避险'
+      if(kind==='rescue'&&!reliefSupplies(w,town,power))return '救援人员已到场，等待经费、口粮和饮水'
+      const patient=patientHere(w,e)
+      if(patient)patient[5]=Math.max(s.day,patient[5]-power)
+      return patient?'伤病居民得到照料':kind==='rescue'?'应急物资已送达':'在原址没有见到病人'
     }
     case 'build':
       if(c.city?.site!==plot)return '原有施工计划已经变更'
@@ -200,6 +197,7 @@ function outcome(w:World,e:Incident){
     }
     case 'opening':
       if(!arrived(w,e).some(d=>d.key===e.people[0]))return '经营者未能到店'
+      b.cool[coolKey(kind,e.p,town)]=Number.MAX_SAFE_INTEGER
       return '开门营业'
     case 'market':return '摊主收市，库存按成交结算'
     case 'research':{
@@ -240,6 +238,10 @@ function close(w:World,e:Incident,cancel:boolean){
   e.detail=cancel?'条件改变，活动中止':outcome(w,e)
   if(e.kind==='birds'||e.kind==='bloom')b.revision++
   if(cancel&&e.kind==='opening')b.cool[coolKey(e.kind,e.p,e.town)]=w.time+24*hourMs
+  if(e.kind==='closure'&&e.phase>0){
+    resumeDuties(b,e.p,w.time)
+    releaseRoad(w,e.p,e.start)
+  }
   disband(w,e)
   stage(w,e,cancel?6:4,w.time)
   b.active.splice(b.active.indexOf(e),1)
@@ -273,21 +275,10 @@ function recover(w:World){
   })
   for(const k of Object.keys(b.cool))if(b.cool[k]<=w.time)delete b.cool[k]
 }
-function surveys(w:World,people:ReturnType<typeof resident>[]){
-  for(const a of people){
-    if(a.alive&&!a.sick&&(a.task==='生态巡护'||a.task==='野外考察')&&a.p===a.out[a.out.length-1])
-      discovery(w.society,a.town,a.p,a.key)
-  }
-  for(const i of w.society.counts.keys()){
-    if(!fieldDay(w.society,i))continue
-    const a=localTravelers(w,i).find(a=>a.survey===a.p)
-    if(a)discovery(w.society,i,a.p,a.key)
-  }
-}
 function hourly(w:World,personal:boolean){
   const b=w.events!,{hour}=calendar(w)
   b.next=nextHour(w.time)
-  b.returns=b.returns.filter(d=>d.returnAt+(d.back.length-1)*stepTime>w.time)
+  if(b.returns.length)finishReturns(w)
   if(b.suggestion&&b.suggestion.until<=w.time)delete b.suggestion
   for(const e of b.active.slice())if(invalid(w,e))close(w,e,true)
   if(hour===0){
@@ -295,15 +286,16 @@ function hourly(w:World,personal:boolean){
     for(const e of b.active.slice())if(e.kind==='regrowth'&&!b.habitat[eventRegion(e.p)])close(w,e,false)
   }
   if(w.society.civic){
-    transportHour(w,civilization(w.seed))
-    if(hour%6===0||hour===15||hour===21){
-      const people=w.society.homes.map((_,id)=>resident(w,id))
-      if(hour===15)surveys(w,people)
-      if(hour%6===0)localNews(w,people)
-      if(hour===12||hour===15||hour===21)experience(w,people)
+    transportHour(w,civilization(w.seed),time=>locations({...w,time}))
+    const people=attendanceHour(w)
+    for(const a of people)if(a.alive&&!a.sick&&(a.task==='生态巡护'||a.task==='野外考察')&&a.p===a.out[a.out.length-1])
+      discovery(w.society,a.town,a.p,a.key)
+    if(hour%6===0){
+      localNews(w,people)
+      relay(w,people)
     }
+    if(hour===12||hour===15||hour===21)experience(w,people)
   }
-  if(hour%6===0)relay(w)
   for(const c of candidates(w,hour%6!==0,personal))enqueue(w,c)
 }
 export function progressEvents(w:World,until:number,personal=true,horizon=until){

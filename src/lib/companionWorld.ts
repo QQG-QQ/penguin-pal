@@ -1,3 +1,5 @@
+import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack} from './worldJourney'
+import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
 import {adjust,firm,petPay,startCivic} from './worldLedger'
 import {boarding,farmDuration,gather,onBoard,property,rideJob,sale,tend,useHoe} from './worldExchange'
@@ -50,12 +52,13 @@ export const projects={
   beacon:['山顶灯塔',{wood:6,stone:12,iron:3,gem:1}],...buildings
 } as const
 type Project=keyof typeof projects
-type Mind={mood:number;personality:SyncDocument['pet']['personality'];calm:number;joy:number;stress:number;social:number}
-type Job={arrival?:boolean;ride?:number;eventId?:number;response?:Response;stay?:Stay;act:Action;route:number[];start:number;end:number;thought:string;plot?:number;project?:Project;pace?:number;survey?:boolean;surveyId?:number}
+type Mind={mood:number;personality:SyncDocument['pet']['personality'];calm:number;joy:number;stress:number;social:number;preference?:Partial<Record<Action,number>>}
+type Job={march?:March;resupply?:true;arrival?:boolean;ride?:number;eventId?:number;response?:Response;stay?:Stay;act:Action;route:number[];start:number;end:number;thought:string;plot?:number;project?:Project;pace?:number;survey?:boolean;surveyId?:number}
 type TravelAction=keyof typeof stops
 type Trip={region:number;steps?:TravelAction[]}
 type Entry={at:number;text:string;important:boolean;oldDay?:number}
 export interface World {
+  pack?:Pack
   clock?:WorldClock
   intent?:Intent
   version:1|2|3;mapWidth?:number;seed:number;rng:number;time:number;stamp:number;energy:number;feeling:number
@@ -68,11 +71,39 @@ export interface World {
   depth:number;tool:number;harvest:number;renovations:number;failedFish:number
   modelAt:number;sharedAt:number
 }
+const memoryInterests:[Action,RegExp][]=[
+  ['fish',/钓鱼|垂钓|鲜鱼|小鱼|海鲜|鱼汤/],
+  ['farm',/种菜|种花|菜园|植物|园艺|草莓|果蔬/],
+  ['cook',/做饭|美食|烘焙|甜点|咖啡|茶|料理/],
+  ['explore',/旅行|远行|看海|爬山|散步|露营|星空|自然/],
+  ['mine',/矿石|宝石|水晶|地质|洞穴/],
+  ['craft',/手工|木工|做东西|修理|画画|设计/],
+  ['visit',/聚会|交友|聊天|热心|分享|朋友/]
+]
+function memoryPreference(doc:SyncDocument):Partial<Record<Action,number>>|undefined{
+  const list=doc.memories
+  if(!Array.isArray(list)||!list.length)return undefined
+  const counts:Partial<Record<Action,number>>={}
+  let any=false
+  for(const m of list.slice(-60)){
+    if(!m||m.deleted||typeof m.text!=='string')continue
+    if(m.text.startsWith('小世界 · ')||m.text.startsWith('【近况】小世界'))continue
+    for(const [act,pattern] of memoryInterests){
+      if(pattern.test(m.text)){
+        const next=Math.min(2,(counts[act]??0)+1)
+        counts[act]=next
+        any=true
+      }
+    }
+  }
+  return any?counts:undefined
+}
 export function mindOf(doc:SyncDocument):Mind{
   const enabled=doc.brain?.config.moodEnabled!==false
   const {calm=0,happy=0,worry=0,heartache=0,sad=0,jealous=0,sweet=0}=enabled?doc.brain?.emotions??{}:{}
+  const preference=memoryPreference(doc)
   return {mood:enabled?doc.pet.mood:65,personality:doc.pet.personality,calm,joy:happy,
-    stress:worry+sad+heartache+jealous,social:sweet}
+    stress:worry+sad+heartache+jealous,social:sweet,...(preference?{preference}:{})}
 }
 function zeros<T extends string>(labels:Record<T,string>){
   return Object.fromEntries(Object.keys(labels).map(k=>[k,0])) as Record<T,number>
@@ -93,6 +124,7 @@ export function fromPreview(p:number){
   return tile(p%256+128,Math.floor(p/256)+96)
 }
 function relocatePreview(w:World){
+  delete w.job.march
   const previous=w.job.route.map(fromPreview)
   w.home=fromPreview(w.home)
   if(previous.every(p=>xOf(p)>=239&&xOf(p)<273&&yOf(p)>=180&&yOf(p)<203)){
@@ -119,6 +151,7 @@ export function settleContinent(w:World){
     return
   }
   migrateClock(w)
+  delete w.job.march
   w.home=fromVillage(w.home)
   w.job.route=w.job.route.map(fromVillage)
   w.lands=newLands()
@@ -134,8 +167,8 @@ function roll(w:World){
   return w.rng/4294967296
 }
 function pick<T>(w:World,values:T[]){return values[Math.floor(roll(w)*values.length)]}
-function note(w:World,text:string,important=false){
-  w.journal.unshift({at:w.time,text,important})
+function note(w:World,text:string,important=false,at=w.time){
+  w.journal.unshift({at,text,important})
   if(w.journal.length>80)w.journal.pop()
 }
 export function initializeCivic(w:World){
@@ -285,6 +318,11 @@ function choices(w:World,m:Mind){
   }
   if(rains(sky)||sky===3){weights.cook*=3;weights.fish*=w.built.includes('pier')?2:.2;weights.explore*=.3}
   if(w.beds.some((_,i)=>mature(w,i)))weights.farm+=8
+  if(m.preference){
+    for(const [act,bonus] of Object.entries(m.preference) as [Action,number][]){
+      if(weights[act]>0&&bonus>0)weights[act]+=bonus
+    }
+  }
   for(const a of Object.keys(weights) as Action[]){
     if(!weights[a])continue
     const bias=1+w.affinity[a]*.08
@@ -443,11 +481,10 @@ function eventPlan(w:World,m:Mind):Job|undefined{
   }
   const route=journey(w,from,target)
   if(!route.length||route.length>256||!route.every(p=>unlocked(regionOf(p),w.built)))return
-  const pace=stepMs*(w.clock?.rate??1)
-  const end=w.time+(route.length-1)*pace+25000
-  if(end>=e.end)return
+  const march=planWalk(w,route),end=march.arrival+25000
+  if(end>=e.end||prepare(w,route,march))return
   const act=response==='社交'?'visit':response==='避险'?'rest':'explore'
-  return {act,eventId:h.id,response,route,start:w.time,end,pace,thought:(h.via?'听说':'看见')+'「'+catalog[h.kind].name+'」，想去'+response+'。'}
+  return {act,eventId:h.id,response,route,start:w.time,end,march,thought:(h.via?'听说':'看见')+'「'+catalog[h.kind].name+'」，想去'+response+'。'}
 }
 function decide(w:World,m:Mind):Job{
   if(calendar(w).hour>=6)morning(w,m)
@@ -460,11 +497,14 @@ function decide(w:World,m:Mind):Job{
     const from=destination(w),ticket=boarding(w,from)
     if(ticket){
       const ride=rideJob(w,ticket,journey(w,from,ticket.to))
-      if(ride)return ride
+      if(ride){
+        note(w,'买好'+ticket.label+'票，花了 '+ticket.fare+' 贝币，去'+civilization(w.seed).towns[ticket.route.to].name+'。')
+        return ride
+      }
     }
   }
   const surveyId=act==='explore'?surveyTarget(w,m):undefined
-  const trip=!requested&&surveyId===undefined?excursion(w,m,act):undefined
+  const trip=!requested&&surveyId===undefined&&w.time>=w.nextTrip?excursion(w,m,act):undefined
   const thought=trip===undefined?reason:'去'+regions[regionOf(trip)].name+'，'+reason
   const plot=act==='farm'?farmTarget(w):undefined
   const clearing=plot!==undefined&&w.beds[plot]?.untilled
@@ -483,23 +523,46 @@ function decide(w:World,m:Mind):Job{
     return {act:sleep?'sleep':'rest',route:[from],start:w.time,end:sleep?wakeTime(w,m):w.time+60000,
       thought:'前面的山路不好走，在这里歇一歇。'}
   }
-  const trail=route.length>1&&terrain(w.seed,route[Math.floor(route.length/2)])==='trail'
-  const start=w.time,rate=w.clock?.rate??1
-  const pace=(route.length>=40&&w.built.includes('boardwalk')?175:trail?230:stepMs)*rate
+  const start=w.time
+  const air=surveyId===undefined?undefined:surveyPoint(surveyId)
+  const flight=air?Math.ceil(Math.hypot(air.x-xOf(from),air.y-yOf(from))*rules.travel.ruralMetres*3*3600/rules.travel.balloonKph):0
+  const march=planWalk(w,route,flight)
+  const reserved=act==='build'&&project?projects[project][1]:undefined
+  const shortage=prepare(w,route,march,0,reserved)
+  if(shortage)return postpone(w,from,shortage)
+  const length=routeProfile(civilization(w.seed),route).metres
+  if(length>=5000)note(w,'准备前往'+regions[region].name+'，全程约 '+(length/1000).toFixed(1)+' 公里。')
   const work=act==='cook'?8:act==='rest'?5:act==='visit'||act==='trade'?30:act==='craft'?35:clearing?24:act==='farm'?12:4
-  const arrival=start+(route.length-1)*pace
-  const end=act==='sleep'?Math.max(arrival+1000,wakeTime(w,m)):arrival+Math.max(4000*rate,work*60000+Math.floor(roll(w)*60000))
+  const arrival=march.arrival
+  const end=act==='sleep'?Math.max(arrival+60000,wakeTime({...w,time:arrival},m)):arrival+work*60000+Math.floor(roll(w)*60000)
   const remote=trip!==undefined&&nearTown(civilization(w.seed),to)<0
-  if(surveyId!==undefined)return {act,route,start,end:end+rules.travel.flightMinutes*60000,pace,survey:true,surveyId,
+  if(surveyId!==undefined)return {act,route,start,end:arrival+flight,march,survey:true,surveyId,
     thought:'想乘热气球出去看看，找找没见过的小动物。'}
-  if(visit)return {act,route,start,end:act==='sleep'?end:Math.max(end,arrival+(visit.seconds+16)*1000*rate),pace,thought:visit.thought,stay:visit.stay}
+  if(visit)return {act,route,start,end:act==='sleep'?end:Math.max(end,arrival+(visit.seconds+16)*1000),march,thought:visit.thought,stay:visit.stay}
   if(remote&&(act==='explore'||act==='rest')&&roll(w)<.37){
     const duration=rules.travel.campMinutes*60000
     const thought=calendar(w).hour>=18?'在这里等星星升起来。':'在水边或背风处扎营，听一阵风。'
-    return {act,route,start,end:end+duration,pace,thought}
+    return {act,route,start,end:end+duration,march,thought}
   }
-  if(clearing)return {act,route,start,end,pace,plot,thought:'去田边开垦一畦新地，给下次播种留些地方。'}
-  return {act,route,start,end,thought:outing?'想去'+outing.name+'。'+thought:thought,pace,plot,project:act==='build'?project:undefined}
+  if(clearing)return {act,route,start,end,march,plot,thought:'去田边开垦一畦新地，给下次播种留些地方。'}
+  return {act,route,start,end,thought:outing?'想去'+outing.name+'。'+thought:thought,march,plot,project:act==='build'?project:undefined}
+}
+function postpone(w:World,from:number,reason:string):Job{
+  delete w.trip
+  w.nextTrip=w.time+3600000
+  const town=nearTown(civilization(w.seed),from),market=civilization(w.seed).towns[town]?.market
+  const goods=w.bag.fish||w.bag.fruit>=2
+  const act=w.energy<25?'rest':reason.includes('木材')||reason.includes('燃料')?'wood':
+    reason==='旅费不足'&&market!==undefined&&goods?'trade':'forage'
+  const target=act==='trade'?market:town===0&&(act==='wood'||act==='forage')?sites[act]:
+    town<0&&act==='forage'?w.home:from
+  const path=journey(w,from,target??from)
+  const shore=path.findIndex(p=>terrain(w.seed,p)==='ferry')
+  const steps=Math.floor(walkIndex(civilization(w.seed),path,2*3600000,planWalk(w,[from]).speed/10))
+  const route=path.length?path.slice(0,Math.min(steps+1,shore>0?shore:path.length)):[from]
+  const march=planWalk(w,route)
+  const thought=reason+'，先'+actions[act]+'。'
+  return {act,route,march,resupply:true,start:w.time,end:march.arrival+1800000,thought}
 }
 function collect(w:World,name:string){
   if(!w.collection.includes(name)){
@@ -515,7 +578,8 @@ function farmTarget(w:World){
   const empty=w.beds.findIndex(b=>!b.planted&&!b.untilled)
   const next=w.beds.findIndex(b=>b.untilled)
   const g=w.society.civic!.garden
-  if(next>=0&&(g.tools||w.bag.iron)&&(empty<0||w.wish==='garden'&&next-empty<=stripSize&&roll(w)<.25))return next
+  const expand=next-empty<=stripSize||next>=12&&w.harvest>=2*next&&g.seed>=stripSize
+  if(next>=0&&(g.tools||w.bag.iron)&&(empty<0||w.wish==='garden'&&expand&&roll(w)<.25))return next
   return empty
 }
 function farm(w:World,i:number){
@@ -575,6 +639,7 @@ function produce(w:World,act:Action){
       land.cut=w.time;b.wood+=3+w.tool+Number(region===2)+Number(w.built.includes('sawmill'))
       return '锯好了木材，也在树桩旁种下了树苗。'
     case 'forage':
+      fieldWater(w,destination(w))
       if(!gather(w,destination(w),3,5))return '等下一批果子成熟吧。'
       b.fruit+=2+Number(w.built.includes('orchard'));return '林子里的野果真甜。'
     case 'craft':
@@ -682,15 +747,20 @@ function finish(w:World){
     default:return produce(w,act)!
   }
 }
-function complete(w:World,m:Mind){
+function afterArrival(w:World,m:Mind,offline:boolean):Job{
+  if(!offline)return decide(w,m)
+  delete w.trip
+  return {act:'rest',start:w.time,end:w.time+60000,thought:'先歇一会儿。',route:[destination(w)]}
+}
+function complete(w:World,m:Mind,offline:boolean){
   const {act}=w.job,builds=w.built.length
   const area=regionOf(destination(w)),land=w.lands[area]
-  if(!land.visits)note(w,'第一次到达'+regions[area].name+'，在地图上留下了足迹。',true)
+  if(!land.visits&&!w.job.march)note(w,'第一次到达'+regions[area].name+'，在地图上留下了足迹。',true)
   land.visits++;land.last=w.time
   if(w.job.arrival){
     note(w,'抵达'+(civilization(w.seed).towns.find(t=>t.p===destination(w))?.name??regions[area].name)+'，先在车站看看方向。')
     learn(w,destination(w),'车站')
-    w.job=decide(w,m)
+    w.job=afterArrival(w,m,offline)
     return
   }
   const stop=sightAt.get(destination(w))
@@ -707,21 +777,32 @@ function complete(w:World,m:Mind){
   w.energy=Math.max(0,Math.min(100,w.energy-(['sleep','rest','cook'].includes(act)?0:['wood','mine','build'].includes(act)?13:6)))
   note(w,(!w.job.survey&&area?regions[area].name+' · ':'')+text,win)
   if(act==='sleep')morning(w,m)
-  w.job=decide(w,m)
+  w.job=afterArrival(w,m,offline)
 }
-function interrupt(w:World,at:number,m:Mind){
+function interrupt(w:World,at:number,m:Mind,offline:boolean){
   w.time=at
+  const coach=w.society.civic?.lines.find(l=>l.id===w.job.ride)
+  const fare=w.job.march?.paid
+  if(coach&&fare&&at<coach.depart&&petPay(w,firm(coach.from,5),-fare,'退票'))note(w,'去车站的路受阻，退回 '+fare+' 贝币。')
   w.job.route=[location(w).from]
   delete w.trip
-  w.job=decide(w,m)
+  w.job=afterArrival(w,m,offline)
 }
-export function advance(w:World,now:number,m:Mind){
+export function finishTravel(w:World,now:number,m:Mind){
+  const job=w.job
+  if(now<=job.end+offlineLimit||(!job.ride&&(!job.march||job.route.length===1&&!job.survey)))return
+  while(w.job===job&&job.end<=now&&job.end>w.time){
+    advance(w,job.end,m,true)
+  }
+}
+export function advance(w:World,now:number,m:Mind,offline=false){
   if(w.intent&&(now<w.time||now-w.time>offlineLimit&&now>w.intent.until))delete w.intent
   const before=w.job,previousTime=w.time,previousDay=w.society.day
   let eventChange=!w.events||!w.society.civic
   initializeCivic(w)
   w.events??=eventBook(w.stamp)
-  const resting=w.job.act==='sleep'&&now<=w.job.end+offlineLimit
+  if(!offline)finishTravel(w,now,m)
+  const resting=(w.job.act==='sleep'||!!w.job.march||!!w.job.ride)&&now<=w.job.end+offlineLimit
   if(now<w.time||!resting&&now-w.time>Math.max(offlineLimit,30000*(w.clock?.rate??1))){
     const riding=!!w.job.ride,from=location(w).from
     w.time=now<w.time?now:now-offlineLimit
@@ -732,6 +813,7 @@ export function advance(w:World,now:number,m:Mind){
       morning(w,m)
     }
     if(w.job.ride){
+      delete w.job.march
       w.job.route=[destination(w)];w.job.start=w.time;w.job.end=w.time+3600000
     }else{
       if(!riding)w.job.route=[from]
@@ -744,7 +826,14 @@ export function advance(w:World,now:number,m:Mind){
     const job=w.job
     const due=w.events.active.reduce((next,e)=>Math.min(next,e.due),w.events.next)
     const time=Math.min(now,job.end,due)
-    const fatigue=Math.floor(time/600000)-Math.floor(w.time/600000)
+    eventChange=travelCost(w,time)||eventChange
+    if(job.march&&job.march.arrival>w.time&&job.march.arrival<=time&&!job.ride){
+      const area=regionOf(destination(w))
+      if(!w.lands[area].visits){
+        note(w,'第一次到达'+regions[area].name+'，在地图上留下了足迹。',true,job.march.arrival)
+      }
+    }
+    const fatigue=Math.floor(time/600000)-Math.floor(Math.max(w.time,job.march?.arrival??0)/600000)
     if(fatigue>0&&!job.ride&&!['sleep','rest','cook'].includes(job.act)){
       w.energy=Math.max(0,w.energy-fatigue)
       eventChange=true
@@ -753,22 +842,22 @@ export function advance(w:World,now:number,m:Mind){
     eventChange=progressEvents(w,time)||eventChange
     w.time=time
     if(time===due&&closures(w.events).length){
-      const step=Math.max(0,Math.floor((time-job.start)/(job.pace??stepMs)))
+      const step=footPosition(w).i
       if(job.route.some((p,i)=>i>step&&blocked(w.events,p))){
-        interrupt(w,time,m)
+        interrupt(w,time,m,offline)
         continue
       }
     }
     if(time===job.end){
       if(job.ride){
-        job.route=[destination(w)];job.start=time;job.end=time+3600000
+        job.end=time+3600000
         eventChange=true
         continue
       }
       sight(w,location(w).from)
       listen(w,location(w).from)
       progressSpaces(w)
-      complete(w,m)
+      complete(w,m,offline)
     }else if(time===now)break
   }
   w.time=now
@@ -791,7 +880,6 @@ export function advance(w:World,now:number,m:Mind){
 export function location(w:World){
   const ride=w.job.ride?onBoard(w):undefined
   if(ride)return ride
-  const {route,start}=w.job
-  const t=Math.max(0,(w.time-start)/(w.job.pace??stepMs)),i=Math.min(route.length-1,Math.floor(t))
-  return {from:route[i],to:route[i+1]??route[i],fraction:t-i,walking:i<route.length-1}
+  const {route}=w.job,{i,fraction,rest}=footPosition(w)
+  return {from:route[i],to:route[i+1]??route[i],fraction,walking:!rest&&i<route.length-1}
 }

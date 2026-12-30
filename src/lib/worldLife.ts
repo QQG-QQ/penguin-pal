@@ -1,17 +1,20 @@
 import {validCivic} from './worldCivicSave'
+import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
+export {worldMindSyncEnabled,setWorldMindSync} from './worldBridge'
+import {journeyInfo,validJourney} from './worldJourney'
 import {hourMs,responses,validSettings,type Settings,type Response} from './worldEventData'
 import {validEvents} from './worldEventSave'
 import {eventBook,progressEvents} from './worldEvents'
 import {rules} from './worldClimate'
 import {reportText} from './worldNews'
-import {foundSociety,initializeTowns,validSociety} from './worldSociety'
+import {foundSociety,initializeTowns,validSociety,validAttendance} from './worldSociety'
 import {validSpaces} from './worldPlaces'
 import {civilization} from './worldCivilization'
 import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,type RequestAction,type World,type Wish} from './companionWorld'
+import {actions,advance,createWorld,crops,dayLength,items,neighbors,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
 import {fieldCount,unlocked} from './worldRegions'
@@ -80,7 +83,8 @@ export function parseWorld(raw:string|null){
       w.tool,w.renovations,w.failedFish,j.start,j.end].every(validNumber))return
     if(!Number.isFinite(w.feeling)||!isWish(w.wish)||w.planned!==null&&!isWish(w.planned)||!validNumber(w.home)||!cottages.includes(old?fromVillage(w.home):preview?fromPreview(w.home):w.home))return
     if(!owns(actions,j.act)||typeof j.thought!=='string'||j.start>w.time||j.end<=w.time||
-      j.end-j.start>dayLength+(w.clock?(j.route.length-1)*(j.pace??390):0)||
+      (j.ride&&j.march?j.end>w.time+2*hourMs:
+        j.end-j.start>dayLength+(j.march?j.march.arrival-j.start+(j.act==='sleep'?2*hourMs:0):w.clock?(j.route.length-1)*(j.pace??390):0))||
       !Array.isArray(j.route)||!j.route.length||j.route.length>(old?782:2048)||!j.route.every(p=>validNumber(p)&&p<(old?782:preview?49152:cols*rows)))return
     if(j.act==='farm'&&(!Number.isInteger(j.plot)||j.plot!< -1||j.plot!>=w.beds.length))return
     if(j.act==='build'&&!owns(projects,j.project!))return
@@ -105,7 +109,7 @@ export function parseWorld(raw:string|null){
         if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
       }
     }
-    if(!validSociety(w.society,net)||!validContinent(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net))return
+    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society))return
     initializeTowns(w.society,net)
     initializeCivic(w)
     return w
@@ -133,8 +137,12 @@ export function worldRecall(id:string,input:string,view?:SyncView){
   if(!topic||!/^(?:最近|现在|今天)?(?:都|正在|在)?(?:做什么|做了什么|干什么|干嘛|忙什么|怎么样|有什么新鲜事)$/.test(topic[1]))return
   try{
     const w=view?.world?parseWorld(JSON.stringify(view.world.data)):view?.mode==='server'?undefined:loadWorld(id,localStorage).saved
-    if(w)return '我在小世界里'+actions[w.job.act]+'。'+w.job.thought+'\n'+w.journal.slice(0,3).map(e=>e.text).join('')+
-      (w.events?.heard.length?'\n最近的见闻：'+reportText(w.events.heard[0])+'。':'')
+    if(w){
+      const trip=journeyInfo(w)
+      const current=trip.away?'正在'+trip.mode+'，目的地是'+trip.destination+'。'+(trip.eta==='等待通行'?'等通行后再走。':'预计'+trip.eta+'抵达。'):actions[w.job.act]+'。'
+      return '我在小世界里'+current+w.job.thought+'\n'+w.journal.slice(0,3).map(e=>e.text).join('')+
+        (w.events?.heard.length?'\n最近的见闻：'+reportText(w.events.heard[0])+'。':'')
+    }
     if(view?.mode==='server')return '我还在等小世界同步过来。'
   }catch{return '暂时读不到我的小世界日记。'}
 }
@@ -218,13 +226,13 @@ function watchChannel(snapshot:()=>Snapshot|undefined,feedback:(message:Feedback
   }
   return {send,viewing,close:()=>channel.close()}
 }
-function tickClock(w:World,now:number,mind:ReturnType<typeof mindOf>,watching:boolean,first=false){
+function tickClock(w:World,now:number,mind:ReturnType<typeof mindOf>,watching:boolean,options?:{first:boolean;target?:number}){
   const previous=w.clock?.rate
   const c=w.clock??={...defaultTime,rate:1,realAt:w.stamp,dayStart:calendar(w).day}
   const elapsed=now-c.realAt
   if(elapsed<0)return false
-  if(!c.paused&&elapsed>0&&(first||elapsed>30000))changeRate(w,c.offline)
-  const target=w.time+elapsed*c.rate
+  if(!c.paused&&elapsed>0&&(options?.first||elapsed>30000))changeRate(w,c.offline)
+  const target=options?.target??w.time+elapsed*c.rate
   if(target>=8640000000000000&&!c.paused)throw Error('小世界日期超出范围，已保留存档。')
   const changed=!c.paused&&advance(w,target,mind)
   if(c.paused&&c.realAt<new Date(now).setHours(0,0,0,0))c.dayStart=calendar(w).day
@@ -235,39 +243,42 @@ function tickClock(w:World,now:number,mind:ReturnType<typeof mindOf>,watching:bo
 export function worldLife(receive?:(view:SyncView)=>void){
   const readWeather=weatherReader()
   let id='',w:World|undefined,notice='',model='',pending=false,closed=false,news=''
-  let token='',mode='',dirty=false,building:World['built'][number]|undefined
-  let saving:Promise<void>|undefined,view:SyncView|null|undefined
+  let token='',mode='',dirty=false,queuedSync:WorldSyncItem[]=[],syncingMind:Promise<void>|undefined
+  let saving:Promise<void>|undefined,view:SyncView|null|undefined,lastDoc:SyncDocument|undefined
   let latest:Snapshot|undefined,channel:ReturnType<typeof watchChannel>|undefined
   let currentMind:ReturnType<typeof mindOf>|undefined,lastSave=0,lastReport=0,urgent=false
-  let replay:World|undefined
-  function catchUp(original:World,now:number){
+  let replay:World|undefined,catchupBase:WorldSnapshot|undefined,bridgeState:BridgeState|undefined
+  function catchUp(original:World,now:number,mind:ReturnType<typeof mindOf>){
     const c=original.clock,elapsed=now-(c?.realAt??original.stamp)
     const target=original.time+elapsed*(c?.offline??1)
-    if(c?.paused||elapsed<=30000||target-original.time<=replayBatch||target>=8640000000000000){
+    if(c?.paused||elapsed<=30000||target-original.time<=replayBatch||target>=8640000000000000||
+      original.job.march&&target<=original.job.end+offlineLimit){
       replay=undefined
-      return 0
+      return {remaining:0}
     }
     if(!replay){
       replay=structuredClone(original)
       if(replay.clock)changeRate(replay,replay.clock.offline)
       replay.events??=eventBook(replay.stamp)
+      finishTravel(replay,target,mind)
     }
     replay.weather=original.weather
     const start=Math.max(replay.events!.next,target-rules.economy.catchup*dayLength)
     if(start+replayBatch<target){
       progressEvents(replay,start+replayBatch,false,target)
-      return Math.ceil((target-start-replayBatch)/dayLength)
+      return {remaining:Math.ceil((target-start-replayBatch)/dayLength)}
     }
     w=replay
     replay=undefined
-    return 0
+    return {remaining:0,target}
   }
   function load(input:Input,now:number){
     const {doc,view}=input
     const next=role(view,now),key=view?.world?.token??''
     if(doc.petId===id&&mode===next&&key===token&&w)return false
-    id=doc.petId;mode=next;token=key;w=undefined;notice='';model='';news='';dirty=false;building=undefined
-    lastSave=lastReport=0;urgent=false;replay=undefined
+    id=doc.petId;mode=next;token=key;w=undefined;notice='';model='';news='';dirty=false;queuedSync=[];syncingMind=undefined
+    lastSave=lastReport=0;urgent=false;replay=undefined;catchupBase=undefined;lastDoc=doc
+    bridgeState=loadBridgeState(id,now)
     if(view?.world){
       w=parseWorld(JSON.stringify(view.world.data))
       if(!w)throw Error('小世界存档无法识别，已暂停并保留原数据。')
@@ -291,15 +302,16 @@ export function worldLife(receive?:(view:SyncView)=>void){
     if(receive){
       const payload={petId:id,token,data:{...w,weather:undefined}}
       dirty=false
-      saving=invoke<SyncView&{savedToken:string}>('companion_sync',{action:'world',payload}).then(view=>{
+      saving=invoke<SyncView&{savedToken:string}>('companion_sync',{action:'world',payload}).then(nextView=>{
         if(closed)return
-        token=view.savedToken
+        token=nextView.savedToken
+        view=nextView
         notice=''
-        receive(view)
+        receive(nextView)
       }).catch(async e=>{
         dirty=urgent=true
         notice='小世界暂未保存。'+String(e)
-        try{const view=await invoke<SyncView>('companion_sync',{action:'status'});if(!closed)receive(view)}catch{}
+        try{const nextView=await invoke<SyncView>('companion_sync',{action:'status'});if(!closed){view=nextView;receive(nextView)}}catch{}
       }).finally(()=>{saving=undefined})
       return true
     }
@@ -319,6 +331,14 @@ export function worldLife(receive?:(view:SyncView)=>void){
       await saving
       if(dirty)throw Error(notice||'小世界暂未保存，请稍后重试。')
     }
+    if(queuedSync.length&&lastDoc){
+      if(!view?.worldPending)await announce(lastDoc)
+      else if(bridgeState){
+        enqueuePendingItems(bridgeState,queuedSync.filter(item=>item.kind==='highlight'))
+        saveBridgeState(id,bridgeState)
+      }
+    }
+    await syncingMind
   }
   async function plan(current:World,{doc,provider}:Input){
     pending=true
@@ -337,18 +357,33 @@ export function worldLife(receive?:(view:SyncView)=>void){
     }catch{if(current===w)model='模型暂不可用，按性格自主生活'}
     finally{pending=false}
   }
-  function announce(doc:SyncDocument){
-    if(!building)return
-    news='我在小世界里建好了'+projects[building][0]+'！'
-    void shareBuilding(doc,building).catch(()=>{
-      if(id===doc.petId)notice='已保存小世界，但陪伴记录未完整写入。'
-    })
-    building=undefined
+  function announce(doc:SyncDocument,now=Date.now()){
+    if(!queuedSync.length||syncingMind)return syncingMind??Promise.resolve()
+    const items=queuedSync
+    queuedSync=[]
+    const bubble=items.find(item=>item.bubble)?.bubble
+    if(bubble&&!news)news=bubble
+    const targetId=id
+    syncingMind=syncWorldItems(doc,items,(action,payload)=>invoke('companion_sync',{action,payload})).then(()=>{
+      if(targetId===id&&bridgeState){
+        commitSyncedItems(bridgeState,items,now)
+        saveBridgeState(id,bridgeState)
+      }
+    }).catch(()=>{
+      if(targetId===id){
+        notice='已保存小世界，但陪伴记录未完整写入。'
+        if(bridgeState){
+          enqueuePendingItems(bridgeState,items.filter(item=>item.kind==='highlight'))
+          saveBridgeState(id,bridgeState)
+        }
+      }
+    }).finally(()=>{syncingMind=undefined})
+    return syncingMind
   }
   function tick(input:Input,now=Date.now()){
     const {doc,provider}=input
     if(closed||!doc.petId||saving)return
-    view=input.view
+    view=input.view;lastDoc=doc
     const mind=mindOf(doc)
     try{
       channel??=watchChannel(()=>latest,feedback,visibility)
@@ -370,15 +405,20 @@ export function worldLife(receive?:(view:SyncView)=>void){
         channel.send()
         return
       }
-      const remaining=catchUp(w,now)
+      const preCatchup=catchupBase??captureWorldSnapshot(w)
+      const {remaining,target}=catchUp(w,now,mind)
       if(remaining){
+        catchupBase=preCatchup
         latest={...info,notice:'正在分批恢复离线生活，约剩 '+remaining+' 个世界日。',model:''}
         channel.send()
         return
       }
-      if(!view?.worldPending&&!dirty)announce(doc)
-      const before=w.built.length,previous=w.events?.heard[0]
-      const changed=tickClock(w,now,mind,channel.viewing(),first)
+      const afterCatchup=!!catchupBase
+      const snapBefore=catchupBase??captureWorldSnapshot(w)
+      catchupBase=undefined
+      if(!view?.worldPending&&!dirty)void announce(doc,now)
+      const previous=w.events?.heard[0]
+      const changed=tickClock(w,now,mind,channel.viewing(),{first,target})
       const report=w.events?.heard[0]
       if(!first&&report&&report!==previous&&report.via===0&&report.phase===1&&report.at>=w.time-60000&&now-lastReport>=3600000&&
         (!previous||report.at-previous.at>=3600000)&&!news){
@@ -387,16 +427,22 @@ export function worldLife(receive?:(view:SyncView)=>void){
       }
       const enabled=input.native&&provider&&planner(id)===provider
       const due=!w.clock?.paused&&enabled&&input.allowModel&&!pending&&!w.planned&&now-w.modelAt>=3600000
-      const share=input.native&&!first&&w.built.length>before&&now-w.sharedAt>=dayLength
+      const syncItems=input.native&&bridgeState
+        ?collectWorldSyncItems(snapBefore,w,bridgeState,now,{first,afterCatchup,enabled:worldMindSyncEnabled(),doc,emit:!queuedSync.length&&!syncingMind})
+        :[]
+      if(input.native&&bridgeState&&(first||syncItems.length||changed))saveBridgeState(id,bridgeState)
+      const share=syncItems.length>0
       if(due)w.modelAt=now
       if(share)w.sharedAt=now
       dirty||=changed
       if((due||share||dirty&&(urgent||now-lastSave>=10000))&&persist()){
         if(due)void plan(w,input)
         if(share){
-          building=w.built[w.built.length-1]
-          if(mode==='local'&&!saving)announce(doc)
+          queuedSync.push(...syncItems)
+          if(mode==='local'&&!saving)void announce(doc,now)
         }
+      }else if(share){
+        queuedSync.push(...syncItems)
       }
       latest={...info,world:w,canSuggest:true,frozen:w.clock?.paused,notice,weatherStatus,
         storage:mode==='owner'?(saving||view?.worldPending?'待同步':'世界版本 '+view?.world?.revision):'本机存档',
@@ -461,12 +507,4 @@ export function worldLife(receive?:(view:SyncView)=>void){
     return line
   }
   return {tick,flush,takeNews,close(){closed=true;channel?.close()}}
-}
-async function shareBuilding(doc:SyncDocument,project:World['built'][number]){
-  const text='小世界 · 我自己建好了'+projects[project][0]+'。'
-  const record=(action:string,payload:object)=>invoke('companion_sync',{action,payload})
-  if(doc.brain?.config.moodEnabled!==false)
-    await record('mood',{reason:text,delta:.5})
-  if(doc.social?.enabled!==false&&!doc.memories.some(m=>m.text===text))
-    await record('memory',{text})
 }

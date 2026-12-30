@@ -31,11 +31,15 @@ export type Title={owner:string;user:string;tenant:string;manager:string;pledge?
 export type Docket={id:number;law:number;revision:number;town:number;filed:number;due:number;actor:string;claimant:string;
   stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
+  guests?:number[];boarding?:[key:number,origin:number,fee:number,payer:string][]
+  supplies?:[meals:number,water:number];metres?:number;track?:number[]
   foot?:true
   fresh?:[age:number,origin:number]
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
 export type Civic={
+  attendance?:import('./worldSociety').Attendance
+  visitors?:Record<number,{town:number;at:number;until:number;purpose:'出差'|'探亲';host:number}>
   basins?:Basin[]
   lives?:Record<number,DailyLife>
   version:1;day:number;serial:number;supply:number;cash:Record<string,number>;workers:Record<number,Worker>

@@ -80,7 +80,8 @@ export function validRegistry(s:Society){
   return counts.every((n,i)=>n===s.counts[i].people)&&book.memorials.every(e=>valid(e,7)&&e[5]>=e[1]&&e[5]<=s.day&&e[6]>=0)
 }
 function health(map:Network,s:Society,row:Life){
-  const [id,,,i,,until]=row,age=ageAt(row,s.day),town=s.counts[i],plan=map.layout.districts[i]
+  const [id,,,home,,until]=row,age=ageAt(row,s.day)
+  const i=s.civic?.visitors?.[id]?.town??home,town=s.counts[i],plan=map.layout.districts[i]
   const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
   const life=s.civic?.lives?.[id],outages=s.civic?.regions[i].outages??0
   const shortage=s.civic?.regions[i].food?.pressure
@@ -100,6 +101,7 @@ function health(map:Network,s:Society,row:Life){
 function retireIdentity(s:Society,i:number,visits?:number[]){
   const book=s.registry!,person=book.rows[i]
   const [key,born,origin,town,parent]=person
+  if(s.civic?.visitors)delete s.civic.visitors[key]
   book.deaths++;s.counts[town].people--
   book.memorials.push([key,born,origin,town,parent,s.day,i<named?visits?.[i]??0:0])
   if(book.memorials.length>cfg.memorials)book.memorials.shift()
@@ -120,7 +122,7 @@ function fillHouseholds(s:Society){
 }
 export function vitalDay(map:Network,s:Society,visits?:number[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
-  const away=new Set(s.civic?.lines.flatMap(l=>l.riders))
+  const away=new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
   for(let i=book.rows.length-1;i>=0;i--){
     const row=book.rows[i],town=row[3]
     if(row[5]<0||away.has(row[0]))continue
@@ -128,7 +130,7 @@ export function vitalDay(map:Network,s:Society,visits?:number[]){
     if(event&&(event==='去世'||i<named))news.push(map.towns[town].name+'的'+personName(row[0])+event)
     if(event==='去世'){retireIdentity(s,i,visits);continue}
     const age=ageAt(row,s.day)
-    if(age>=20&&age<=44&&row[5]<=s.day)parents[town].push(row)
+    if(age>=20&&age<=44&&row[5]<=s.day&&!s.civic?.visitors?.[row[0]])parents[town].push(row)
   }
   for(const [i,adults] of parents.entries()){
     const c=s.counts[i],t=map.towns[i]

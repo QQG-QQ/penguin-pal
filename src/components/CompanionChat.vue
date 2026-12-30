@@ -75,13 +75,23 @@ async function agent(op:string,extra:Record<string,unknown>={}){
   if(op==='status'&&typeof value.llmRevision==='number'&&seenRevision!==value.llmRevision)await loadLlm(value.llmRevision)
   if(value.job&&(value.job.state==='done'&&value.job.id!==lastDone||lastId&&value.job.id!==lastId)){
     const refreshed=await call('agent',{op:'refresh'})
-    if(lastId && !refreshed.reply && props.active && value.job.state==='done'){
-      const latest=refreshed.status?.document?.conversations?.slice(-1)[0]
-      if(latest?.role==='assistant' && latest.id!==messages.value.slice(-1)[0]?.id)speak(sources(latest.text).body)
+    const latest=refreshed.status?.document?.conversations?.slice(-1)[0]
+    const replied=!!(latest?.role==='assistant'&&latest.id!==messages.value.slice(-1)[0]?.id)
+    if(lastId && !refreshed.reply && props.active && value.job.state==='done' && replied){
+      speak(sources(latest.text).body)
     }
     emit('received',refreshed)
     emit('reaction',value.job.input)
-    if(value.job.state==='done')lastDone=value.job.id
+    if(value.job.state==='done'){
+      lastDone=value.job.id
+      if(!replied&&value.job.note&&props.view){
+        const fallback=worldRecall(props.view.document.petId,value.job.input,props.view)
+        if(fallback)viewingReply.value={input:value.job.input,answer:fallback}
+      }
+    }
+  }else if(value.job&&value.job.state==='paused'&&!value.busy&&value.job.note&&props.view&&viewingReply.value?.input!==value.job.input){
+    const fallback=worldRecall(props.view.document.petId,value.job.input,props.view)
+    if(fallback)viewingReply.value={input:value.job.input,answer:fallback}
   }
   lastId=value.job?.id||''
   if(before!==value.job?.version||previous!==value.live?.preview){await nextTick();history.value?.scrollTo({top:history.value.scrollHeight})}
@@ -113,9 +123,20 @@ function send(queue=false){
   if(!input||!props.active||!props.native||!props.session||busy.value)return
   permissionOpen.value=false
   return run(async()=>{
-    const answer=!queue&&props.view&&(worldRecall(props.view.document.petId,input,props.view)??recall(props.view.document.petId,input))
+    const answer=!queue&&props.view&&recall(props.view.document.petId,input)
     viewingReply.value=answer?{input,answer}:undefined
-    if(!answer)await agent(queue?'queue':activeJob.value?'append':'start',{input})
+    if(!answer){
+      try{
+        await agent(queue?'queue':activeJob.value?'append':'start',{input})
+      }catch(err){
+        const fallback=!queue&&props.view&&worldRecall(props.view.document.petId,input,props.view)
+        if(fallback){
+          viewingReply.value={input,answer:fallback}
+        }else{
+          throw err
+        }
+      }
+    }
     if(text.value.trim()===input)text.value=''
   })
 }

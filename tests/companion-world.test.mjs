@@ -12,10 +12,10 @@ function compile(name,deps,env={}){
   return api
 }
 const deps={}
-for(const name of ['worldClimate','worldMap','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
+for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
-  'worldTransit','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
+  'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldEventRules','worldEvents','companionWorld','worldScenery','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
@@ -28,6 +28,230 @@ const {advance,createWorld,calendar,dayLength,offlineLimit,mindOf,actions,projec
 const doc={petId:'one',pet:{mood:70,personality:'quiet'},memories:[],brain:{config:{moodEnabled:true},emotions:{calm:40}}}
 const mind=mindOf(doc)
 const now=new Date(2026,1,16,7).getTime()
+test('路程按地理距离和地形计时，沿途逐格推进，健康和天气影响步速',()=>{
+  const {routeProfile,walkDuration,walkIndex,walkingSpeed}=deps['./worldTravel']
+  const net=civ.civilization(42),route=map.path(42,map.sites.forage,map.regions[3].center)
+  assert.ok(route.length>150)
+  const profile=routeProfile(net,route),duration=walkDuration(net,route)
+  assert.ok(profile.metres>20000&&duration>5*3600000)
+  assert.equal(walkIndex(net,route,duration),route.length-1)
+  assert.equal(walkIndex(net,route,-1),0)
+  assert.ok(walkDuration(net,route,walkingSpeed(72,true,1))>duration)
+  for(let i=1;i<route.length;i++)assert.equal(walkIndex(net,route,profile.costs[i]*900),i)
+})
+test('跨区步行先备足往返食水，调速不改进度和到达时间，休息后续走',()=>{
+  const w=createWorld(42,now,mind),{api}=setup()
+  const {planWalk,prepare,footPosition,travelCost}=deps['./worldJourney']
+  const timer=deps['./worldClock'],route=map.path(w.seed,map.sites.forage,map.regions[3].center)
+  w.clock={...timer.defaultTime,rate:24,realAt:now,dayStart:calendar(w).day}
+  const march=planWalk(w,route),end=march.arrival+60000
+  const before=JSON.stringify(w)
+  assert.ok(prepare(w,route,march))
+  assert.equal(JSON.stringify(w),before)
+  w.bag.fruit=50
+  w.pack={food:0,water:50,tent:0}
+  assert.equal(prepare(w,route,march),undefined)
+  w.job={act:'explore',route,start:now,end,thought:'去林间看看',march}
+  assert.ok(w.pack.food>0&&w.bag.fruit<50)
+  assert.ok(end-now>6*3600000)
+  const mid=now+2*3600000
+  advance(w,mid,mind)
+  const at=engine.location(w),food=w.pack.food,water=w.pack.water
+  for(const speed of timer.speeds){
+    timer.changeRate(w,speed)
+    assert.deepEqual(engine.location(w),at)
+    assert.equal(w.job.end,end)
+  }
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  assert.match(api.worldRecall('one','小世界在做什么？',{world:{data:saved}}),/正在步行/)
+  const offline=structuredClone(saved)
+  engine.finishTravel(offline,end+3*3600000,mind)
+  assert.ok(offline.lands[3].visits&&offline.journal.some(e=>e.text.includes('第一次到达雾菇谷')))
+  travelCost(w,end)
+  assert.deepEqual(offline.pack,w.pack)
+  for(let time=mid;time<end;){
+    time=Math.min(time+450000,end)
+    travelCost(saved,time);saved.time=time
+  }
+  assert.deepEqual(saved.pack,w.pack)
+  assert.equal(saved.energy,w.energy)
+  assert.ok(w.pack.food<food&&w.pack.water<water)
+  assert.equal(footPosition(saved).i,route.length-1)
+  const night=new Date(now).setHours(23,0,0,0)
+  if(night<march.arrival)assert.equal(footPosition(w,night).rest,'扎营过夜')
+  w.job.march.arrival++
+  assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+})
+test('岛屿渡船按班次等候，预付返程只收一次，海上有独立行程',()=>{
+  const {planWalk,prepare,journeyInfo}=deps['./worldJourney']
+  const {petPay,office}=deps['./worldLedger'],{modes}=deps['./worldTransit']
+  const w=createWorld(42,now,mind),fare=modes[1].cost*2
+  w.built.push('pier','bridge')
+  const route=map.path(w.seed,map.regions[10].center,map.regions[11].center,w.built)
+  const march=planWalk(w,route)
+  w.pack={food:60,water:60,tent:5}
+  const before=structuredClone(w.pack)
+  assert.equal(prepare(w,route,march),'旅费不足')
+  assert.deepEqual(w.pack,before)
+  assert.ok(petPay(w,office(0),-fare,'工资'))
+  assert.equal(prepare(w,route,march),undefined)
+  assert.equal(w.bag.coin,0)
+  assert.equal(w.pack.pass,true)
+  w.job={act:'explore',route,start:now,end:march.arrival+60000,thought:'去看海',march}
+  const steps=new Set()
+  let last=0
+  for(let time=now;time<march.arrival;time+=60000){
+    const info=journeyInfo({...w,time})
+    steps.add(info.mode)
+    assert.ok(info.done>=last&&info.done<=info.total)
+    last=info.done
+  }
+  assert.ok(steps.has('候船')&&steps.has('渡轮'))
+  const back=route.slice().reverse()
+  w.time=march.arrival
+  assert.equal(prepare(w,back,planWalk(w,back)),undefined)
+  assert.equal(w.pack.pass,false)
+  assert.equal(w.society.civic.entries.filter(e=>e[4]==='售票').length,1)
+})
+test('企鹅班车延误跨日仍可读档，到站前不结算目的地，拒绝伪造票价',()=>{
+  const {api}=setup(),{rideJob}=deps['./worldExchange'],{journeyInfo}=deps['./worldJourney']
+  const {petPay,office}=deps['./worldLedger'],{modes}=deps['./worldTransit']
+  const w=createWorld(42,now,mind),net=civ.civilization(42),b=w.society.civic
+  const link=net.links[0],p=net.towns[link.a].p,to=net.towns[link.b].p,hour=3600000
+  const metres=deps['./worldTravel'].routeProfile(net,link.route).metres
+  const {seats,capacity,cost}=modes[0]
+  const line={id:++b.serial,link:0,from:link.a,to:link.b,mode:0,depart:now+hour,duration:hour,
+    elapsed:0,delay:0,held:false,seats,capacity,metres,cargo:{},mail:[],riders:[],letters:0}
+  b.lines.push(line)
+  assert.ok(petPay(w,office(0),-2*cost,'工资'))
+  w.job=rideJob(w,{route:line,to:p,fare:cost,label:modes[0].name},[p])
+  assert.equal(w.bag.coin,cost)
+  assert.equal(journeyInfo(w).total,metres)
+  assert.equal(journeyInfo(w).done,0)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  line.depart-=26*hour;line.delay=25*hour;line.held=true
+  w.job.start-=26*hour;w.job.march.arrival=w.job.start;w.job.end=now+hour
+  assert.equal(journeyInfo(w).eta,'等待通行')
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  assert.equal(engine.location(saved).from,p)
+  const area=map.regionOf(to),before=w.lands[area].visits
+  advance(saved,now+hour,mind)
+  assert.equal(saved.lands[area].visits,before)
+  assert.equal(saved.job.ride,line.id)
+  advance(saved,now+2*hour+1000,mind)
+  assert.equal(saved.lands[area].visits,before+1)
+  assert.equal(engine.location(saved).from,to)
+  w.job.march.paid=cost+1
+  assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+})
+test('临时乘客验票后才扣款，异地办事往返不迁籍且保留岗位',()=>{
+  const {transportHour,modes}=deps['./worldTransit'],{validCivic}=deps['./worldCivicSave']
+  const net=civ.civilization(23),w=createWorld(23,now,mind),s=w.society,b=s.civic
+  const tick=()=>{
+    w.time+=3600000
+    transportHour(w,net,time=>society.locations({...w,time}))
+    assert.ok(validCivic(w,net))
+  }
+  let run
+  for(let i=0;i<96&&!run;i++){tick();run=b.lines.find(l=>l.guests?.length&&l.boarding)}
+  assert.ok(run?.metres>0)
+  const k=run.guests[0],row=s.registry.rows.find(a=>a[0]===k),job=b.workers[k][0],before=b.cash['r'+k]
+  assert.equal(row[3],run.from)
+  const damaged=structuredClone(w)
+  damaged.society.civic.lines.find(l=>l.id===run.id).guests.push(k)
+  assert.equal(validCivic(damaged,net),false)
+  const late=structuredClone(w)
+  late.time+=3600000
+  const missed=late.society.civic.lines.find(l=>l.id===run.id)
+  let checked=false
+  transportHour(late,net,()=>({get(key){
+    if(key!==k)return
+    checked=true
+    assert.ok(missed.boarding?.some(t=>t[0]===key))
+  }}))
+  assert.ok(checked)
+  assert.equal(late.society.civic.cash['r'+k],before)
+  tick()
+  assert.equal(b.cash['r'+k],before-modes[run.mode].cost)
+  let away=false
+  for(let i=0;i<96&&b.visitors[k];i++){
+    tick();away||=!!b.visitors[k]?.at
+    assert.equal(row[3],run.from);assert.equal(b.workers[k][0],job)
+  }
+  assert.ok(away&&b.arrivals[k]&&!b.visitors[k])
+  assert.equal(Object.values(b.cash).reduce((a,t)=>a+t,0),b.supply)
+})
+test('封路不预支出勤和课时，重放整点不重复计工',()=>{
+  for(const id of [0,13]){
+    const noon=new Date(2026,11,29,12).getTime(),w=createWorld(53451,noon,mind)
+    const s=w.society,b=s.civic,a=society.resident(w,id)
+    const students=society.localTravelers(w,a.town,true).filter(p=>p.inside===a.p&&p.role==='学生')
+    const p=a.out[id?1:3],start=noon-6*3600000
+    w.events.active.push({kind:'closure',phase:1,crew:[],p,start})
+    const waiting=society.attendanceHour(w)[id]
+    assert.equal(waiting.working,false)
+    assert.equal(b.attendance.work[a.key],undefined)
+    if(id)assert.ok(students.length&&students.every(q=>!b.attendance.lessons[q.key]))
+    society.releaseRoad(w,p,start);w.events.active.pop()
+    assert.equal(society.resident(w,id).p,waiting.p)
+    w.time+=3600000
+    assert.equal(society.attendanceHour(w)[id].inside,a.inside)
+    society.attendanceHour(w)
+    if(id)assert.ok(students.every(q=>b.attendance.lessons[q.key]===1))
+    else{
+      assert.equal(b.attendance.work[a.key][2],1)
+      assert.ok(society.validAttendance(s))
+      b.attendance.work[a.key][2]=25
+      assert.equal(society.validAttendance(s),false)
+    }
+  }
+})
+test('救援途中封路等待，解封从原地继续，补给不足不扣款',()=>{
+  const {dispatch,arrived,disband,finishReturns,reliefSupplies}=deps['./worldEventPeople']
+  const {dutyAt,resumeDuties,hourMs}=deps['./worldEventData']
+  const w=createWorld(42,now,mind),s=w.society,b=w.events,c=s.civic,p=civ.civilization(w.seed).towns[0].p
+  const e={kind:'rescue',id:1,phase:1,town:0,p,start:now,end:now+18*hourMs,crew:[],people:[]}
+  b.active.push(e);dispatch(w,e)
+  const d=e.crew.find(a=>a.route.length>=4)
+  assert.ok(d)
+  e.crew=[d]
+  const stop=d.route[1],road=d.route[2]
+  b.active.push({id:2,kind:'closure',phase:1,p:road,start:now+1,crew:[]})
+  w.time+=d.times.at(-1)+1
+  assert.equal(dutyAt(b,d.key,w.time).p,stop)
+  assert.equal(arrived(w,e).length,0)
+  resumeDuties(b,road,w.time);b.active.pop()
+  assert.equal(dutyAt(b,d.key,w.time).p,stop)
+  w.time+=d.times.at(-1)
+  assert.deepEqual(arrived(w,e),[d])
+  disband(w,e)
+  const back=b.returns[0]
+  assert.ok(back&&back.back.at(-1)===society.residentHome(w,0,d.key))
+  assert.equal(dutyAt(b,d.key,w.time).p,p)
+  w.time+=back.times.at(-1)
+  finishReturns(w)
+  assert.equal(dutyAt(b,d.key,w.time),undefined)
+  c.regions[0].stock.水=0
+  const funds={...c.cash},food=s.counts[0].stores
+  assert.equal(reliefSupplies(w,0,1),false)
+  assert.deepEqual({...c.cash},funds)
+  assert.equal(s.counts[0].stores,food)
+})
+test('居民只传播确切听过的阶段，新消息不会沿用旧听众',()=>{
+  const {informed,localNews}=deps['./worldKnowledge']
+  const w=createWorld(42,now,mind),p=civ.civilization(w.seed).towns[0].p
+  const a={...society.resident(w,0),p,inside:undefined}
+  const r={id:1,phase:1,town:0,source:0,trust:100,at:now,via:2}
+  const update={...r,phase:4,at:now+1}
+  w.events.reports.push(r,update);localNews(w,[a])
+  assert.equal(informed(w,a.key,r),true)
+  w.time++
+  assert.equal(informed(w,a.key,update),false)
+  localNews(w,[a])
+  assert.equal(informed(w,a.key,update),true)
+})
 function setup(reply='wander'){
   const store=new Map(),calls=[],received=[]
   const localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}
@@ -38,8 +262,9 @@ function setup(reply='wander'){
     close(){channel=undefined}
   }
   async function invoke(cmd,args){calls.push({cmd,args});return typeof reply==='function'?reply(cmd,args):reply}
-  const api=compile('worldLife',{...deps,'@tauri-apps/api/core':{invoke}},{localStorage,BroadcastChannel:Channel})
-  return {api,localStorage,store,calls,received,send:data=>channel.onmessage({data})}
+  const bridge=compile('worldBridge',deps,{localStorage})
+  const api=compile('worldLife',{...deps,'./worldBridge':bridge,'@tauri-apps/api/core':{invoke}},{localStorage,BroadcastChannel:Channel})
+  return {api,bridge,localStorage,store,calls,received,send:data=>channel.onmessage({data})}
 }
 test('不同种子和全部选址能到达农田、河岸、矿洞及交易地点，沿途不穿墙过水',()=>{
   for(let i=0;i<16;i++)for(const from of map.cottages)for(const to of [...Object.values(map.sites),...map.plots]){
@@ -70,16 +295,24 @@ test('长期模拟涵盖四季、节日、建村、养殖、烹饪和收藏，�
   for(let i=0;i<1800;i++){
     const j=w.job
     seen.add(j.act);seasons.add(calendar(w).season)
-    const before=structuredClone(w.bag)
+    if(j.act==='build'){
+      const settled=structuredClone(w)
+      advance(settled,j.end,mind,true)
+      assert.ok(settled.built.includes(j.project))
+      for(const [key,n] of Object.entries(projects[j.project][1])){
+        if(key==='coin')assert.ok(settled.society.civic.entries.some(([,from,,sum,reason])=>from==='pet'&&reason==='工程'&&sum===n))
+        else assert.equal(settled.bag[key],w.bag[key]-n)
+      }
+    }
     advance(w,w.stamp+j.end-w.time,mind)
-    if(j.act==='build')for(const [key,n] of Object.entries(projects[j.project][1]))assert.equal(w.bag[key],before[key]-n)
+    if(j.act==='build')assert.ok(w.built.includes(j.project))
     assert.ok(Object.values(w.bag).every(n=>Number.isSafeInteger(n)&&n>=0))
     assert.ok(w.energy>=0&&w.energy<=100)
     assert.ok(w.job.end>w.time&&w.job.end-w.time>=(w.job.route.length-1)*(w.job.pace??stepMs))
   }
   assert.deepEqual(seen,new Set(Object.keys(actions)))
   for(let i=1;i<=14;i++){
-    advance(w,now+i*dayLength*30,mind)
+    advance(w,w.time+dayLength*30,mind)
     seasons.add(calendar(w).season)
   }
   assert.equal(seasons.size,4)
@@ -922,7 +1155,7 @@ test('自动远行可收集各地物资，长期发展能完成全部工程且�
   const {api}=setup()
   const w=createWorld(23,new Date(2026,11,29,8).getTime(),mind)
   let journeys=0
-  for(let i=0;i<9500&&w.built.length<40;i++){
+  for(let i=0;i<9500&&(w.built.length<40||!w.lands[2].cut);i++){
     if(w.trip){
       journeys++
       assert.equal(map.regionOf(engine.destination(w)),w.trip.region)
@@ -1491,4 +1724,85 @@ test('主设备转为旁观后丢弃尚未完成的模型心愿',async t=>{
   assert.equal(received.at(-1).model,'正在旁观')
   assert.deepEqual(calls.map(c=>c.args.action),['world','worldPlan'])
   life.close()
+})
+
+test('小世界高光排队、提交防丢、跨设备节流、离线合并与反向偏好正常工作',async()=>{
+  const {bridge,localStorage}=setup()
+  const w=createWorld(42,now,mind)
+  const base=bridge.captureWorldSnapshot(w)
+  const state=bridge.loadBridgeState('one',now,localStorage)
+
+  assert.deepEqual(bridge.collectWorldSyncItems(base,w,state,now,{first:true}),[])
+
+  const next=structuredClone(w)
+  next.built.push('house')
+  const builtItems=bridge.collectWorldSyncItems(base,next,state,now+1000)
+  assert.equal(builtItems.length,1)
+  assert.equal(builtItems[0].memoryText,'小世界 · 我自己建好了木屋。')
+  assert.match(builtItems[0].moodReason,/^小世界 · 建造 · 轻快 · /)
+  bridge.commitSyncedItems(state,builtItems,now+1000)
+
+  const snap2=bridge.captureWorldSnapshot(next)
+  next.lands[2].visits=1
+  next.wild=[...(next.wild??[]),'白鹭']
+  assert.deepEqual(bridge.collectWorldSyncItems(snap2,next,state,now+60000),[])
+  assert.equal(state.pendingHighlights.length,2)
+  const landItems=bridge.collectWorldSyncItems(bridge.captureWorldSnapshot(next),next,state,now+4*60000)
+  assert.equal(landItems.length,1)
+  assert.equal(landItems[0].category,'远行')
+  bridge.commitSyncedItems(state,landItems,now+4*60000)
+  const wildItems=bridge.collectWorldSyncItems(bridge.captureWorldSnapshot(next),next,state,now+8*60000)
+  assert.equal(wildItems.length,1)
+  assert.equal(wildItems[0].category,'探索')
+  assert.match(wildItems[0].memoryText,/白鹭/)
+  bridge.commitSyncedItems(state,wildItems,now+8*60000)
+
+  const snap3=bridge.captureWorldSnapshot(next)
+  next.journal.unshift({at:next.time+1000,text:'买好班车票去北岸镇。',important:false})
+  next.journal.unshift({at:next.time+2000,text:'河边钓到一条鲜鱼。',important:false})
+  const firstDigest=bridge.collectWorldSyncItems(snap3,next,state,now+9*60000)
+  assert.equal(firstDigest.length,1)
+  assert.equal(firstDigest[0].kind,'digest')
+  assert.match(firstDigest[0].memoryText,/小世界日常/)
+  bridge.commitSyncedItems(state,firstDigest,now+9*60000)
+
+  const freshDeviceState=bridge.loadBridgeState('two',now+30*60000,localStorage)
+  const crossDoc={
+    ...doc,
+    moodHistory:[{id:'m1',at:now+9*60000,value:71,reason:firstDigest[0].moodReason}]
+  }
+  const snapCross=bridge.captureWorldSnapshot(next)
+  next.journal.unshift({at:next.time+2500,text:'又去林间采了蘑菇。',important:false})
+  assert.deepEqual(bridge.collectWorldSyncItems(snapCross,next,freshDeviceState,now+30*60000,{doc:crossDoc}),[])
+
+  const catchupTarget=structuredClone(next)
+  catchupTarget.built.push('pier')
+  catchupTarget.wild=[...(catchupTarget.wild??[]),'雪兔']
+  const catchupItems=bridge.collectWorldSyncItems(bridge.captureWorldSnapshot(next),catchupTarget,state,now+6*3600000,{afterCatchup:true})
+  assert.equal(catchupItems.length,1)
+  assert.match(catchupItems[0].memoryText,/离线这段时间在小世界/)
+  bridge.commitSyncedItems(state,catchupItems,now+6*3600000)
+
+  bridge.setWorldMindSync(false,localStorage)
+  assert.equal(bridge.worldMindSyncEnabled(localStorage),false)
+  assert.deepEqual(bridge.collectWorldSyncItems(bridge.captureWorldSnapshot(next),catchupTarget,state,now+10*3600000,{enabled:false}),[])
+
+  const recorded=[]
+  await bridge.syncWorldItems({
+    ...doc,
+    memories:[{id:'dup',text:builtItems[0].memoryText,at:now,deleted:false}],
+    social:{enabled:true}
+  },builtItems,async(action,payload)=>{recorded.push({action,payload})})
+  assert.deepEqual(recorded.map(r=>r.action),['mood'])
+
+  const enrichedMind=mindOf({
+    ...doc,
+    memories:[
+      {id:'u1',text:'【喜好】周末喜欢去河边钓鱼',at:now,deleted:false},
+      {id:'u2',text:'【喜好】也爱吃鲜鱼和鱼汤',at:now,deleted:false},
+      {id:'w1',text:'小世界 · 我自己建好了木屋。',at:now,deleted:false}
+    ]
+  })
+  assert.equal(enrichedMind.preference.fish,2)
+  assert.equal(mindOf(doc).preference,undefined)
 })

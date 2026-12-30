@@ -6,17 +6,22 @@ import {closures,dutyAt,hourMs} from './worldEventData'
 import {rules} from './worldClimate'
 import {distance,noise,tile,xOf,yOf} from './worldMap'
 import {file} from './worldLaw'
-import {service} from './worldTown'
+import {companyKind,facility,service} from './worldTown'
+import {routeIndex,routeProfile,walkDuration,walkingSpeed} from './worldTravel'
 import {industry,staffed} from './worldTrades'
 import {abandon,adjust,availableFood,capacity,contract,firm,fits,foodReserve,office,person,provisions,record,stock,transfer,type Good,type Run} from './worldLedger'
 
 export const modes=[
-  {name:'班车',hours:[6,14],speed:7,seats:8,capacity:12,cost:2},
-  {name:'渡轮',hours:[7,17],speed:10,seats:16,capacity:25,cost:4},
-  {name:'列车',hours:[7,13,19],speed:23,seats:30,capacity:40,cost:3},
-  {name:'飞艇',hours:[10],speed:39,seats:5,capacity:6,cost:8}
+  {name:'班车',hours:[6,14],speed:42,seats:8,capacity:12,cost:2},
+  {name:'渡轮',hours:[7,17],speed:26,seats:16,capacity:25,cost:4},
+  {name:'列车',hours:[7,13,19],speed:96,seats:30,capacity:40,cost:3},
+  {name:'飞艇',hours:[10],speed:115,seats:5,capacity:6,cost:8}
 ]
-type Frame=Pick<World,'society'|'time'|'events'|'weather'>
+type Frame=Pick<World,'society'|'time'|'events'|'weather'|'clock'|'stamp'>
+type Locations=(at:number)=>Pick<Map<number,number>,'get'>
+type Departure=Frame&{map:Network;locate?:Locations}
+export const passengers=(line:Run)=>line.guests?.length?line.riders.concat(line.guests):line.riders
+export const visiting=(s:Society,key:number)=>s.civic?.visitors?.[key]
 export function lineMode(map:Network,s:Society,index:number){
   const l=map.links[index],b=s.civic!
   const both=(site:string)=>[l.a,l.b].every(i=>service(map.layout.districts[i],s.counts[i],site))
@@ -25,33 +30,55 @@ export function lineMode(map:Network,s:Society,index:number){
   return b.roads.includes(index)&&both('车站')?2:0
 }
 function halted(w:Frame,map:Network,line:Run){
-  const {sky}=calendar(w)
+  const {sky,hour}=calendar(w)
+  if(line.foot&&(hour<6||hour>=18))return true
   if(line.mode===3)return [3,4,5].includes(sky)
   if(line.mode===1&&sky===5)return true
-  const road=w.events?.routes[line.link]??map.links[line.link].route
-  const fraction=line.elapsed/line.duration
+  const road=line.track??map.links[line.link].route
+  const at=progress(map,line,line.elapsed/line.duration)
   return closures(w.events).some(e=>{
     const j=road.indexOf(e.p)
     if(j<0)return false
-    const at=map.links[line.link].a===line.from?j:road.length-1-j
-    return at>=fraction*(road.length-1)
+    return (map.links[line.link].a===line.from?j:road.length-1-j)>=at
   })
 }
+function progress(map:Network,line:Run,fraction:number){
+  const l=map.links[line.link],route=line.track??l.route,last=route.length-1
+  if(!line.metres||line.mode===3)return fraction*last
+  const {lengths,metres}=routeProfile(map,route)
+  return l.a===line.from?routeIndex(lengths,metres*fraction):last-routeIndex(lengths,metres*(1-fraction))
+}
+function followDetour(w:Frame,map:Network,line:Run){
+  const link=map.links[line.link],route=w.events?.routes[line.link]
+  if(!route||line.mode===3||!line.metres||route===line.track)return
+  const old=line.track??link.route,forward=line.from===link.a
+  const reached=Math.ceil(progress(map,line,line.elapsed/line.duration))
+  for(let i=0;i<=reached;i++){
+    if(old[forward?i:old.length-i-1]!==route[forward?i:route.length-i-1])return
+  }
+  const next=routeProfile(map,route).metres
+  line.duration=Math.max(line.elapsed+1,Math.ceil(line.duration*next/line.metres))
+  line.track=route
+  line.metres=next
+}
 export function position(w:Frame,map:Network,line:Run,behind=0){
-  const dt=line.held?0:Math.min(hourMs,Math.max(0,w.time-line.depart-line.elapsed-line.delay))
-  const u=Math.min(1,(line.elapsed+dt)/line.duration)
-  const l=map.links[line.link],route=w.events?.routes[line.link]??l.route
+  const u=runFraction(w.time,line)
+  const l=map.links[line.link],route=line.track??l.route
   const last=route.length-1,forward=l.a===line.from
-  const progress=Math.max(0,u*last-behind)
-  const n=forward?progress:last-progress
+  const travelled=Math.max(0,progress(map,line,u)-behind)
+  const n=forward?travelled:last-travelled
   if(line.mode===3){
     const a=map.towns[line.from].p,b=map.towns[line.to].p
     const p=tile(Math.round(xOf(a)*(1-u)+xOf(b)*u),Math.round(yOf(a)*(1-u)+yOf(b)*u))
-    return {p,q:p,fraction:0,dx:xOf(b)-xOf(a),dy:0,progress}
+    return {p,q:p,fraction:0,dx:xOf(b)-xOf(a),dy:0,progress:travelled}
   }
   const j=Math.min(last-1,Math.floor(n)),sign=forward?1:-1
   const dx=sign*(xOf(route[j+1])-xOf(route[j])),dy=sign*(yOf(route[j+1])-yOf(route[j]))
-  return {p:route[Math.floor(n)],q:route[Math.ceil(n)],fraction:n-Math.floor(n),dx,dy,progress}
+  return {p:route[Math.floor(n)],q:route[Math.ceil(n)],fraction:n-Math.floor(n),dx,dy,progress:travelled}
+}
+export function runFraction(time:number,line:Run){
+  const dt=line.held?0:Math.min(hourMs,Math.max(0,time-line.depart-line.elapsed-line.delay))
+  return Math.min(1,(line.elapsed+dt)/line.duration)
 }
 function repairSupply(s:Society,from:number,to:number){
   const r=s.civic!.regions[to],g=r.upkeep
@@ -102,9 +129,27 @@ function consignment(s:Society,line:Run,urgent?:Good){
 function displaced(s:Society,i:number){
   return (s.civic!.regions[i].food?.pressure??0)>=rules.food.evacuate
 }
-function resettle(w:Frame,line:Run,space:number){
+function reachesStation(w:Departure,line:Run,key:number,p:number){
+  const walk=w.map.layout.districts[line.from].paths.get(p)
+  const row=w.society.registry!.rows.find(a=>a[0]===key)
+  if(!walk||!row||row[5]<0)return false
+  const age=Math.floor((w.society.day-row[1])/rules.population.yearDays)
+  const speed=walkingSpeed(age,row[5]>w.society.day,w.society.civic?.attendance?.sky??calendar(w).sky)
+  return walkDuration(w.map,walk.slice().reverse(),speed)<hourMs&&!closures(w.events).some(e=>walk.includes(e.p))
+}
+function reserve(w:Departure,line:Run,group:number[],payer:string){
+  const cost=line.foot?0:modes[line.mode].cost,b=w.society.civic!
+  const pending=line.boarding?.reduce((n,[,,fee,a])=>a===payer?n+fee:n,0)??0
+  if(b.cash[payer]<pending+cost*group.length||group.some(k=>dutyAt(w.events,k,w.time)))return false
+  const origins=group.map(k=>w.locate?w.locate(w.time).get(k):w.map.towns[line.from].p)
+  if(!group.every((k,i)=>origins[i]!==undefined&&reachesStation(w,line,k,origins[i]!)))return false
+  const tickets=line.boarding??=[]
+  group.forEach((key,i)=>tickets.push([key,origins[i]!,cost,payer]))
+  return true
+}
+function resettle(w:Departure,line:Run,space:number){
   const s=w.society,b=s.civic!,{from,to}=line
-  const busy=new Set(b.lines.flatMap(l=>l.riders))
+  const busy=new Set([...b.lines.flatMap(passengers),...Object.keys(b.visitors??{}).map(Number)])
   const rows=s.registry!.rows.filter(a=>a[3]===from&&a[5]>=0)
   const minor=(a:typeof rows[number])=>s.day-a[1]<rules.population.adult*rules.population.yearDays
   const ready=(a:typeof rows[number])=>!busy.has(a[0])&&!dutyAt(w.events,a[0],w.time)
@@ -128,16 +173,16 @@ function resettle(w:Frame,line:Run,space:number){
     if(group.length>space-line.riders.length||group.some(k=>busy.has(k)||dutyAt(w.events,k,w.time)))continue
     const fare=line.foot?0:group.length*modes[line.mode].cost
     const funding=[person(row[0]),office(to),office(from)]
-    if(fare&&!funding.some(a=>{
-      const reserve=a===office(from)?modes[line.mode].cost:0
-      return b.cash[a]>=fare+reserve&&transfer(b,a,firm(from,5),fare,'售票')
+    if(!funding.some(a=>{
+      const held=a===office(from)?modes[line.mode].cost:0
+      return b.cash[a]>=fare+held&&reserve(w,line,group,a)
     }))continue
     line.riders.push(...group)
     if(line.riders.length>=4)break
   }
 }
-function board(w:Frame,map:Network,line:Run){
-  const s=w.society,b=s.civic!,{from,to}=line
+function board(w:Departure,line:Run){
+  const s=w.society,b=s.civic!,{from,to}=line,map=w.map
   const arriving=b.lines.reduce((n,l)=>n+(l.to===to?l.riders.length:0),0)
   const space=Math.min(line.seats,map.towns[to].capacity-s.counts[to].people-arriving)
   if(space<=0||displaced(s,to)||!s.counts[to].people)return
@@ -148,60 +193,119 @@ function board(w:Frame,map:Network,line:Run){
   }
   const pull=(i:number)=>s.counts[i].stores/35-b.regions[i].stress/4-b.regions[i].outages
   if(new Date(line.depart).getHours()>7||s.counts[from].people<14||pull(to)-pull(from)<1||s.day%7!==from%7||line.mode===3)return
-  const hired=new Set(b.lines.flatMap(r=>r.riders))
+  const hired=new Set(b.lines.flatMap(passengers))
   if(!map.layout.districts[from].homes.length||s.counts[to].event==='洪水'||!availableFood(s,to))return
   const parents=new Set(s.registry!.rows.filter(a=>a[3]===from&&s.day-a[1]<6575&&a[5]>=0).map(a=>a[4]))
   for(const [key,born,,town,,ill] of s.registry!.rows.slice(s.homes.length)){
-    if(parents.has(key))continue
+    if(parents.has(key)||visiting(s,key))continue
     if(town!==from||ill<0||ill>s.day||s.day-born<6575||s.day-born>23740||hired.has(key))continue
     if(w.events?.active.some(a=>a.crew.some(d=>d.key===key))||noise(s.day,key)>.08)continue
-    const fare=modes[line.mode].cost
-    if(!transfer(b,person(key),firm(from,5),fare,'售票'))continue
+    if(!reserve(w,line,[key],person(key)))continue
     line.riders.push(key)
     if(line.riders.length>=Math.min(2,space))break
   }
 }
-function issue(w:Frame,map:Network,link:number,from:number){
-  const s=w.society,b=s.civic!,edge=map.links[link],to=from===edge.a?edge.b:edge.a
-  const emergency=displaced(s,from)
-  const foot=emergency&&!edge.sea
-  const mode=foot?0:lineMode(map,s,link),type=modes[mode],depart=w.time+hourMs
-  if(!type.hours.includes(new Date(depart).getHours())||!s.counts[from].people||!s.counts[to].people||b.lines.length>=40)return
-  const traffic=b.lines.filter(l=>l.link===link)
-  if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
-  const power=mode===2?'电力':'燃料',cost=mode===3?2:1
-  const length=mode===3?distance(map.towns[from].p,map.towns[to].p):(w.events?.routes[link]??edge.route).length
+function overland(map:Network,from:number,home:number){
+  const route=new Set([home])
+  for(const town of route)for(const l of map.links){
+    if(l.sea||l.a!==town&&l.b!==town)continue
+    const next=l.a===town?l.b:l.a
+    if(next===from)return town
+    route.add(next)
+  }
+}
+function returning(w:Departure,from:number,to:number,sea:boolean){
+  const s=w.society,b=s.civic!,back:number[]=[]
+  for(const [key,v] of Object.entries(b.visitors??{})){
+    if(v.town!==from||!v.at||v.until>w.time||b.lines.some(l=>l.guests?.includes(+key)))continue
+    const home=s.registry!.rows.find(r=>r[0]===+key)?.[3]
+    if(home===undefined)continue
+    if(home===to||!sea&&new Date(w.time).getHours()===5&&w.time-v.until>=24*hourMs&&overland(w.map,from,home)===to)back.push(+key)
+  }
+  return back
+}
+function guests(w:Departure,line:Run,back:number[]){
+  const {map,society:s}=w,b=s.civic!,{from,to}=line
+  for(const key of back){
+    if(passengers(line).length===line.seats)return
+    const payer=b.cash[person(key)]>=modes[line.mode].cost?person(key):office(to)
+    if(reserve(w,line,[key],payer))(line.guests??=[]).push(key)
+  }
+  if(line.foot||displaced(s,from)||displaced(s,to)||passengers(line).length===line.seats||
+    Object.keys(b.visitors??{}).length>=24||s.counts[to].event==='洪水'||!stock(s,to,'水')||
+    availableFood(s,to)<=foodReserve(s,to)||availableFood(s,from)<=foodReserve(s,from))return
+  const plan=map.layout.districts[to],rows=s.registry!.rows
+  const shop=facility(plan,s.counts[to],companyKind(map.towns[to]))??facility(plan,s.counts[to],'杂货铺')
+  for(const [key,born,,home,parent,ill] of rows){
+    if(home!==from||ill<0||ill>s.day||s.day-born<6575||visiting(s,key)||b.arrivals[key]||
+      b.cash[person(key)]<2*modes[line.mode].cost+b.regions[to].price||noise(s.day+key,from+17*to)>.16)continue
+    if(b.attendance?.trails.includes(key)||line.riders.includes(key)||b.lines.some(l=>l.riders.includes(key)))continue
+    const kin=rows.find(a=>a[3]===to&&a[5]>=0&&(a[0]===parent||a[4]===key))
+    const host=kin?w.locate?.(w.time).get(kin[0]):[2,5].includes(b.workers[key][0])?shop:undefined
+    if(host===undefined||!plan.paths.has(host)||!reserve(w,line,[key],person(key)))continue
+    const visits=b.visitors??={}
+    visits[key]={town:to,at:0,until:0,purpose:kin?'探亲':'出差',host}
+    line.guests??=[]
+    line.guests.push(key)
+    return
+  }
+}
+function schedule(w:Departure,link:number,from:number,mode:number,traffic:number){
+  const s=w.society,b=s.civic!,map=w.map,edge=map.links[link],to=from===edge.a?edge.b:edge.a
+  const type=modes[mode],depart=w.time+hourMs
+  const track=w.events?.routes[link],profile=routeProfile(map,track??edge.route)
+  const a=map.towns[from].p,d=map.towns[to].p
+  const metres=mode===3?Math.round(Math.hypot(xOf(a)-xOf(d),yOf(a)-yOf(d))*rules.travel.ruralMetres):profile.metres
   const grid=b.regions[from].upkeep,p=map.towns[from].p
   const sea=oceanClock(depart,xOf(p),yOf(p))
   const damage=grid?grid.fleet+(mode===0?grid.road:0):0
   const drift=mode===1?1-.18*sea.current*Math.sign(xOf(map.towns[to].p)-xOf(p))+.25*Number(sea.tide<-.65):1
   const dispatch=grid?.signal&&staffed(s,from,'调度员')
-  const time=Math.ceil(length/type.speed*(b.bridges.includes(link)?.8:1)*drift*(1+damage/250))+(dispatch?0:Math.floor(traffic.length/2))
-  const line:Run={id:b.serial+1,link,from,to,mode,depart,duration:Math.max(1,time)*hourMs,elapsed:0,
+  const sky=calendar(w).sky,weather=sky===3||sky===5?1.5:sky===4||sky===1?1.2:1
+  const speed=type.speed*(1+.03*Math.min(8,b.regions[from].tech))
+  const time=metres*3600/speed*(b.bridges.includes(link)?.85:1)*drift*(1+damage/250)*weather
+  const duration=Math.ceil(time)+(dispatch?0:traffic*300000)
+  const line:Run={id:b.serial+1,link,from,to,mode,depart,duration,metres,track,elapsed:0,
     seats:type.seats,capacity:type.capacity,cargo:{},mail:[],riders:[],letters:0,delay:0,held:false}
-  if(foot&&new Date(depart).getHours()===6&&s.day%7===from%7&&!halted(w,map,line)){
-    line.foot=true;line.duration=Math.max(1,Math.ceil(length/2))*hourMs
-    board(w,map,line)
-    if(line.riders.length){
+  return {line,duration,onFoot:Math.ceil(profile.effort*3600/2.5*weather)}
+}
+function issue(w:Departure,link:number,from:number){
+  const s=w.society,b=s.civic!,map=w.map,edge=map.links[link],to=from===edge.a?edge.b:edge.a
+  const back=returning(w,from,to,edge.sea),emergency=displaced(s,from)
+  const stranded=!edge.sea&&back.some(key=>w.time-b.visitors![key].until>=24*hourMs)
+  const foot=emergency&&!edge.sea||stranded
+  const mode=foot?0:lineMode(map,s,link),type=modes[mode],depart=w.time+hourMs,hour=new Date(depart).getHours()
+  if(!type.hours.includes(hour)||!stranded&&(!s.counts[from].people||!s.counts[to].people)||b.lines.length>=40)return
+  const traffic=b.lines.filter(l=>l.link===link)
+  if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
+  const grid=b.regions[from].upkeep,power=mode===2?'电力':'燃料',cost=mode===3?2:1
+  const {line,duration,onFoot}=schedule(w,link,from,mode,traffic.length)
+  if(foot&&hour===6&&(s.day%7===from%7||stranded)&&!halted(w,map,line)){
+    line.foot=true;line.duration=onFoot
+    if(emergency)board(w,line)
+    guests(w,line,back)
+    if(passengers(line).length){
       b.serial++;b.lines.push(line)
       return
     }
-    delete line.foot;line.duration=Math.max(1,time)*hourMs
+    delete line.foot;line.duration=duration
   }
+  if(stranded&&hour===6)return
   if(halted(w,map,line)||!fits(s,from,{[power]:-cost}))return
   const available=b.regions[from].companies[5].staff||b.regions[from].companies[2].staff
   if(!available||b.regions[from].companies[2].closed)return
   const mail=b.letters[from]||b.post.some(([a,d])=>a===from&&d===to)
   const needed=repairSupply(s,from,to)
   const urgent=grainOrder(s,from,to)?'粮食':needed&&!inbound(s,to,needed)?needed:undefined
-  const regular=mail||type.hours[0]===new Date(depart).getHours()&&(s.day+link)%3===0
+  const regular=back.length||mail||type.hours[0]===hour&&(s.day+link)%3===0
   if(stock(s,from,power)-cost<2||!regular&&!urgent&&!emergency)return
   const payer=b.cash[firm(from,2)]>=type.cost?firm(from,2):office(from)
-  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency)return
+  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency&&!back.length)return
   const freight=urgent&&consignment(s,line,urgent)
   if(!freight&&!regular&&!emergency)return
-  board(w,map,line)
-  if(!freight&&!line.riders.length&&(!regular||payer===office(from)))return
+  board(w,line)
+  guests(w,line,back)
+  if(!freight&&!passengers(line).length&&(!regular||payer===office(from)))return
   transfer(b,payer,firm(from,5),type.cost,'运费')
   transfer(b,firm(from,5),firm(from,1),cost,'采购')
   adjust(s,from,{[power]:-cost})
@@ -219,10 +323,8 @@ function issue(w:Frame,map:Network,link:number,from:number){
   line.letters=Math.min(4,b.letters[from]);b.letters[from]-=line.letters
   b.lines.push(line)
 }
-function deliver(w:World,map:Network,line:Run){
+function arrivals(w:World,map:Network,line:Run){
   const s=w.society,b=s.civic!,{to,from}=line
-  const order=b.contracts.find(c=>c.id===line.contract)
-  if(line.contract&&(!order||order.state!=='有效'||b.cash.escrow<order.sum))return false
   let moved=0
   for(const key of line.riders){
     const row=s.registry!.rows.find(r=>r[0]===key)
@@ -241,9 +343,30 @@ function deliver(w:World,map:Network,line:Run){
     record(b,from,moved+' 位居民迁至'+map.towns[to].name)
     if(!s.counts[from].people)abandon(s,from)
   }
+  for(const key of line.guests??[]){
+    const v=visiting(s,key)
+    if(!v)continue
+    if(v.at&&s.registry!.rows.some(a=>a[0]===key&&a[3]===to)){
+      delete b.visitors![key]
+      b.arrivals[key]=w.time
+      record(b,to,'居民 '+key+' '+v.purpose+'后返回')
+    }else if(v.at){
+      v.town=to;v.host=map.towns[to].p;v.at=w.time;v.until=w.time+2*hourMs
+      record(b,to,'居民 '+key+' 返乡途中换乘')
+    }else{
+      v.at=w.time;v.until=w.time+(v.purpose==='出差'?5:12)*hourMs
+      record(b,to,'居民 '+key+' 随班次来访'+v.purpose)
+    }
+  }
+}
+function deliver(w:World,map:Network,line:Run){
+  const s=w.society,b=s.civic!,{to,from}=line
+  const order=b.contracts.find(c=>c.id===line.contract)
+  if(line.contract&&(!order||order.state!=='有效'||b.cash.escrow<order.sum))return false
+  arrivals(w,map,line)
   b.delivered[to]+=line.letters
   const destination=b.regions[to]
-  if(!line.foot&&(order||line.riders.length||line.letters)&&b.regions[from].tech>destination.tech){
+  if(!line.foot&&(order||passengers(line).length||line.letters)&&b.regions[from].tech>destination.tech){
     const school=industry(destination)
     if(b.day-school.lastReport>=30){
       school.lastReport=b.day;school.study=Math.min(24,school.study+1)
@@ -256,7 +379,7 @@ function deliver(w:World,map:Network,line:Run){
   }
   if(w.job.ride===line.id){
     w.job.route=[map.towns[to].p];w.job.start=w.time;w.job.end=w.time+1000
-    delete w.job.ride;w.job.arrival=true
+    delete w.job.ride;delete w.job.march;w.job.arrival=true
     record(b,to,'企鹅乘'+modes[line.mode].name+'抵达')
   }
   if(order){
@@ -285,14 +408,94 @@ function deliver(w:World,map:Network,line:Run){
   }
   return true
 }
-export function transportHour(w:World,map:Network){
+export function pack(s:Society,town:number,meals:number,water:number):[number,number]{
+  const drink=Math.min(stock(s,town,'水'),water)
+  if(drink)adjust(s,town,{水:-drink})
+  let left=meals
+  for(const k of ['粮食','果蔬','鱼'] as const){
+    const quantity=Math.min(stock(s,town,k),left)
+    if(quantity)adjust(s,town,{[k]:-quantity})
+    left-=quantity
+    if(!left)break
+  }
+  return [meals-left,drink]
+}
+function dispatch(w:Departure,line:Run){
+  const {society:s}=w,b=s.civic!,tickets=line.boarding!
+  const fares=new Map<string,number>()
+  for(const [,,fee,payer] of tickets)fares.set(payer,(fares.get(payer)??0)+fee)
+  const payable=[...fares].every(([payer,sum])=>b.cash[payer]>=sum)
+  const hours=line.duration/hourMs,duration=hours+(line.foot?(Math.ceil(hours/12)-1)*12:0)
+  const meals=tickets.length*Math.floor(duration/8),water=tickets.length*Math.floor(duration/4)
+  const ready=availableFood(s,line.from)>=meals&&stock(s,line.from,'水')>=water
+  const station=w.map.towns[line.from].p,positions=w.locate?.(line.depart-1)
+  const atGate=tickets.map(([key,origin])=>positions?positions.get(key):reachesStation(w,line,key,origin)?station:undefined)
+  delete line.boarding
+  if(!payable||!ready&&!line.foot||atGate.some(p=>p!==station)){
+    for(const [index,[key]] of tickets.entries()){
+      const p=atGate[index]
+      if(b.attendance&&p!==undefined)b.attendance.returning[key]=[p,w.time]
+    }
+    for(const k of line.guests??[])if(!visiting(s,k)?.at)delete b.visitors![k]
+    line.riders=[];delete line.guests
+    record(b,line.from,'到站、票款或补给不足，本批乘客暂缓启程')
+    return !line.foot
+  }
+  for(const [payer,sum] of fares)if(sum)transfer(b,payer,firm(line.from,5),sum,'售票')
+  if(b.attendance){
+    b.attendance.trails=b.attendance.trails.filter(k=>!line.riders.includes(k))
+    for(const [key] of tickets)delete b.attendance.returning[key]
+  }
+  line.supplies=pack(s,line.from,meals,water)
+  return true
+}
+function shortage(s:Society,keys:number[]){
+  for(const key of keys){
+    const row=s.registry!.rows.find(r=>r[0]===key)
+    if(row&&row[5]>=0)row[5]=Math.max(row[5],s.day+1)
+  }
+}
+function consume(s:Society,line:Run,before:number){
+  const stock=line.supplies
+  if(!stock)return
+  const keys=passengers(line)
+  for(const [i,h] of [8,4].entries()){
+    const period=h*hourMs
+    if(Math.floor(before/period)>=Math.floor((line.elapsed+line.delay)/period))continue
+    if(stock[i]<keys.length)shortage(s,keys.slice(stock[i]))
+    stock[i]=Math.max(0,stock[i]-keys.length)
+  }
+}
+function hostMeals(w:World){
+  const s=w.society,b=s.civic!
+  for(const [id,v] of Object.entries(b.visitors??{})){
+    const k=Number(id)
+    if(!v.at||b.lines.some(l=>l.guests?.includes(k)))continue
+    const price=b.regions[v.town].price
+    const buyer=b.cash[person(k)]>=price+8?person(k):office(v.town)
+    if(stock(s,v.town,'水')&&availableFood(s,v.town)&&transfer(b,buyer,firm(v.town,2),price,'零售')){
+      pack(s,v.town,1,1)
+    }else shortage(s,[k])
+  }
+}
+export function transportHour(w:World,map:Network,locations?:Locations){
   const b=w.society.civic!
+  let snapshot:ReturnType<Locations>|undefined,at=-1
+  const frame:Departure={...w,map}
+  if(locations)frame.locate=time=>{
+    if(!snapshot||time!==at){snapshot=locations(time);at=time}
+    return snapshot
+  }
+  const midnight=new Date(w.time).setHours(0,0,0,0)
   for(const key of Object.keys(b.arrivals)){
-    if(w.time-b.arrivals[+key]>=2*hourMs)delete b.arrivals[+key]
+    if(b.arrivals[+key]<midnight&&w.time-b.arrivals[+key]>=2*hourMs)delete b.arrivals[+key]
   }
   b.lines=b.lines.filter(line=>{
     if(line.depart>w.time)return true
+    followDetour(w,map,line)
+    if(line.boarding&&!dispatch(frame,line))return false
     if(w.time>line.depart){
+      const before=line.elapsed+line.delay
       if(line.held){
         line.delay+=hourMs
         if(line.delay===24*hourMs&&line.contract){
@@ -301,6 +504,7 @@ export function transportHour(w:World,map:Network){
         }
       }
       else line.elapsed=Math.min(line.duration,line.elapsed+hourMs)
+      consume(w.society,line,before)
     }
     if(line.elapsed>=line.duration){
       line.held=true
@@ -316,9 +520,11 @@ export function transportHour(w:World,map:Network){
       if(!r.depot[k])delete r.depot[k]
     }
   }
-  for(const [index,l] of map.links.entries()){
-    issue(w,map,index,l.a)
-    issue(w,map,index,l.b)
+  if(new Date(w.time).getHours()%8===0)hostMeals(w)
+  const hour=new Date(w.time+hourMs).getHours()
+  if(modes.some(m=>m.hours.includes(hour)))for(const [index,l] of map.links.entries()){
+    issue(frame,index,l.a)
+    issue(frame,index,l.b)
   }
   b.post=b.post.filter(([, ,r])=>r.at>w.time-72*hourMs)
 }

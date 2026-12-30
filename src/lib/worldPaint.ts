@@ -1,3 +1,4 @@
+import {footPosition} from './worldJourney'
 import {cropArt,produceStand} from './worldFarmArt'
 import {daylight,oceanClock} from './worldCalendar'
 import {culture,localFestival} from './worldCommunity'
@@ -573,7 +574,7 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
     colors.set(a.key,culture(map,a.town).tint)
     if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
   }
-  const aboard=new Set(w.society.civic?.lines.filter(l=>!l.foot&&l.depart<=w.time).flatMap(l=>l.riders))
+  const aboard=new Set(w.society.civic?.lines.filter(l=>!l.foot&&l.depart<=w.time).flatMap(l=>l.riders.concat(l.guests??[])))
   const standing=new Map<number,number>()
   for(const {p,q,fraction,age,key,sick,role} of walkers){
     if(aboard.has(key))continue
@@ -756,14 +757,14 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   const seat=w.society.civic?.lines.find(l=>l.id===w.job.ride&&w.time>=l.depart)
   if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false}
   if(walking&&!air&&!wet(terrain(w.seed,from))){
-    const step=Math.floor((w.time-w.job.start)/(w.job.pace??390))
+    const step=footPosition(w).i
     for(let j=Math.max(0,step-3);j<=step;j++){
       const p=w.job.route[j]
       if(p!==undefined)r(X(p)+(j%2?3:-3),Y(p)+6,4,3,'#49392f66')
     }
   }
   if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
-  if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营'))){
+  if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营')||footPosition(w).rest==='扎营过夜')){
     for(let j=0;j<17;j++){
       r(x-45+j,y-2*j,49-2*j,3,'#654639')
       r(x-43+j,y-2*j,45-2*j,2,'#edb64d')

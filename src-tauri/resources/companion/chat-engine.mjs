@@ -58,6 +58,7 @@ export function contextFor(document,prompt='',at=Date.now(),options={}){
     return meta?.key && meta.kind!=='recent'?[{id:memory.id,key:meta.key,kind:meta.kind}]:[]
   }).slice(0,4)
   const digest=String(options.workDigest??'').trim()
+  const worldDigest=String(options.worldDigest??'').trim()
   const recent=options.session && !options.analysis?(document.conversations??[])
     .filter(m=>m.session===options.session && !options.sourceIds?.has(m.id))
     .map(m=>({role:m.role,text:redact(m.text),at:m.at})):[]
@@ -68,8 +69,13 @@ export function contextFor(document,prompt='',at=Date.now(),options={}){
       const hit=/^B站片段 · (动物|自然|美食|旅行|手工|科普|科技|数码|运动|游戏|动画|舞蹈|搞笑|绘画) · (轻快|舒缓)(?: · (喜欢|一般|不感兴趣))?(?: · (静心观察|主动探索|分享快乐) · (初步判断|再次印证|修正看法|稳定倾向) · BV[a-zA-Z0-9]{10})?$/.exec(row.reason)
       return hit?[{topic:hit[1],pace:hit[2],...(hit[3]?{feeling:hit[3]}:{}),...(hit[4]?{stance:hit[4],stage:hit[5]}:{})}]:[]
     }).slice(-3):[]
+  const worldImprints=!options.analysis&&document.brain?.traits&&document.brain.config?.moodEnabled!==false
+    ?(document.moodHistory??[]).slice(-40).flatMap(row=>{
+      const hit=/^小世界 · (建造|远行|探索|田园|垂钓|社交|生活|见闻) · (舒缓|轻快|波折) · (.+)$/.exec(row.reason)
+      return hit?[{category:hit[1],tone:hit[2],summary:redact(hit[3],90)}]:[]
+    }).slice(-3):[]
   const experiences=options.analysis?[]:recallExperiences(document,prompt,at,options.scene,reflections)
-  return {visual:options.visualContext??{enabled:false},personality:document.pet?.personality??'gentle',mood:document.pet?.mood??70,workDigest:redact(digest,300),workDigestHint:digest?'仅在自然合适时轻轻关心主人最近在忙的事，不要逐条复述、不要提代码细节、不要假装参与过':'' ,memories,knownFacts,moodContext:mood.text,recent,experiences,reflections,...(viewing.length?{viewing}:{}),scene:options.scene??null,habit:options.habit??null,lastTopic:document.social?.lastTopic??'',names:{user:document.brain?.config?.userName??'你',pet:document.brain?.config?.petName??'企鹅',pronoun:document.brain?.config?.pronoun??'ta'}}
+  return {visual:options.visualContext??{enabled:false},personality:document.pet?.personality??'gentle',mood:document.pet?.mood??70,workDigest:redact(digest,300),workDigestHint:digest?'仅在自然合适时轻轻关心主人最近在忙的事，不要逐条复述、不要提代码细节、不要假装参与过':'',worldDigest:redact(worldDigest,480),worldDigestHint:worldDigest?'这是企鹅在小世界里的真实近况和经历。被问到小世界近况或话题自然契合时，像分享自己的日常一样自然聊起，不要机械照抄或编造不存在的细节':'',memories,knownFacts,moodContext:mood.text,recent,experiences,reflections,...(viewing.length?{viewing}:{}),...(worldImprints.length?{worldImprints}:{}),scene:options.scene??null,habit:options.habit??null,lastTopic:document.social?.lastTopic??'',names:{user:document.brain?.config?.userName??'你',pet:document.brain?.config?.petName??'企鹅',pronoun:document.brain?.config?.pronoun??'ta'}}
 }
 function recentWithin(rows,room){
   const kept=[]
@@ -101,7 +107,7 @@ function prepareInput(request,sources,window=request.windowLimit||request.provid
   const prompt=redact(request.prompt??'',3000)
   const query=analysis?sources.map(source=>redact(source.text,200)).join(' '):prompt
   const options={proactive:request.action==='opener',analysis,session:request.petSession,scene:request.scene,habit:request.habit,reflections:request.reflections,
-    sourceIds:new Set(sources.map(source=>source.id)),workDigest:request.workDigest,visualContext:request.visualContext}
+    sourceIds:new Set(sources.map(source=>source.id)),workDigest:request.workDigest,worldDigest:request.worldDigest,visualContext:request.visualContext}
   const recalled=recall(document,query,at,options),mood=moodContext(document,at)
   const context=contextFor(document,query,at,{...options,recalled})
   if(request.action==='reply'&&request.summary)context.historySummary=redact(request.summary,1800)

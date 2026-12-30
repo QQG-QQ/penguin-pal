@@ -1,3 +1,4 @@
+import {arrivalTime} from './worldJourney'
 import {business} from './worldExchange'
 import {learn,known} from './worldKnowledge'
 import {civilJobs,civilRooms,outpostLots,stock} from './worldLedger'
@@ -65,7 +66,7 @@ export function spaces(w:World){
 }
 export const placeById=(w:World,id:string)=>spaces(w).find(p=>p.id===id)
 const hourOf=(w:World)=>calendar(w).hour
-const stayTime=(w:World)=>w.job.start+(w.job.route.length-1)*(w.job.pace??390)
+const stayTime=(w:World)=>arrivalTime(w.job)
 export function accessReason(w:World,p:Place,host?:number,observer=false){
   const policy=designFor(p.kind),env=habitats[p.kind],hour=hourOf(w)
   if(p.id.startsWith('out')&&w.society.civic?.settlements.some(v=>v.town===p.town&&v.empty))return '驿站已荒废'
@@ -185,10 +186,9 @@ function interiorPeople(w:World,town:number){
     if(list)list.push(a)
     else people.set(a.inside,[a])
   }
-  for(const [id,home] of w.society.homes.entries()){
-    if(town!==-1&&town!==home)continue
+  for(const id of w.society.homes.keys()){
     const a=resident(w,id)
-    if(a.alive)add(a)
+    if(a.alive&&(town===-1||a.town===town))add(a)
   }
   if(town>=0)for(const a of localTravelers(w,town,true))add(a)
   return people

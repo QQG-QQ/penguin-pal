@@ -17,6 +17,7 @@ use tauri_plugin_dialog::DialogExt;
 
 mod delta;
 mod world;
+mod world_digest;
 
 const MAX_AUXILIARY_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const BATCH_TARGET_BYTES: usize = 7 * 1024 * 1024;

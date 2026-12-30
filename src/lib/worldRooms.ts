@@ -1,3 +1,4 @@
+import {arrivalTime} from './worldJourney'
 import type {World} from './companionWorld'
 import {accessReason,activeStay,roomVisitors,placeById} from './worldPlaces'
 import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,stride,type Furniture,type Interior,type Place} from './worldInteriors'
@@ -30,8 +31,8 @@ export function roomView(w:World,camera?:RoomCamera){
   const active=activeStay(w),place=camera?placeById(w,camera.place):active?.place
   if(!place||camera&&accessReason(w,place,undefined,true))return
   const state=w.spaces?.places[place.id],map=interior(place,state)
-  const start=w.job.start+(w.job.route.length-1)*(w.job.pace??390)
-  const seconds=Math.min(w.time-start,w.job.end-w.time)/(1000*(w.clock?.rate??1))
+  const start=arrivalTime(w.job)
+  const seconds=Math.min(w.time-start,w.job.end-w.time)/(1000*(w.job.march?1:w.clock?.rate??1))
   const pet=active?.place.id===place.id?move(map,active.item.at,active.stay.entry,seconds):undefined
   const room=camera?.room??pet?.room??0,area=map.areas[room]
   if(!area||camera&&area.staff||camera&&habitats[place.kind]&&room>0&&!((state?.seen??0)&(1<<room)))return

@@ -1,12 +1,13 @@
 import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
-import {products,capacity,debitFood,firm,person,sectors,type Civic,type Lot,type Region} from './worldLedger'
+import {products,capacity,debitFood,firm,office,person,sectors,type Civic,type Lot,type Region,type Run} from './worldLedger'
 import {validReport} from './worldEventSave'
 import type {Report} from './worldEventData'
 import {laws} from './worldLaw'
-import {modes} from './worldTransit'
+import {modes,passengers} from './worldTransit'
 import {recipes,varieties} from './worldProduction'
-import {cols,rows} from './worldMap'
+import {cols,rows,distance,connected} from './worldMap'
+import {routeProfile} from './worldTravel'
 import {validBasins} from './worldBiosphere'
 import {validLives} from './worldCommunity'
 import {rules} from './worldClimate'
@@ -45,9 +46,34 @@ function governance(b:Civic){
     list(b.history,128)&&b.history.every(r=>list(r,3)&&int(r[0])&&town(r[1])&&text(r[2]))&&
     list(b.years,100)&&b.years.every(a=>numbers(a,5)&&a.length===5)
 }
+function tickets(b:Civic,l:Run,map:Network){
+  const edge=map.links[l.link]
+  if(l.track!==undefined){
+    const route=l.track
+    if(edge.sea||!numbers(route,768)||route[0]!==edge.route[0]||route[route.length-1]!==edge.route[edge.route.length-1]||
+      !route.every((p,i)=>p<cols*rows&&(!i||distance(p,route[i-1])===1&&connected(p,route[i-1]))))return false
+  }
+  if(l.metres!==undefined&&(!int(l.metres)||!l.metres||l.mode!==3&&routeProfile(map,l.track??edge.route).metres!==l.metres))return false
+  if(l.supplies!==undefined&&(!numbers(l.supplies,2)||l.supplies.length!==2||l.boarding!==undefined))return false
+  if(l.guests!==undefined&&!numbers(l.guests,l.seats))return false
+  if(l.boarding===undefined)return true
+  const keys=new Set(passengers(l))
+  if(l.elapsed||l.delay||!list(l.boarding,l.seats)||l.boarding.length!==keys.size)return false
+  const payers=new Set([office(l.from),office(l.to),...[...keys].map(person)])
+  return l.boarding.every(t=>list(t,4)&&t.length===4&&keys.delete(t[0])&&map.layout.districts[l.from].paths.has(t[1])&&
+    t[2]===(l.foot?0:modes[l.mode].cost)&&payers.has(t[3])&&int(b.cash[t[3]]))
+}
 function transit(b:Civic,w:World,map:Network){
   const link=(j:number)=>int(j)&&j<map.links.length
   if(!dict(b.arrivals,100)||!Object.values(b.arrivals).every(int))return false
+  if(b.visitors!==undefined&&!dict(b.visitors,24))return false
+  const away=new Map<number,number>()
+  for(const [id,v] of Object.entries(b.visitors??{})){
+    const row=w.society.registry!.rows.find(a=>a[0]===+id)
+    if(!v||String(+id)!==id||!row||row[5]<0||v.town===row[3]||![v.town,v.at,v.until,v.host].every(int)||
+      !map.layout.districts[v.town]?.paths.has(v.host)||v.until<v.at||!['探亲','出差'].includes(v.purpose))return false
+    away.set(+id,row[3])
+  }
   if(!list(b.lines,40)||!numbers(b.roads,16)||!numbers(b.bridges,16)||![...b.roads,...b.bridges].every(link))return false
   if(!numbers(b.letters,8)||!numbers(b.delivered,8)||b.letters.length!==b.regions.length||b.delivered.length!==b.regions.length)return false
   const mail=(r:Report,a:number,d:number)=>validReport(r,w.events?.serial??0,b.regions.length)&&
@@ -64,21 +90,30 @@ function transit(b:Civic,w:World,map:Network){
       ![l.id,l.depart,l.duration,l.elapsed,l.delay,l.letters].every(int)||typeof l.held!=='boolean'||!list(l.mail,4)||!l.mail.every(r=>mail(r,l.from,l.to))||
       l.seats!==modes[l.mode].seats||l.capacity!==modes[l.mode].capacity||!numbers(l.riders,l.seats))return false
     ids.add(l.id)
+    if(l.metres===undefined&&l.track===undefined&&w.events?.routes[l.link])l.track=w.events.routes[l.link]
     // Old hosts could retire a passenger while the vehicle was in transit.
     if(l.riders.length)l.riders=l.riders.filter(k=>w.society.registry!.rows.some(a=>a[0]===k&&a[5]>=0&&a[3]===l.from))
-    if(l.foot&&(!l.riders.length||l.mail.length))return false
-    for(const key of l.riders){
+    if(!tickets(b,l,map))return false
+    const seats=passengers(l)
+    if(l.foot&&(!seats.length||l.mail.length))return false
+    for(const key of l.guests??[]){
+      const v=b.visitors?.[key]
+      if(!v||v.town!==(v.at?l.from:l.to)||!(v.at&&l.foot)&&away.get(key)!==(v.at?l.to:l.from))return false
+    }
+    if(l.riders.some(k=>away.has(k)))return false
+    for(const key of seats){
       if(riders.has(key))return false
       riders.add(key)
     }
     const load=Object.values(l.cargo).reduce<number>((n,v)=>n+(v??0),0)
-    if(l.riders.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined))return false
+    if(seats.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined))return false
     if(l.contract!==undefined){
       const c=b.contracts.find(c=>c.id===l.contract)
       if(!c||!c.sum||c.town!==l.to||c.a!==firm(l.to,2)||![firm(l.from,0),firm(l.from,1)].includes(c.b)||c.kind!=='运输'||c.state!=='有效'||escrow.has(c.id))return false
       escrow.add(c.id);pending+=c.sum
     }
   }
+  for(const key of away.keys())if(!b.visitors![key].at&&!riders.has(key))return false
   if(b.contracts.some(c=>c.kind==='运输'&&c.state==='有效'&&!escrow.has(c.id)))return false
   return pending===b.cash.escrow&&(w.job.ride===undefined||ids.has(w.job.ride)&&w.job.act==='explore'&&!w.job.stay&&!w.job.survey)&&
     list(b.post,48)&&b.post.every(a=>list(a,3)&&int(a[0])&&int(a[1])&&mail(a[2],a[0],a[1]))

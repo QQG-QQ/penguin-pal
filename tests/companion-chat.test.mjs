@@ -118,3 +118,42 @@ test('background history requires every queued source to be acknowledged, includ
   const empty={...output,analyses:[{sourceId:source.id,memories:[],delta:0,reason:'',quote:''}]}
   assert.equal((await run({action:'analysis',sources:[source]},{factory:()=>mock(empty)})).analyses.length,1)
 })
+
+test('chat context carries worldDigest and bounded worldImprints while keeping analysis clean',()=>{
+  const at=Date.now()
+  const document={
+    moodHistory:[
+      {id:'w1',at,value:71,reason:'小世界 · 垂钓 · 舒缓 · 在河边钓到一条鲜鱼'},
+      {id:'w2',at:at+1,value:72,reason:'小世界 · 远行 · 轻快 · 第一次到达了雾菇谷'},
+      {id:'other',at:at+2,value:72,reason:'普通心情记录'}
+    ],
+    brain:{traits:{calm:36,happy:30},config:{moodEnabled:true}}
+  }
+  const replyCtx=contextFor(document,'你在小世界里干嘛呢？',at,{worldDigest:'当前在途（探索自然），准备去雾菇谷。'})
+  assert.match(replyCtx.worldDigest,/雾菇谷/)
+  assert.ok(replyCtx.worldDigestHint.includes('自然聊起'))
+  assert.equal(replyCtx.worldImprints.length,2)
+  assert.equal(replyCtx.worldImprints[0].category,'垂钓')
+  assert.equal(replyCtx.worldImprints[1].tone,'轻快')
+  const analysisCtx=contextFor(document,'你在小世界里干嘛呢？',at,{analysis:true,worldDigest:'当前在途'})
+  assert.equal(analysisCtx.worldImprints,undefined)
+})
+
+test('world memories use their own recall cap and never crowd out core user preferences',()=>{
+  const at=Date.now()
+  const document={
+    memories:[
+      {id:'w1',at:at+5,text:'小世界 · 我自己建好了木屋。'},
+      {id:'w2',at:at+4,text:'小世界 · 我自己建好了凉亭。'},
+      {id:'w3',at:at+3,text:'小世界 · 我自己建好了灯塔。'},
+      {id:'u1',at:at+2,text:'【喜好】周末喜欢喝美式咖啡'},
+      {id:'u2',at:at+1,text:'【喜好】喜欢清淡的小鱼'},
+      {id:'u3',at:at,text:'【约定】晚上十点一起休息'}
+    ]
+  }
+  const opener=contextFor(document,'',at,{proactive:true})
+  const worldPicked=opener.memories.filter(m=>m.text.startsWith('小世界 · '))
+  const userPicked=opener.memories.filter(m=>!m.text.startsWith('小世界 · '))
+  assert.equal(worldPicked.length,2)
+  assert.equal(userPicked.length,3)
+})

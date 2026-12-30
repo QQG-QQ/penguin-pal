@@ -31,6 +31,7 @@ export function validPace(pace:number,scaled:boolean){
 export function changeRate(w:World,rate:number){
   const c=w.clock!,j=w.job
   if(c.paused||c.rate===rate)return
+  if(j.march){c.rate=rate;return}
   const old=j.pace??390,pace=(basePace(old)??390)*rate,ratio=rate/c.rate
   c.rate=rate
   const length=j.route.length-1,arrival=j.start+length*old

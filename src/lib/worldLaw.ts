@@ -43,7 +43,7 @@ export function file(b:Civic,f:Filing){
 function agents(s:Society,town:number){
   const b=s.civic!,staff=new Map<number,number>()
   for(const [slot,[key,,,home,,ill]] of s.registry!.rows.entries()){
-    if(home!==town||ill<0||ill>s.day||b.workers[key]?.[0]!==3||b.lines.some(a=>a.riders.includes(key)))continue
+    if(home!==town||ill<0||ill>s.day||b.workers[key]?.[0]!==3||b.visitors?.[key]||b.lines.some(a=>a.riders.includes(key)))continue
     const role=civilJobs.indexOf(profile(s,slot).role)
     if(role>=0)staff.set(role,key)
   }

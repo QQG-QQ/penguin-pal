@@ -16,7 +16,7 @@ export function surveyPoint(n:number){
 export function flight(w:World){
   if(!w.job.survey)return
   const {route,start,end,pace=390}=w.job
-  const launch=start+(route.length-1)*pace
+  const launch=w.job.march?.arrival??start+(route.length-1)*pace
   if(w.time<launch)return
   const p=surveyPoint(w.job.surveyId??w.surveys??0)
   const t=Math.min(1,(w.time-launch)/(end-launch))

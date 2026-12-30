@@ -1,3 +1,4 @@
+import {planWalk,prepare} from './worldJourney'
 import type {World} from './companionWorld'
 import {civilization,nearTown} from './worldCivilization'
 import {adjust,civilRooms,contract,firm,fits,petPay,record,sectors,stock,title,shopOpen,type Good} from './worldLedger'
@@ -119,14 +120,14 @@ export function boarding(w:World,from:number){
   const map=civilization(w.seed),b=w.society.civic!,origin=nearTown(map,from)
   if(origin<0||w.energy<32||noise(w.seed,Math.floor(w.time/60000))>.35)return
   const route=b.lines.find(l=>{
-    if(l.foot||l.from!==origin||l.depart<=w.time+60000||l.held||l.riders.length>=l.seats)return false
+    if(l.foot||l.from!==origin||l.depart<=w.time+60000||l.held||l.riders.length+(l.guests?.length??0)>=l.seats)return false
     const p=map.towns[l.to].p
     return unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&
       (w.wish==='wander'||b.knowledge.roads.includes(l.link))
   })
   if(!route||distance(from,map.towns[origin].p)>24)return
   const fare=modes[route.mode].cost-Number(!!w.spaces?.pass)
-  if(w.bag.coin<fare)return
+  if(w.bag.coin<fare+(origin===0?modes[route.mode].cost:0))return
   return {to:map.towns[origin].p,route,fare,label:modes[route.mode].name}
 }
 export function onBoard(w:World){
@@ -136,11 +137,15 @@ export function onBoard(w:World){
   return {from:a.p,to:a.q,fraction:a.fraction,walking:false}
 }
 export function rideJob(w:World,plan:NonNullable<ReturnType<typeof boarding>>,route:number[]){
-  const pace=390*(w.clock?.rate??1)
-  if(!route.length||route.length>120||w.time+route.length*pace>=plan.route.depart)return
+  if(!route.length||route.length>120)return
+  const march=planWalk(w,route)
+  const reserve=plan.fare+(plan.route.from===0?modes[plan.route.mode].cost:0)
+  const wait=plan.route.depart-march.arrival+Math.ceil(plan.route.duration/hourMs)*hourMs
+  if(march.arrival>=plan.route.depart||prepare(w,route,march,wait,{coin:reserve}))return
   if(!petPay(w,firm(plan.route.from,5),plan.fare,'售票'))return
   if(w.spaces?.pass)w.spaces.pass=0
-  return {act:'explore' as const,ride:plan.route.id,route,pace,start:w.time,end:w.time+Math.max(hourMs,route.length*pace),thought:'想搭下一班'+plan.label+'，看看沿途的风景。'}
+  march.paid=plan.fare
+  return {act:'explore' as const,ride:plan.route.id,route,march,start:w.time,end:plan.route.depart+hourMs,thought:'想搭下一班'+plan.label+'，看看沿途的风景。'}
 }
 export function farmDuration(w:World,i:number){
   const name=crops[w.beds[i].kind],crop=varieties.find(v=>v.name===name)

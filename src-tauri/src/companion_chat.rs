@@ -240,6 +240,9 @@ fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnM
                 request["workDigest"] = json!(text);
             }
         }
+        if let Some(text) = service.world_digest() {
+            request["worldDigest"] = json!(text);
+        }
     }
     if matches!(request["action"].as_str(), Some("reply") | Some("opener")) {
         if let Ok(brain) = crate::companion_brain::load(&request["document"]) {

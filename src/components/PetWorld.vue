@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import {Backpack,BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Compass,Eye,Heart,House,LocateFixed,Map as MapIcon,Maximize,Minimize,Minus,Moon,Plus,Snowflake,Sun,Star,Users,X} from '@lucide/vue'
 import {actions,calendar,crops,destination,fish,items,location,mature,neighbors,nextSite,projects,requests,seasons,skies,timeLabel,wishes,type RequestAction} from '../lib/companionWorld'
 import {daylight,oceanClock,rains} from '../lib/worldCalendar'
+import {journeyInfo} from '../lib/worldJourney'
 import {flora,geology,microclimate} from '../lib/worldBiosphere'
 import {interests} from '../lib/worldCommunity'
 import {cropArt} from '../lib/worldFarmArt'
@@ -72,7 +73,9 @@ const goal=computed(()=>{
   })
   return {title,supplies}
 })
-const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users}]
+const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users},{title:'行程',icon:Compass}]
+const journey=computed(()=>world.value?journeyInfo(world.value):undefined)
+const formatDistance=(metres:number)=>metres<1000?Math.round(metres)+' 米':(metres/1000).toFixed(1)+' 公里'
 const tab=ref(0),follow=ref(true),zoom=ref(1.15),disconnected=ref(false)
 const camera:Camera={zoom:zoom.value,follow:true,x:.5,y:.5}
 const overview=ref(false),immersive=ref(false),viewed=ref(0),mini=ref<HTMLCanvasElement>(),atlas=ref<HTMLCanvasElement>()
@@ -532,7 +535,8 @@ onBeforeUnmount(()=>{
         </div>
       </details>
       <section class="activity">
-        <b>{{follow&&activeRoom?activeRoom.name:flightView?'热气球考察':location(world).walking&&area!==target?'前往'+regions[target].name:actions[world.job.act]}}</b>
+        <b v-if="journey?.away">{{journey.mode}} · {{journey.destination}}</b>
+        <b v-else>{{follow&&activeRoom?activeRoom.name:flightView?'热气球考察':location(world).walking&&area!==target?'前往'+regions[target].name:actions[world.job.act]}}</b>
         <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
         <p>{{world.job.thought}}</p>
         <span><Star :size="14" fill="currentColor"/>今日心愿　{{wishes[world.wish]}}</span>
@@ -542,6 +546,7 @@ onBeforeUnmount(()=>{
         <template v-if="tab===0">
           <div class="intent">
             <p v-if="world.intent">{{world.intent.mode==='company'?'已建议':'下一次'}} · {{actions[world.intent.act]}}，{{timeLabel(world.intent.until)}} 前有效</p>
+            <p v-else-if="journey?.away">预计抵达 {{journey.eta}} <button @click="tab=5">查看行程</button></p>
             <p v-else>这次预计 {{timeLabel(world.job.end)}} 结束 · {{world.energy<18?'需要恢复体力':goal?'在筹备'+goal.title:'之后看心情安排'}}</p>
             <template v-if="snapshot.canSuggest&&!disconnected">
               <select v-model="mode" aria-label="互动方式"><option value="watch">旁观</option><option value="company">陪伴建议</option><option value="direct">直接控制一次</option></select>
@@ -625,10 +630,38 @@ onBeforeUnmount(()=>{
             {{a.name}} · {{a.age}} 岁 · {{a.role}}　{{a.task}}
             <small v-if="a.parent>=0">家长　{{personName(a.parent)}}</small>
             <small v-if="a.sick">生病中</small>
-            <small>出生 {{net?.towns[a.origin].name}} · 住在 {{net?.towns[a.town].name}} · 来往 {{world.friends[a.id]}} 次</small>
+            <small>出生 {{net?.towns[a.origin].name}} · 住在 {{net?.towns[world.society.homes[a.id]].name}} · 来往 {{world.friends[a.id]}} 次</small>
+            <small>{{regions[regionOf(a.p)].name}} · {{a.working?'已到岗':'当前'+a.task}} · 今日出勤 {{world.society.civic?.attendance?.work[a.key]?.[2]??0}} 小时</small>
             <small>{{biography(a.key)}}</small>
           </button>
           <h2>村庄</h2><p>{{world.village>=24?'路灯、风车、集市钟楼':world.village>=12?'路灯、风车':world.village>=4?'路灯':'邻居们正在筹备第一盏路灯。'}}</p>
+        </template>
+        <template v-else-if="tab===5&&journey">
+          <h2>当前位置 · {{regions[area].name}}</h2>
+          <section class="roadbook">
+            <b>{{journey.away?journey.mode+' → '+journey.destination:actions[world.job.act]}}</b>
+            <template v-if="journey.away">
+              <div v-if="journey.total" class="progress"><i :style="{width:100*journey.done/journey.total+'%'}"/></div>
+              <p v-if="journey.total">已行 {{formatDistance(journey.done)}} · 余 {{formatDistance(journey.total-journey.done)}}</p>
+              <p v-if="journey.ticket">{{journey.ticket}} · 票价 {{world.job.march?.paid??'—'}} 贝币</p>
+              <p>预计抵达 {{journey.eta}}</p>
+              <small v-if="world.job.ride">班次按整点确认到站，延误会影响抵达时间。</small>
+            </template>
+            <p v-else>当前没有在途行程</p>
+            <button @click="follow=true;outside()">跟随企鹅</button>
+            <p v-if="world.job.resupply">{{world.job.thought}}</p>
+          </section>
+          <h2>随身补给</h2>
+          <div class="bag">
+            <span>口粮 {{world.pack?.food??0}} 份</span><span>饮水 {{world.pack?.water??0}} 份</span>
+            <span>贝币 {{world.bag.coin}}</span><span>帐篷 {{world.pack?.tent??0}} 夜</span>
+            <span v-if="world.pack?.pass">返程船票 1 张</span>
+          </div>
+          <h2>邻居在做什么</h2>
+          <button v-for="a in people" :key="a.key" class="person" @click="watchNeighbor(a)">
+            {{a.name}} · {{a.task}}
+            <small>现处 {{regions[regionOf(a.p)].name}} · 常住 {{net?.towns[world.society.homes[a.id]].name}}</small>
+          </button>
         </template>
         <WorldEvents v-else-if="tab===4" :world="world" :enabled="!!snapshot.canSuggest&&!disconnected"
           @look="lookAtTile" @send="listener.postMessage($event)"/>
@@ -750,7 +783,10 @@ h1{font-size:18px;overflow-wrap:anywhere}
 .activity span{margin-top:12px;color:#805126;font-size:13px}
 .activity svg,.entry svg{color:#d28b28}
 nav{display:flex;gap:2px;margin:0 10px;padding-bottom:10px;border-bottom:2px solid #d7b581}
-nav button{flex:1;padding:8px 0;gap:3px;font-size:13px}
+nav button{flex:1;flex-direction:column;padding:5px 0;gap:3px;font-size:12px}
+.roadbook{background:#f4e4bc;padding:12px;border-radius:8px}
+.roadbook b{color:#2d674e}
+.roadbook button{background:#356d57;color:#fff8d7;padding:4px 10px;margin-top:6px;border-radius:5px}
 article{padding:0 20px 17px;overflow:auto;flex:1;scrollbar-width:thin;scrollbar-color:#d4b987 transparent}
 .entry{border-bottom:1px dashed #dfc9a3;padding:11px 0}
 small,footer,.muted{font-size:12px;color:#826746}

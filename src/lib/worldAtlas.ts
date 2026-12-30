@@ -1,5 +1,6 @@
 import {square} from './worldKnowledge'
 import {position} from './worldTransit'
+import {footPosition} from './worldJourney'
 import {marin} from './worldEarth'
 import {color,environment} from './worldNature'
 import {flight} from './worldSurvey'
@@ -99,6 +100,26 @@ function streetMap(w:World,base:HTMLCanvasElement){
   }
   return sheet
 }
+function drawTrip(ctx:CanvasRenderingContext2D,w:World){
+  const net=civilization(w.seed),line=w.society.civic?.lines.find(l=>l.id===w.job.ride)
+  const road=w.job.route
+  function path(route:number[],reached:number){
+    if(route.length<2)return
+    ctx.beginPath()
+    for(const p of route)ctx.lineTo(xOf(p)+.5,yOf(p)+.5)
+    ctx.strokeStyle='#53322d';ctx.lineWidth=2.4;ctx.stroke()
+    ctx.strokeStyle='#fff6b1';ctx.lineWidth=1.15;ctx.stroke()
+    ctx.beginPath()
+    for(let i=0;i<=reached&&i<route.length;i++)ctx.lineTo(xOf(route[i])+.5,yOf(route[i])+.5)
+    ctx.strokeStyle='#6affcb';ctx.stroke()
+  }
+  path(road,footPosition(w).i)
+  if(!line)return
+  const link=net.links[line.link],route=line.track??link.route
+  if(line.mode===3){
+    path([net.towns[line.from].p,position(w,net,line).p,net.towns[line.to].p],1)
+  }else path(line.from===link.a?route:route.slice().reverse(),position(w,net,line).progress)
+}
 export function atlasPainter(){
   let seed=-1,base:HTMLCanvasElement,people:HTMLCanvasElement|undefined,census=''
   let streets:HTMLCanvasElement|undefined,revision=''
@@ -118,10 +139,7 @@ export function atlasPainter(){
     ctx.drawImage(density&&people?people:base,0,0)
     ctx.translate(-atlasWest,0)
     ctx.lineJoin='round'
-    ctx.beginPath()
-    for(const p of w.job.route)ctx.lineTo(xOf(p)+.5,yOf(p)+.5)
-    ctx.strokeStyle='#53322d';ctx.lineWidth=2.4;ctx.stroke()
-    ctx.strokeStyle='#fff6b1';ctx.lineWidth=1.15;ctx.stroke()
+    drawTrip(ctx,w)
     if(!density)for(const [i,r] of regions.entries()){
       ctx.fillStyle=w.lands[i].visits?'#ffe7a6':'#37494c'
       ctx.fillRect(r.x-1.5,r.y-1.5,3,3)

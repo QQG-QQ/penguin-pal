@@ -6,7 +6,8 @@ export const rules={
   food:{reserveDays:7,evacuate:60,maxPressure:180,breedingStock:5},
   planning:{radius:25,maxRadius:39,peoplePerBlock:8,limit:48,reserve:6,dailyCost:1,dailyWork:12,minimumStores:34,upgradeStores:96},
   population:{yearDays:365.2425,adult:18,retire:65,annualBirths:.025,illness:.002,limit:1800,memorials:80},
-  travel:{stepSeconds:36,remoteChance:.16,tradeChance:.55,campMinutes:14,flightMinutes:2,encounterRadius:3}
+  travel:{stepSeconds:36,streetMetres:40,ruralMetres:400,seaMetres:1200,adultKph:4,
+    remoteChance:.16,tradeChance:.55,campMinutes:14,balloonKph:45,encounterRadius:3}
 }
 export function noise(seed:number,p:number){
   let v=Math.imul(seed^p,0x9e3779b1)

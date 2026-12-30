@@ -1,5 +1,6 @@
 import {regions,regionOf,xOf,yOf} from './worldMap'
 import {rules} from './worldClimate'
+import {routeIndex} from './worldTravel'
 
 export const hourMs=3600000
 export const marin=-1
@@ -61,7 +62,7 @@ export function responses(kind:Kind,energy:number){
   if(energy>45&&['repair','rescue','build','pests','shortage','care'].includes(kind))list.push('帮忙')
   return list
 }
-export type Duty={key:number;role:string;task:string;start:number;route:number[];returnAt:number;back:number[]}
+export type Duty={key:number;role:string;task:string;start:number;route:number[];returnAt:number;back:number[];times?:number[]}
 export type Story={
   id:number;kind:Kind;town:number;p:number;cause:number;start:number;end:number;phase:number
   people:number[];detail:string;choice?:Response
@@ -69,7 +70,7 @@ export type Story={
 export type Incident=Story&{
   due:number;strength:number;link:number;crew:Duty[];help:number;considered?:boolean;plot:number
 }
-export type Report={id:number;town:number;via:number;at:number;trust:number;source:number;phase:number;tv?:true}
+export type Report={id:number;town:number;via:number;at:number;trust:number;source:number;phase:number;tv?:true;listeners?:number[]}
 export type Heard=Report&{kind:Kind;p:number;detail:string}
 export type EventBook={
   next:number;serial:number;revision:number;settings:Settings
@@ -92,18 +93,39 @@ export function disaster(b:EventBook|undefined,town:number){
   return e?.kind==='flood'?'洪水':e?'干旱':undefined
 }
 export const stepTime=rules.travel.stepSeconds*1000
+export function dutyPosition(book:EventBook,d:Duty,time:number,returning=false){
+  const route=returning?d.back:d.route,start=returning?d.returnAt:d.start
+  const times=d.times??route.map((_,i)=>i*stepTime)
+  let elapsed=time-start,stop=-1
+  for(const e of closures(book)){
+    const i=route.indexOf(e.p)
+    if(i>0&&e.start<start+times[i]&&time>=e.start&&elapsed>=times[i-1]){
+      elapsed=Math.max(times[i-1],e.start-start);stop=e.p
+    }
+  }
+  const pos=routeIndex(times,elapsed),index=Math.floor(pos),p=route[index]
+  return {p,q:route[index+1]??p,fraction:pos-index,elapsed:(elapsed-times[times.length-1])/1000,
+    task:stop>=0?'等待道路恢复':returning?'返回街区':d.task,inside:undefined,out:route,stop,index,offset:elapsed-times[index]}
+}
+export function resumeDuties(book:EventBook,p:number,time:number){
+  function resume(d:Duty,returning:boolean){
+    const pos=dutyPosition(book,d,time,returning)
+    if(pos.stop!==p)return
+    const route=pos.out.slice(pos.index)
+    if(returning){d.back=route;d.returnAt=time-pos.offset}
+    else{d.route=route;d.start=time-pos.offset}
+    const times=d.times
+    if(times)d.times=times.slice(pos.index).map(t=>t-times[pos.index])
+  }
+  for(const d of book.returns)resume(d,true)
+  for(const e of book.active)for(const d of e.crew)resume(d,false)
+}
 export function dutyAt(book:EventBook|undefined,key:number,time:number){
   if(!book)return
-  let duty=book.returns.find(d=>d.key===key&&time<d.returnAt+(d.back.length-1)*stepTime)
-  if(!duty)for(const e of book.active){
-    duty=e.crew.find(d=>d.key===key)
-    if(duty)break
+  const back=book.returns.find(d=>d.key===key&&time>=d.returnAt)
+  if(back)return dutyPosition(book,back,time,true)
+  for(const e of book.active){
+    const duty=e.crew.find(d=>d.key===key&&time>=d.start)
+    if(duty)return dutyPosition(book,duty,time)
   }
-  if(!duty||time<duty.start)return
-  const returning=time>=duty.returnAt,route=returning?duty.back:duty.route
-  const n=(time-(returning?duty.returnAt:duty.start))/stepTime
-  if(returning&&n>=route.length-1)return
-  const pos=Math.min(route.length-1,n),i=Math.floor(pos),p=route[i]
-  return {p,q:route[i+1]??p,fraction:pos-i,elapsed:(n-route.length+1)*stepTime/1000,
-    task:returning?'返回街区':duty.task,inside:undefined,out:route}
 }

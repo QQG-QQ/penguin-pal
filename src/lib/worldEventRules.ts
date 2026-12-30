@@ -1,3 +1,4 @@
+import {footPosition} from './worldJourney'
 import type {World} from './companionWorld'
 import {calendar,rains} from './worldCalendar'
 import {civilization,nearTown,wilderness} from './worldCivilization'
@@ -121,7 +122,7 @@ export function candidates(w:World,localOnly:boolean,personal:boolean){
     if(plot>=0)add({kind:k,town:0,p:fields[plot],plot})
   }
   if(personal&&w.job.act==='explore'&&!flight(w)&&!cl.night&&w.energy>25){
-    const p=w.job.route[Math.min(w.job.route.length-1,Math.max(0,Math.floor((w.time-w.job.start)/(w.job.pace??390))))]
+    const p=w.job.route[footPosition(w).i]
     const kind=draw(w,self,{p,town:-1},scale)[0]?.kind
     if(kind)add({kind,p,town:-1})
   }

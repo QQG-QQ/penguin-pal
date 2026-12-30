@@ -11,9 +11,11 @@ const validLocation=(p:number)=>tile(p)||p===-1
 function route(a:number[],max:number){
   return list(a,max)&&a.length>0&&a.every((p,i)=>tile(p)&&(!i||distance(a[i-1],p)===1&&connected(a[i-1],p)))
 }
-function duty(a:Duty){
+function duty(a:Duty,returning=false){
   return !!a&&number(a.key)&&strings(a.role)&&strings(a.task)&&number(a.start)&&number(a.returnAt)&&
-    a.start<=a.returnAt&&route(a.route,120)&&route(a.back,120)
+    a.start<=a.returnAt&&route(a.route,120)&&route(a.back,240)&&
+    (a.times===undefined||list(a.times,240)&&a.times.length===(returning?a.back:a.route).length&&
+      a.times.every((n,i,t)=>number(n)&&(i?n>t[i-1]:n===0)))
 }
 function record(o:Record<string,unknown>,limit:number){
   return !!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length<=limit
@@ -21,6 +23,7 @@ function record(o:Record<string,unknown>,limit:number){
 export function validReport(r:Report,serial:number,towns:number){
   const town=(i:number)=>i===-1||number(i)&&i<towns
   return !!r&&number(r.id)&&r.id>0&&r.id<=serial&&number(r.at)&&town(r.town)&&town(r.source)&&
+    (r.listeners===undefined||list(r.listeners,24)&&r.listeners.every(number)&&new Set(r.listeners).size===r.listeners.length)&&
     (r.tv===undefined||r.tv===true)&&number(r.via)&&r.via<channels.length&&number(r.trust)&&r.trust<=100&&number(r.phase)&&r.phase<=6
 }
 export function validEvents(w:World,map:Network){
@@ -33,7 +36,7 @@ export function validEvents(w:World,map:Network){
     (catalog[e.kind].scope!=='town'&&['closure','repair','shortage','rescue'].indexOf(e.kind)<0||e.town>=0)&&
     (e.choice===undefined||options.includes(e.choice))&&number(e.cause)&&e.cause<e.id&&number(e.start)&&number(e.end)&&list(e.people,6)&&e.people.every(number)&&strings(e.detail)
   const active=(e:Incident)=>story(e)&&number(e.phase)&&e.phase<4&&number(e.due)&&e.due>w.time&&e.due<=e.end&&
-    e.start<=e.end&&e.due>=e.start&&[1,2].includes(e.strength)&&number(e.help)&&e.help<=1&&list(e.crew,3)&&e.crew.every(duty)&&
+    e.start<=e.end&&e.due>=e.start&&[1,2].includes(e.strength)&&number(e.help)&&e.help<=1&&list(e.crew,3)&&e.crew.every(d=>duty(d))&&
     (e.considered===undefined||typeof e.considered==='boolean')&&
     (e.kind!=='pests'||number(e.plot)&&e.plot<w.beds.length)&&
     (!['closure','repair'].includes(e.kind)||number(e.link)&&e.link<map.links.length&&!map.links[e.link].sea&&
@@ -41,7 +44,7 @@ export function validEvents(w:World,map:Network){
   const report=(r:Report)=>validReport(r,b.serial,map.towns.length)
   if(!list(b.active,24)||!b.active.every(active)||!list(b.history,100)||
     new Set([...b.active,...b.history].map(e=>e.id)).size!==b.active.length+b.history.length||!b.history.every(a=>story(a)&&[4,6].includes(a.phase))||
-    !list(b.returns,24)||!b.returns.every(duty)||!list(b.reports,120)||!b.reports.every(report)||
+    !list(b.returns,24)||!b.returns.every(d=>duty(d,true))||!list(b.reports,120)||!b.reports.every(report)||
     !list(b.heard,24)||!b.heard.every(h=>report(h)&&kinds.includes(h.kind)&&validLocation(h.p)&&strings(h.detail)))return false
   if(!list(b.months,60)||!b.months.every(row=>row&&[row.month,row.people,row.stock,row.damage].every(number)&&
     record(row.counts,kinds.length)&&Object.entries(row.counts).every(([k,n])=>kinds.some(a=>a===k)&&n!==undefined&&number(n))))return false

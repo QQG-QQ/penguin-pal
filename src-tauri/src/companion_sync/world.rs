@@ -547,6 +547,10 @@ impl Disk {
         Ok(())
     }
 
+    pub(super) fn world_data(&self) -> Option<&Value> {
+        self.world.as_ref().map(|w| &w.data)
+    }
+
     pub(super) fn detach_world(&mut self) {
         if let Some(w) = &mut self.world {
             w.revision = 0;

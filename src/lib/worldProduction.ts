@@ -55,15 +55,15 @@ export function initializeServices(map:Network,s:Society){
 export function firstShifts(map:Network,s:Society){
   for(const i of s.counts.keys()){
     const adults=s.registry!.rows.filter(([,born,,town,,health])=>town===i&&health>=0&&s.day-born>=adult*yearDays&&s.day-born<retire*yearDays)
-    hiring(map,s,i,adults.map(row=>row[0]))
+    hiring(map,s,i,adults.map(row=>row[0]),true)
   }
 }
-function hiring(map:Network,s:Society,i:number,workers:number[]){
+function hiring(map:Network,s:Society,i:number,workers:number[],initial=false){
   const b=s.civic!,r=b.regions[i]
   const next=r.companies.map(()=>-1)
   const positions=workplaces(map,s,i).map((level,j)=>{
     const company=r.companies[j]
-    company.staff=0
+    if(initial)company.staff=0
     company.wage=Math.min(8,2+Math.floor(r.price/4)+Number(company.profit>60))
     return !level||company.closed?0:Math.ceil((j===0?.27:j===1?.17:j===2?.18:j===3?.22:.08)*workers.length)
   })
@@ -82,7 +82,7 @@ function hiring(map:Network,s:Society,i:number,workers:number[]){
     worker[7]=r.companies[best].wage+Math.floor(worker[1]/4)
     positions[best]--
     const co=r.companies[best]
-    co.staff++
+    if(initial)co.staff++
     if(best!==3&&(next[best]<0||co.owner===key))next[best]=key
   }
   for(const [j,key] of next.entries()){
@@ -99,44 +99,49 @@ function hiring(map:Network,s:Society,i:number,workers:number[]){
 export function workforce(map:Network,s:Society,i:number,monthly:boolean){
   const b=s.civic!,r=b.regions[i],slots=s.registry!.rows
   const available:number[]=[],absent=new Set(b.lines.flatMap(t=>t.riders))
+  const a=b.attendance
   for(const [slot,row] of slots.entries()){
     if(row[3]!==i||row[5]<0)continue
     const key=row[0],worker=b.workers[key],age=profile(s,slot).age
     if(age<adult||age>=retire){
       worker[0]=-1;worker[6]=worker[7]=0
-      if(monthly&&age>=6&&age<adult&&service(map.layout.districts[i],s.counts[i],'学校'))worker[2]=Math.min(9,worker[2]+1)
+      if(monthly&&age>=6&&age<adult&&(a?.lessons[key]??0)>=12)worker[2]=Math.min(9,worker[2]+1)
     }else available.push(key)
-    if(row[5]>s.day)absent.add(key)
+    if(row[5]>s.day||b.visitors?.[key])absent.add(key)
   }
   const open=workplaces(map,s,i)
   const vacancy=r.companies.some((co,j)=>co.owner>=0&&b.workers[co.owner]?.[0]!==j)
-  if(monthly||vacancy||!r.companies.some(f=>f.staff))hiring(map,s,i,available.filter(key=>!absent.has(key)))
+  const hire=monthly||vacancy||!available.some(key=>b.workers[key][0]>=0)
   const labor=r.companies.map(co=>{co.staff=0;return 0})
   const onDuty=new Set<number>()
   for(const key of available){
     const worker=b.workers[key],j=worker[0],co=r.companies[j]
-    if(!co||co.closed||!open[j]||absent.has(key))continue
-    if(monthly&&worker[1]<9&&noise(s.day,key)<.2+worker[2]*.04)worker[1]++
-    const wage=worker[7]
+    if(!co||co.closed||!open[j])continue
+    const shift=a?.work[key]
+    const hours=shift&&shift[0]===i&&shift[1]===j?shift[2]:0
+    const wage=worker[7]+Number(hours>=8&&co.profit>60&&b.cash[firm(i,j)]>worker[7])
     if(key%7===s.day%7){
       if(!transfer(b,firm(i,j),person(key),wage,'工资')){
-        file(b,{town:i,law:4,actor:firm(i,j),claimant:person(key),amount:wage,proof:['考勤和工资单']})
+        const proof=['约定工资与支付失败记录']
+        if(hours)proof.push('上日到岗 '+hours+' 小时')
+        file(b,{town:i,law:4,actor:firm(i,j),claimant:person(key),amount:wage,proof})
         worker[0]=-1;worker[6]=worker[7]=0
         continue
       }
       if(wage>2)transfer(b,person(key),office(i),1,'纳税')
     }
+    if(absent.has(key)||a&&!hours)continue
+    if(monthly&&worker[1]<9&&noise(s.day,key)<.2+worker[2]*.04)worker[1]++
     co.staff++
     onDuty.add(key)
-    labor[j]+=worker[1]
+    labor[j]+=worker[1]*(a?Math.min(1,hours/8):1)
   }
-  if(monthly)employment(map,s,i,[...onDuty])
   if(r.industry)for(const [j,key] of r.industry.staff.entries()){
     const sector=trades[j].sector
-    if(key>=0&&(b.workers[key]?.[0]!==sector||r.companies[sector].closed||!open[sector]||
-      !onDuty.has(key)&&!absent.has(key)))r.industry.staff[j]=-1
+    if(key>=0&&(b.workers[key]?.[0]!==sector||r.companies[sector].closed||!open[sector]))r.industry.staff[j]=-1
   }
-  return {labor,onDuty}
+  const candidates=hire?available.filter(key=>!absent.has(key)):undefined
+  return {labor:labor.map(Math.round),onDuty,candidates}
 }
 function agriculture(map:Network,s:Society,i:number,hands:number,season:number){
   const c=s.counts[i],t=map.towns[i],b=s.civic!,r=b.regions[i]
@@ -339,8 +344,9 @@ function serve(s:Society,i:number,key:number){
   if(!stock(s,i,good))return false
   const cost=pay?r.price:Math.min(3,r.price)
   const paid=transfer(b,pay?buyer:office(i),shop,cost,pay?'零售':'救济')
-  adjust(s,i,{[good]:-1})
+  if(!paid&&pay||!adjust(s,i,{[good]:-1}))return false
   if(paid)transfer(b,shop,firm(i,0),Math.max(1,Math.floor(cost*.6)),'采购')
+  else record(b,i,'救济金不足，商行向居民 '+key+' 捐赠一份'+good)
   if(!pay)provisions(r).aid++
   return true
 }
@@ -357,7 +363,8 @@ function retail(s:Society,i:number){
   r.price=Math.max(2,Math.min(14,price))
   f.due=0;r.demand=0
   for(const [key,,,town,,ill] of s.registry!.rows){
-    if(town!==i||ill<0||key%10!==s.day%10||b.lines.some(l=>l.riders.includes(key)))continue
+    if(town!==i||ill<0||key%10!==s.day%10||b.visitors?.[key]||b.lines.some(l=>l.riders.includes(key))||
+      b.attendance?.trails.includes(key))continue
     f.due++
     if(!serve(s,i,key))r.demand++
   }
@@ -375,7 +382,7 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
     preserve(s,i,false)
     return
   }
-  const crew=workforce(map,s,i,monthly),{labor,onDuty}=crew
+  const crew=workforce(map,s,i,monthly),{labor,onDuty,candidates}=crew
   const storage=services(map,s,i,crew)
   if(monthly)research(map,s,i,onDuty)
   if(onDuty.has(specialist(s.civic!.regions[i],'农艺师')))labor[0]+=3
@@ -385,4 +392,8 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
   if(labor[0]||labor[3])subsistence(map,s,i,season)
   sanitation(map,s,i)
   retail(s,i)
+  if(candidates){
+    hiring(map,s,i,candidates)
+    if(monthly)employment(map,s,i,candidates)
+  }
 }

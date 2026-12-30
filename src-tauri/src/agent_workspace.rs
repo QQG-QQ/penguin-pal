@@ -211,6 +211,9 @@ pub(crate) fn restrict_document(
         for key in ["workDigest", "tendency", "habit", "reflections", "visualContext"] {
             req.as_object_mut().unwrap().remove(key);
         }
+        if !group.is_empty() {
+            req.as_object_mut().unwrap().remove("worldDigest");
+        }
     }
     Ok(())
 }
@@ -451,10 +454,11 @@ mod tests {
             ("ollama", "one", false), ("ollama", "", true),
         ] {
             cfg.provider = provider.into();
-            let mut req = json!({"thread":thread,"document":{},"habit":"wait","reflections":[{"action":"wait"}]});
+            let mut req = json!({"thread":thread,"document":{},"habit":"wait","reflections":[{"action":"wait"}],"worldDigest":"当前步行在途"});
             restrict_document(root, &cfg, &mut req).unwrap();
             assert_eq!(req.get("reflections").is_some(), allowed);
             assert_eq!(req.get("habit").is_some(), allowed);
+            assert_eq!(req.get("worldDigest").is_some(), thread.is_empty());
         }
     }
     #[test]
