@@ -68,6 +68,34 @@ export function account(b:Civic,key:string){
   const match=/^f(\d+)_(\d+)$/.exec(key)
   return match?b.regions[Number(match[1])]?.companies[Number(match[2])]:undefined
 }
+export function ledgerPartyName(map:Network,key:string,residentName?:(id:number)=>string){
+  if(key===pet)return '桌宠'
+  if(key==='escrow')return '在途托管'
+  const firmMatch=/^f(\d+)_(\d+)$/.exec(key)
+  if(firmMatch){
+    const town=map.towns[Number(firmMatch[1])]?.name??'城镇'
+    const sector=sectors[Number(firmMatch[2])]??'机构'
+    return town+sector
+  }
+  const personMatch=/^r(\d+)$/.exec(key)
+  if(personMatch)return residentName?residentName(Number(personMatch[1])):'居民'
+  return key
+}
+export function summarizeLedger(entries:Civic['entries'],match:(key:string)=>boolean){
+  let income=0,expense=0
+  const byItem=new Map<string,{item:string;income:number;expense:number}>()
+  const rows:{day:number;dir:'in'|'out';amount:number;item:string;party:string}[]=[]
+  for(const [day,from,to,amount,item] of entries){
+    const isIn=match(to),isOut=match(from)
+    if(isIn===isOut)continue
+    const row=byItem.get(item)??{item,income:0,expense:0}
+    if(isIn){income+=amount;row.income+=amount;rows.push({day,dir:'in',amount,item,party:from})}
+    else{expense+=amount;row.expense+=amount;rows.push({day,dir:'out',amount,item,party:to})}
+    byItem.set(item,row)
+  }
+  const items=[...byItem.values()].sort((a,b)=>(b.income+b.expense)-(a.income+a.expense))
+  return {income,expense,net:income-expense,items,rows:rows.reverse()}
+}
 export function transfer(b:Civic,from:string,to:string,n:number,why:string){
   if(!Number.isSafeInteger(n)||n<=0||from===to||!(b.cash[from]>=n)||!Number.isSafeInteger(b.cash[to]+n))return false
   b.cash[from]-=n;b.cash[to]+=n

@@ -2,7 +2,7 @@ import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack
 import {feedRanchAnimals,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
-import {customBlueprints,customPlotMature,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,projectLocation,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod} from './worldExpansion'
+import {buildDisplayName,customBlueprints,customPlotMature,demolishCustomBuild,demolishLandmark,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod} from './worldExpansion'
 import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
@@ -356,8 +356,15 @@ function wakeTime(w:World,m:Mind){
   return dawn+Math.max(5,Math.round(minutes))*60000
 }
 function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|undefined{
-  const broken=w.customBuilds?.find(b=>b.hp<100)
-  if(broken)return {job:{op:'repair',id:broken.id,p:broken.p},cost:{wood:3,stone:2},title:(broken.hp===0?'重建':'修复')+broken.name}
+  const alert=!!w.abyss?.towns.some(t=>t.alert>=40||t.underSiege)
+  const list=w.customBuilds??[]
+  const seedKey=w.seed+(w.morningDay??0)*13+list.length*31
+  const n0=noise(seedKey,911),n1=noise(seedKey,919),n2=noise(seedKey,929)
+  const broken=list.find(b=>b.hp<100)
+  if(broken){
+    if(broken.hp===0&&n0<.24)return {job:{op:'demolish',id:broken.id,p:broken.p},cost:{},title:'拆除废墟'+broken.name}
+    return {job:{op:'repair',id:broken.id,p:broken.p},cost:{wood:3,stone:2},title:(broken.hp===0?'重建':'修复')+broken.name}
+  }
   if(w.landmarkMods){
     const key=Object.keys(w.landmarkMods).find(k=>{
       const m=w.landmarkMods![k]
@@ -366,32 +373,44 @@ function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|u
     if(key){
       const m=w.landmarkMods[key]
       const title=m.name??projects[key as Project][0]
+      if(m.hp===0&&key!=='house'&&n0<.2)return {job:{op:'demolishLandmark',landmark:key,p:projectLocation(w,key)},cost:{},title:'拆除废墟'+title}
       return {job:{op:'repairLandmark',landmark:key,p:projectLocation(w,key)},cost:{wood:3,stone:2},title:(m.hp===0?'重建':'修复')+title}
     }
   }
   if(w.time<w.nextBuild)return
   if(nextSite(w)||w.built.length<7)return
   if(w.bag.wood<10&&w.bag.stone<6)return
-  const alert=!!w.abyss?.towns.some(t=>t.alert>=40||t.underSiege)
-  const list=w.customBuilds??[]
-  const seedKey=w.seed+(w.morningDay??0)*13+list.length*31
-  const n0=noise(seedKey,911),n1=noise(seedKey,919),n2=noise(seedKey,929)
-  if(alert&&list.length){
-    const civil=list.find(b=>b.hp===100&&b.kind!=='极光台'&&b.kind!=='石屋')
-    if(civil&&n0<.35){
-      const bp=n1<.5?5:6
-      return {job:{op:'repurpose',id:civil.id,bp,p:civil.p},cost:{wood:4,stone:6},title:'改建'+civil.name+'为'+customBlueprints[bp].name}
+  const intact=list.filter(item=>item.hp===100)
+  if(intact.length&&n0<.26){
+    const target=alert
+      ?intact.find(b=>customBlueprints.find(bp=>bp.kind===b.kind)?.category!=='defense')
+      :intact.find(b=>customBlueprints.find(bp=>bp.kind===b.kind)?.category==='defense')??intact[Math.floor(n1*intact.length)]
+    if(target){
+      const bp=pickPetBlueprintIndex(w,regionOf(target.p),alert,n2,target.kind)
+      return {job:{op:'repurpose',id:target.id,bp,p:target.p},cost:{wood:4,stone:6},title:'改建'+target.name+'为'+customBlueprints[bp].name}
     }
   }
-  if(list.length&&n0<.35){
-    const intact=list.filter(item=>item.hp===100)
-    const b=intact.length?intact[Math.floor(n1*intact.length)]:undefined
-    if(b)return {job:{op:'upgrade',id:b.id,p:b.p},cost:{wood:6+b.level*2,stone:4+b.level*2},title:'扩建'+b.name+'至 '+(b.level+1)+' 级'}
+  if(!alert&&intact.length>=6&&n0>=.26&&n0<.34){
+    const extra=intact.find(b=>customBlueprints.find(bp=>bp.kind===b.kind)?.category==='defense')??intact[Math.floor(n1*intact.length)]
+    if(extra)return {job:{op:'demolish',id:extra.id,p:extra.p},cost:{},title:'拆除腾地'+extra.name}
   }
-  const bp=alert&&n1<.6?5+Math.floor(n2*3):Math.floor(n2*customBlueprints.length)
+  if(intact.length&&n0>=.34&&n0<.56){
+    const b=intact[Math.floor(n1*intact.length)]
+    return {job:{op:'upgrade',id:b.id,p:b.p},cost:{wood:6+b.level*2,stone:4+b.level*2},title:'扩建'+b.name+'至 '+(b.level+1)+' 级'}
+  }
+  if(alert&&n0>=.56&&n0<.68){
+    const lm=w.built.find(k=>k!=='house'&&k!=='pier'&&k!=='bridge'&&!w.landmarkMods?.[k]?.demolished&&!w.landmarkMods?.[k]?.kind)
+    if(lm){
+      const p=projectLocation(w,lm)
+      const bp=pickPetBlueprintIndex(w,regionOf(p),true,n2)
+      return {job:{op:'repurposeLandmark',landmark:lm,bp,p},cost:{wood:4,stone:6},title:'改建'+projects[lm][0]+'为'+customBlueprints[bp].name}
+    }
+  }
+  const anchor=destination(w)
+  const bp=pickPetBlueprintIndex(w,regionOf(anchor),alert,n2)
   const spec=customBlueprints[bp]
   if(missing(w,spec.cost))return
-  const p=findOpenBuildTile(w,destination(w))
+  const p=findOpenBuildTile(w,anchor)
   if(p===undefined)return
   return {job:{op:'new',bp,p},cost:spec.cost,title:'新建'+spec.name}
 }
@@ -411,9 +430,9 @@ function chooseAction(w:World,m:Mind,project?:Project,customPlan?:ReturnType<typ
     else note(w,'记住了你提到的「'+actions[act]+'」，现在更想做别的事。')
   }
   if(festival&&w.job.act!=='visit'&&roll(w)<.25)return ['visit','过节了，想去看看朋友们！']
-  if(customPlan&&(customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark')){
+  if(customPlan&&(customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark'||customPlan.job.op==='demolish'||customPlan.job.op==='demolishLandmark')){
     const lack=missing(w,customPlan.cost)
-    if(!lack)return ['build','建筑受损了，先去'+customPlan.title+'！']
+    if(!lack)return ['build',(customPlan.job.op.startsWith('demolish')?'打算清理旧址，去':'建筑受损了，先去')+customPlan.title+'！']
     if(roll(w)<.65)return [material(w,lack),'为了'+customPlan.title+'，还得攒 '+(customPlan.cost[lack]!-w.bag[lack])+' 份'+items[lack]+'。']
   }
   if(project&&w.time>=w.nextBuild){
@@ -561,7 +580,7 @@ function decide(w:World,m:Mind):Job{
   const project=nextSite(w)
   const customPlan=nextCustomBuild(w)
   const [act,reason,requested]=chooseAction(w,m,project,customPlan)
-  const useCustomBuild=act==='build'&&!!customPlan&&(!project||customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark'||reason.includes(customPlan.title))
+  const useCustomBuild=act==='build'&&!!customPlan&&(!project||customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark'||customPlan.job.op==='demolish'||customPlan.job.op==='demolishLandmark'||reason.includes(customPlan.title))
   const plan=!requested&&act!=='sleep'&&eventPlan(w,m)
   if(plan)return plan
   if(act==='explore'||act==='trade'||act==='visit'){
@@ -871,13 +890,31 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
     w.nextBuild=w.time+3*3600000
     return '把'+b.name+'扩建到了 '+b.level+' 级！'
   }
+  if(job.op==='demolish'&&job.id!==undefined){
+    const removed=demolishCustomBuild(w,job.id)
+    if(!removed)return '旧址已经清理完了。'
+    w.bag.wood+=removed.hp>0?4:2
+    if(removed.hp>0)w.bag.stone+=2
+    w.nextBuild=w.time+3*3600000
+    return '拆除了「'+removed.name+'」，腾出空地并回收了建材。'
+  }
+  if(job.op==='demolishLandmark'&&job.landmark){
+    const mod=w.landmarkMods?.[job.landmark]
+    const label=mod?.name??projects[job.landmark as Project]?.[0]??job.landmark
+    if(!demolishLandmark(w,job.landmark))return '旧址已经清理完了。'
+    w.bag.wood+=(mod?.hp??100)>0?4:2
+    if((mod?.hp??100)>0)w.bag.stone+=2
+    w.nextBuild=w.time+3*3600000
+    return '拆除了「'+label+'」，腾出地块并回收了建材。'
+  }
   if(job.op==='new'&&job.bp!==undefined){
     const spec=customBlueprints[job.bp]
     if(!spec||!pay(w,spec.cost))return '材料不够，先放一放。'
     w.customBuilds??=[]
-    w.customBuilds.push({id:nextCustomBuildId(w),kind:spec.kind,name:spec.name,p:job.p,level:1,at:w.time,hp:100})
+    const name=buildDisplayName(spec,job.p)
+    w.customBuilds.push({id:nextCustomBuildId(w),kind:spec.kind,name,p:job.p,level:1,at:w.time,hp:100})
     w.nextBuild=w.time+3*3600000
-    return '新建好了「'+spec.name+'」！'
+    return '新建好了「'+name+'」！'
   }
   return '材料不够，先放一放。'
 }

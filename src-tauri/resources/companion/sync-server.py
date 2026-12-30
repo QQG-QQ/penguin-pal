@@ -1212,7 +1212,7 @@ def validate_world(data, previous):
     if "customBuild" in job:
         cb = job["customBuild"]
         if (job.get("act") != "build" or not isinstance(cb, dict)
-                or cb.get("op") not in ("new", "upgrade", "repair", "repurpose", "repairLandmark", "repurposeLandmark", "upgradeLandmark")
+                or cb.get("op") not in ("new", "upgrade", "repair", "repurpose", "demolish", "repairLandmark", "repurposeLandmark", "upgradeLandmark", "demolishLandmark")
                 or type(cb.get("p")) is not int or not 0 <= cb["p"] < 196608
                 or "id" in cb and (type(cb["id"]) is not int or cb["id"] not in build_ids)):
             raise ValueError("invalid custom build job")

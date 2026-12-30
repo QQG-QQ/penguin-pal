@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import {civilization} from '../lib/worldCivilization'
 import {citySummary} from '../lib/worldTown'
-import {availableFood,firm,foodReserve,office,products,sectors,stock} from '../lib/worldLedger'
+import {availableFood,firm,foodReserve,ledgerPartyName,office,products,sectors,stock,summarizeLedger} from '../lib/worldLedger'
 import {rules} from '../lib/worldClimate'
 import {modes,position} from '../lib/worldTransit'
 import {varieties,recipes} from '../lib/worldProduction'
@@ -20,6 +20,16 @@ const food=computed(()=>region.value?.food)
 const count=computed(()=>props.world.society.counts[area.value])
 const project=computed(()=>citySummary(map.value.layout.districts[area.value],count.value))
 const tradition=computed(()=>culture(map.value,area.value))
+const townLedger=computed(()=>{
+  const entries=b.value?.entries
+  if(!entries)return undefined
+  const prefix=`f${area.value}_`
+  const summary=summarizeLedger(entries,key=>key.startsWith(prefix))
+  return {
+    ...summary,
+    rows:summary.rows.slice(0,16).map(r=>({...r,partyName:ledgerPartyName(map.value,r.party,personName)}))
+  }
+})
 </script>
 <template>
   <section v-if="b&&region" class="civic">
@@ -48,8 +58,33 @@ const tradition=computed(()=>culture(map.value,area.value))
       <div class="stock"><span v-for="k in products" :key="k">{{k}} {{stock(world.society,area,k)}}</span></div>
       <div v-for="(co,i) in region.companies" :key="i" class="line">
         <b>{{sectors[i]}} · {{co.closed?'停业':co.staff+' 人'}}</b>
-        <small v-if="co.owner>=0">经营者 {{personName(co.owner)}} · 余额 {{b.cash[firm(area,i)]}}</small>
+        <small v-if="co.owner>=0">经营者 {{personName(co.owner)}} · 余额 {{b.cash[firm(area,i)]}} · 收 +{{co.revenue}} / 支 -{{co.expense}}（盈亏 {{co.profit>=0?'+':''}}{{co.profit}}）</small>
+        <small v-else>余额 {{b.cash[firm(area,i)]}} · 收 +{{co.revenue}} / 支 -{{co.expense}}</small>
       </div>
+    </details>
+    <details v-if="townLedger">
+      <summary>收入与支出 · 收 +{{townLedger.income}} / 支 -{{townLedger.expense}}</summary>
+      <div class="figures">
+        <span>总收入<b class="in">+{{townLedger.income}}</b></span>
+        <span>总支出<b class="out">-{{townLedger.expense}}</b></span>
+        <span>净收支<b>{{townLedger.net>=0?'+':''}}{{townLedger.net}}</b></span>
+      </div>
+      <div v-if="townLedger.items.length" class="ledger-list">
+        <div v-for="c in townLedger.items" :key="c.item" class="ledger-row">
+          <span>{{c.item}}</span>
+          <span>
+            <b v-if="c.income" class="in">+{{c.income}}</b>
+            <b v-if="c.expense" class="out">-{{c.expense}}</b>
+          </span>
+        </div>
+      </div>
+      <div v-if="townLedger.rows.length" class="ledger-list">
+        <small v-for="(row,idx) in townLedger.rows.slice(0,10)" :key="idx" class="ledger-row">
+          <span>第 {{row.day}} 天 · {{row.item}}（{{row.partyName}}）</span>
+          <b :class="row.dir">{{row.dir==='in'?'+':'-'}}{{row.amount}}</b>
+        </small>
+      </div>
+      <small v-else>近期暂无对外收支记录。</small>
     </details>
     <details>
       <summary>车船与班次</summary>
@@ -80,4 +115,9 @@ p,.line{margin:5px 0}
 .figures span{flex:1;background:#f8edcf;padding:6px;border-radius:6px;color:#846348;font-size:12px}
 .figures b{display:block;color:#426446;font-size:13px}
 .stock{display:grid;grid-template-columns:repeat(3,1fr);font-size:12px;color:#826746}
+.ledger-list{display:grid;gap:3px;margin:5px 0}
+.ledger-row{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px}
+.ledger-row b+b{margin-left:6px}
+.in{color:#2b6b45}
+.out{color:#a83c2c}
 </style>

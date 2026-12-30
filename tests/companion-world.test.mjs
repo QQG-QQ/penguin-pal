@@ -2088,12 +2088,14 @@ test('地底苏醒：程序化动态像素画覆盖6大纲目、8进化特性、
   assert.ok(rects>300&&arcs>20)
 })
 
-test('自由开垦与建筑无上限，经典地标与自由建筑合并且全建筑支持定位、摧毁、修复、改建、拆除',()=>{
-  const exp=deps['./worldExpansion'],{api}=setup()
+test('自由开垦与建筑无上限，经典地标与自由建筑合并且全建筑由桌宠与城镇自主摧毁修复改建拆除',()=>{
+  const exp=deps['./worldExpansion'],places=deps['./worldPlaces'],{api}=setup()
   const start=new Date(2026,2,10,9,0).getTime()
   const w=createWorld(12345,start,mind)
   w.built.push('house','pier','coop','bridge','beacon')
 
+  assert.ok(exp.customBlueprints.length>=50)
+  assert.ok(town.townBlueprints.length>=30)
   for(const key of Object.keys(projects)){
     const loc=exp.projectLocation(w,key)
     assert.ok(Number.isSafeInteger(loc)&&loc>=0&&loc<map.cols*map.rows)
@@ -2113,10 +2115,12 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   for(let i=0;i<6;i++){
     const tile=exp.findOpenBuildTile(w,w.home)
     assert.ok(tile!==undefined)
-    const bp=exp.customBlueprints[i%exp.customBlueprints.length]
-    w.customBuilds.push({id:exp.nextCustomBuildId(w),kind:bp.kind,name:bp.name,p:tile,level:1+i,at:start,hp:100})
+    const bpIdx=exp.pickPetBlueprintIndex(w,map.regionOf(tile),i%2===0,(i+1)/7)
+    const bp=exp.customBlueprints[bpIdx]
+    w.customBuilds.push({id:exp.nextCustomBuildId(w),kind:bp.kind,name:exp.buildDisplayName(bp,tile),p:tile,level:1+i,at:start,hp:100})
   }
   assert.equal(exp.allPetBuilds(w,projects).length,w.built.length+w.customBuilds.length)
+  assert.ok(places.spaces(w).some(p=>p.id.startsWith('cb_')))
   assert.ok(api.parseWorld(JSON.stringify(w)))
 
   const targetBuild=w.customBuilds[0]
@@ -2127,30 +2131,32 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   assert.ok(w.landmarkMods&&Object.keys(w.landmarkMods).length>0)
   assert.ok(api.parseWorld(JSON.stringify(w)))
 
+  w.bag.wood=50;w.bag.stone=50;w.bag.iron=20
   targetBuild.hp=0
-  assert.ok(exp.repairCustomBuild(w,targetBuild.id))
-  assert.equal(targetBuild.hp,100)
-  const damagedKey=Object.keys(w.landmarkMods)[0]
-  assert.equal(exp.repairLandmark(w,damagedKey),true)
-  assert.equal(w.landmarkMods?.[damagedKey],undefined)
+  w.job={act:'build',route:[targetBuild.p],start:w.time,end:w.time+60000,thought:'重建受损建筑',customBuild:{op:'repair',id:targetBuild.id,p:targetBuild.p}}
+  advance(w,w.job.end,mind)
+  assert.equal(w.customBuilds.find(b=>b.id===targetBuild.id).hp,100)
 
-  const changed=exp.repurposeCustomBuild(w,targetBuild.id,5)
-  assert.equal(changed.kind,exp.customBlueprints[5].kind)
-  assert.equal(changed.name,exp.customBlueprints[5].name)
-  assert.ok(exp.repurposeLandmark(w,'house',6))
-  assert.equal(exp.allPetBuilds(w,projects).find(b=>b.key==='house').name,exp.customBlueprints[6].name)
-  assert.ok(exp.upgradeLandmark(w,'house').level===2)
+  const defIdx=exp.customBlueprints.findIndex(b=>b.kind==='应急中心')
+  w.job={act:'build',route:[targetBuild.p],start:w.time,end:w.time+60000,thought:'自主改建用途',customBuild:{op:'repurpose',id:targetBuild.id,bp:defIdx,p:targetBuild.p}}
+  advance(w,w.job.end,mind)
+  assert.equal(w.customBuilds.find(b=>b.id===targetBuild.id).kind,'应急中心')
   assert.ok(exp.customDefenseBonus(w)>0)
 
-  assert.equal(exp.demolishLandmark(w,'beacon'),true)
+  const beforeLen=w.customBuilds.length
+  w.job={act:'build',route:[targetBuild.p],start:w.time,end:w.time+60000,thought:'自主拆除旧址',customBuild:{op:'demolish',id:targetBuild.id,p:targetBuild.p}}
+  advance(w,w.job.end,mind)
+  assert.equal(w.customBuilds.length,beforeLen-1)
+
+  const lmPos=exp.projectLocation(w,'beacon')
+  w.job={act:'build',route:[lmPos],start:w.time,end:w.time+60000,thought:'自主拆除地标',customBuild:{op:'demolishLandmark',landmark:'beacon',p:lmPos}}
+  advance(w,w.job.end,mind)
   assert.equal(exp.allPetBuilds(w,projects).some(b=>b.key==='beacon'),false)
   assert.equal(exp.demolishedPetLandmarks(w,projects).some(b=>b.key==='beacon'),true)
-  assert.equal(exp.repairLandmark(w,'beacon'),true)
-  assert.equal(exp.allPetBuilds(w,projects).some(b=>b.key==='beacon'),true)
 
-  const removed=exp.demolishCustomBuild(w,targetBuild.id)
-  assert.equal(removed.id,targetBuild.id)
-  assert.equal(w.customBuilds.length,5)
+  assert.ok(exp.repurposeLandmark(w,'house',defIdx))
+  assert.equal(exp.allPetBuilds(w,projects).find(b=>b.key==='house').kind,'应急中心')
+  assert.equal(exp.upgradeLandmark(w,'house').level,2)
 
   const net=civ.civilization(w.seed)
   const city0=w.society.counts[0].city
@@ -2162,43 +2168,11 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   assert.equal(town.validCity(city0,net.layout.districts[0]),true)
   assert.equal(town.repairTownLot(city0,1),true)
   assert.equal(town.lotHp(city0,1),100)
-  assert.equal(town.repurposeTownLot(city0,1,'巡防所'),true)
-  assert.equal(town.lotKind(net.layout.districts[0],city0,1),'巡防所')
+  assert.equal(town.repurposeTownLot(city0,1,'应急中心'),true)
+  assert.equal(town.lotKind(net.layout.districts[0],city0,1),'应急中心')
   assert.equal(town.demolishTownLot(city0,1),true)
   assert.equal(town.lotRemoved(city0,1),true)
   assert.ok(api.parseWorld(JSON.stringify(w)))
-
-  const {api:lifeApi,received,send,localStorage:ls}=setup()
-  const b0=w.customBuilds[0]
-  b0.hp=0
-  w.landmarkMods={...(w.landmarkMods??{}),coop:{hp:40}}
-  ls.setItem('penguin-pal-world-v1:save:one',JSON.stringify(w))
-  const life=lifeApi.worldLife()
-  life.tick({doc,native:true,allowModel:false,provider:''},w.time)
-  send('watch')
-  send({seed:w.seed,kind:'buildOp',op:'repair',id:b0.id})
-  assert.equal(received.at(-1).world.customBuilds.find(x=>x.id===b0.id).hp,100)
-  send({seed:w.seed,kind:'buildOp',op:'repair',landmark:'coop'})
-  assert.equal(received.at(-1).world.landmarkMods?.coop,undefined)
-  send({seed:w.seed,kind:'buildOp',op:'repurpose',landmark:'coop',bp:5})
-  assert.equal(received.at(-1).world.landmarkMods.coop.name,exp.customBlueprints[5].name)
-  send({seed:w.seed,kind:'buildOp',op:'demolish',landmark:'coop'})
-  assert.equal(received.at(-1).world.landmarkMods.coop.demolished,true)
-  send({seed:w.seed,kind:'buildOp',op:'rebuild',landmark:'coop'})
-  assert.equal(received.at(-1).world.landmarkMods?.coop,undefined)
-  send({seed:w.seed,kind:'buildOp',op:'repurpose',id:b0.id,bp:6})
-  assert.equal(received.at(-1).world.customBuilds.find(x=>x.id===b0.id).name,exp.customBlueprints[6].name)
-  const beforeCount=received.at(-1).world.customBuilds.length
-  send({seed:w.seed,kind:'buildOp',op:'demolish',id:b0.id})
-  assert.equal(received.at(-1).world.customBuilds.length,beforeCount-1)
-
-  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'repair'})
-  assert.equal(town.lotRemoved(received.at(-1).world.society.counts[0].city,1),false)
-  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'repurpose',nextKind:'诊所'})
-  assert.equal(received.at(-1).world.society.counts[0].city.kinds['1'],'诊所')
-  send({seed:w.seed,kind:'townBuildOp',town:0,index:1,op:'demolish'})
-  assert.equal(town.lotRemoved(received.at(-1).world.society.counts[0].city,1),true)
-  life.close()
 
   const animalMod=deps['./worldAnimals']
   const aw=createWorld(54321,start,mind)
@@ -2211,4 +2185,17 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   }
   assert.ok(aw.animals.tamed.length>14)
   assert.ok(api.parseWorld(JSON.stringify(aw)))
+
+  const ledger=deps['./worldLedger']
+  const summary=ledger.summarizeLedger([
+    [1,'f0_2','pet',12,'采购'],
+    [1,'pet','f0_5',4,'售票'],
+    [2,'r5','pet',6,'零售'],
+    [2,'pet','f0_1',5,'工程']
+  ],k=>k==='pet')
+  assert.equal(summary.income,18)
+  assert.equal(summary.expense,9)
+  assert.equal(summary.net,9)
+  assert.equal(summary.items.length,4)
+  assert.equal(ledger.ledgerPartyName(net,'f0_2'),net.towns[0].name+'商行')
 })

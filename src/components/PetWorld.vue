@@ -24,13 +24,14 @@ import {occupiedRoom,roomView,type RoomCamera} from '../lib/worldRooms'
 import {accessReason,spaces} from '../lib/worldPlaces'
 import {habitats,interior,objects,type Place} from '../lib/worldInteriors'
 import {civilization,zones} from '../lib/worldCivilization'
+import {ledgerPartyName,summarizeLedger} from '../lib/worldLedger'
 import {currentEvents,resident} from '../lib/worldSociety'
-import {citySummary,townBlueprints} from '../lib/worldTown'
+import {citySummary} from '../lib/worldTown'
 import {censusByAge,personName} from '../lib/worldPopulation'
 import {rules} from '../lib/worldClimate'
 import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth,atlasX,atlasY,inAtlas,zoneColors} from '../lib/worldAtlas'
 import {describeLivestock,mountTrait} from '../lib/worldAnimals'
-import {allPetBuilds,customBlueprints,customPlotMature,demolishedPetLandmarks,expansionRegionName} from '../lib/worldExpansion'
+import {allPetBuilds,customPlotMature,demolishedPetLandmarks,expansionRegionName} from '../lib/worldExpansion'
 import {farmDuration} from '../lib/worldExchange'
 import {describeScar} from '../lib/worldTerrain'
 import {companionArtwork} from '../lib/companionArtwork'
@@ -69,6 +70,15 @@ const farm=computed(()=>{
 })
 const petBuilds=computed(()=>world.value?allPetBuilds(world.value,projects):[])
 const removedPetBuilds=computed(()=>world.value?demolishedPetLandmarks(world.value,projects):[])
+const petLedger=computed(()=>{
+  const entries=world.value?.society.civic?.entries
+  if(!entries||!net.value)return undefined
+  const summary=summarizeLedger(entries,key=>key==='pet')
+  return {
+    ...summary,
+    rows:summary.rows.slice(0,24).map(r=>({...r,partyName:ledgerPartyName(net.value!,r.party,personName)}))
+  }
+})
 const vCrop={mounted(canvas:HTMLCanvasElement,{value}:{value:string}){
   const ctx=canvas.getContext('2d')!
   cropArt((x,y,a,b,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,a,b)},12,18,value,1)
@@ -284,14 +294,6 @@ function watchCustomFarm(){
 function locateBuild(p:number){
   lookAtTile(p)
   zoom.value=Math.max(1.8,zoom.value)
-}
-function sendBuildOp(op:'repair'|'repurpose'|'demolish'|'rebuild',payload:{id?:number;bp?:number;landmark?:string}){
-  if(!world.value||!snapshot.value?.canSuggest||disconnected.value)return
-  listener.postMessage({seed:world.value.seed,kind:'buildOp',op,...payload})
-}
-function sendTownBuildOp(town:number,index:number,op:'repair'|'repurpose'|'demolish',nextKind?:string){
-  if(!world.value||!snapshot.value?.canSuggest||disconnected.value)return
-  listener.postMessage({seed:world.value.seed,kind:'townBuildOp',town,index,op,...(nextKind?{nextKind}:{})})
 }
 const weather=computed(()=>date.value?.sky??7)
 const weatherSource=computed(()=>{
@@ -608,6 +610,30 @@ onBeforeUnmount(()=>{
         <template v-else-if="tab===1">
           <h2>随身物资</h2>
           <div class="bag"><div v-for="(name,key) in items" :key="key">{{name}} <b>{{world.bag[key]}}</b></div></div>
+          <details v-if="petLedger" class="district" open>
+            <summary>收入与支出 · 结余 {{world.bag.coin}} 贝币</summary>
+            <div class="ledger-sum">
+              <span class="in">近期收入 <b>+{{petLedger.income}}</b></span>
+              <span class="out">近期支出 <b>-{{petLedger.expense}}</b></span>
+              <span>净收支 <b>{{petLedger.net>=0?'+':''}}{{petLedger.net}}</b></span>
+            </div>
+            <div v-if="petLedger.items.length" class="ledger-cats">
+              <div v-for="c in petLedger.items" :key="c.item" class="ledger-cat">
+                <span>{{c.item}}</span>
+                <span>
+                  <b v-if="c.income" class="in">+{{c.income}}</b>
+                  <b v-if="c.expense" class="out">-{{c.expense}}</b>
+                </span>
+              </div>
+            </div>
+            <div v-if="petLedger.rows.length" class="ledger-rows">
+              <small v-for="(row,idx) in petLedger.rows.slice(0,12)" :key="idx" class="ledger-row">
+                <span>第 {{row.day}} 天 · {{row.item}}（{{row.partyName}}）</span>
+                <b :class="row.dir">{{row.dir==='in'?'+':'-'}}{{row.amount}}</b>
+              </small>
+            </div>
+            <small v-else>近期暂无贝币收支记录。</small>
+          </details>
           <h2>收藏 · {{world.collection.length}}</h2>
           <p>{{world.collection.join('、')||'还在寻找第一件藏品。'}}</p>
           <h2>探索足迹</h2>
@@ -646,31 +672,20 @@ onBeforeUnmount(()=>{
             <button v-if="world.customPlots?.length" @click="watchCustomFarm">定位自由农田（{{world.customPlots.length}}）</button>
           </div>
           <h2>桌宠建筑 · {{petBuilds.length}} 处（点击定位 · 无上限）</h2>
-          <div v-if="petBuilds.length" class="custom-builds">
-            <div v-for="b in petBuilds" :key="b.uid" class="build-row">
-              <button class="locate" :class="{damaged:b.hp<100}" :title="'点击跳转至 '+b.region" @click="locateBuild(b.p)">
-                {{b.name}} · {{b.level}}级<small>{{b.region}} · {{b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好'}}</small>
-              </button>
-              <div v-if="snapshot.canSuggest&&!disconnected" class="build-ops">
-                <button v-if="b.hp<100" @click="sendBuildOp('repair',b.source==='custom'?{id:b.id}:{landmark:b.key})">修复</button>
-                <select aria-label="改建用途" @change="sendBuildOp('repurpose',{...(b.source==='custom'?{id:b.id}:{landmark:b.key}),bp:Number(($event.target as HTMLSelectElement).value)});($event.target as HTMLSelectElement).value=''">
-                  <option value="">改建…</option>
-                  <option v-for="(bp,idx) in customBlueprints" :key="bp.name" :value="idx" :disabled="bp.kind===b.kind&&bp.name===b.name">{{bp.name}}</option>
-                </select>
-                <button @click="sendBuildOp('demolish',b.source==='custom'?{id:b.id}:{landmark:b.key})">拆除</button>
-              </div>
-            </div>
+          <div v-if="petBuilds.length" class="facilities">
+            <button v-for="b in petBuilds" :key="b.uid" :class="{damaged:b.hp<100}"
+              :title="b.region+' · '+b.level+'级 · '+(b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好')+' · 点击定位'"
+              @click="locateBuild(b.p)">
+              {{b.name}}<template v-if="b.level>1"> · {{b.level}}级</template><template v-if="b.hp===0"> · 废墟</template><template v-else-if="b.hp<100"> · {{b.hp}}%</template>
+            </button>
           </div>
           <p v-else class="hint">当前为小帐篷，建成后可点击任意建筑直达位置。</p>
           <details v-if="removedPetBuilds.length" class="sub">
-            <summary>已拆除旧址（{{removedPetBuilds.length}} 处 · 可定位重建）</summary>
-            <div class="custom-builds">
-              <div v-for="b in removedPetBuilds" :key="b.uid" class="build-row">
-                <button class="locate damaged" @click="locateBuild(b.p)">{{b.name}}（已拆除空地）<small>{{b.region}}</small></button>
-                <div v-if="snapshot.canSuggest&&!disconnected" class="build-ops">
-                  <button @click="sendBuildOp('rebuild',{landmark:b.key})">原地重建</button>
-                </div>
-              </div>
+            <summary>已拆除旧址（{{removedPetBuilds.length}} 处）</summary>
+            <div class="facilities">
+              <button v-for="b in removedPetBuilds" :key="b.uid" class="damaged" :title="b.region+' · 已拆除空地'" @click="locateBuild(b.p)">
+                {{b.name}}（已拆除）
+              </button>
             </div>
           </details>
           <p v-if="world.decor.length">布置：{{world.decor.join('、')}}</p>
@@ -689,21 +704,13 @@ onBeforeUnmount(()=>{
             <button class="place" @click="lookAtTile(town.detail.square)">查看街区 ↗<small>{{town.event}} · 库存 {{town.stores}}<template v-if="town.sick"> · 患病 {{town.sick}}</template></small></button>
             <details class="sub">
               <summary>查看建筑（{{town.detail.buildings.length}} 处）</summary>
-              <div class="custom-builds">
-                <div v-for="b in town.detail.buildings" :key="b.p+'-'+(b.primary?'p':'a')" class="build-row">
-                  <button class="locate" :class="{damaged:b.removed||b.hp<100}" @click="inspectLot(i,b.p)">
-                    {{b.kind}}{{b.level>1?' · '+b.level+'级':''}}
-                    <small>{{b.removed?'已拆除空地':b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好'}}</small>
-                  </button>
-                  <div v-if="b.primary&&snapshot.canSuggest&&!disconnected" class="build-ops">
-                    <button v-if="b.removed||b.hp<100" @click="sendTownBuildOp(i,b.index,'repair')">{{b.removed?'重建':'修复'}}</button>
-                    <select aria-label="城镇建筑改建" @change="sendTownBuildOp(i,b.index,'repurpose',($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value=''">
-                      <option value="">改建…</option>
-                      <option v-for="kind in townBlueprints" :key="kind" :value="kind" :disabled="!b.removed&&kind===b.kind">{{kind}}</option>
-                    </select>
-                    <button v-if="!b.removed" @click="sendTownBuildOp(i,b.index,'demolish')">拆除</button>
-                  </div>
-                </div>
+              <div class="facilities">
+                <button v-for="b in town.detail.buildings" :key="b.p+'-'+(b.primary?'p':'a')"
+                  :class="{damaged:b.removed||b.hp<100}"
+                  :title="b.removed?'已拆除空地':b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好'"
+                  @click="inspectLot(i,b.p)">
+                  {{b.kind}}{{b.level>1?' · '+b.level+'级':''}}<template v-if="b.removed"> · 已拆</template><template v-else-if="b.hp===0"> · 废墟</template><template v-else-if="b.hp<100"> · {{b.hp}}%</template>
+                </button>
               </div>
             </details>
           </details>
@@ -839,14 +846,16 @@ header span{display:block;font-size:12px}
 .controls select{max-width:142px;padding:5px;background:#24424a;color:#fff1c9;border:1px solid #f1dfbc55;border-radius:6px}
 .facilities{display:flex;flex-wrap:wrap;gap:4px}
 .facilities button{background:#f1dfbc;color:#684227;padding:3px 6px;border-radius:5px;font-size:12px}
-.facilities button.damaged,.build-row .locate.damaged{background:#f3c6b8;color:#7a271a}
-.facilities button.op{background:#dcebd2;color:#285538}
-.custom-builds{display:flex;flex-direction:column;gap:5px;margin:6px 0}
-.build-row{display:flex;flex-direction:column;gap:3px;background:#f7ead0;padding:5px 7px;border-radius:6px}
-.build-row .locate{text-align:left;background:#f1dfbc;color:#59361f;padding:3px 6px;border-radius:5px;font-size:12px;font-weight:600}
-.build-row .locate small{display:block;font-weight:400;color:#7e6044}
-.build-ops{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
-.build-ops button,.build-ops select{font-size:11px;padding:2px 6px;border-radius:4px;background:#efe0c2;color:#5c3a22;border:1px solid #d5bc8f}
+.facilities button.damaged{background:#f3c6b8;color:#7a271a}
+.ledger-sum{display:flex;gap:4px;margin:6px 0}
+.ledger-sum span{flex:1;background:#f7ead0;border-radius:5px;padding:4px 6px;font-size:11px;color:#775639}
+.ledger-sum b{display:block;font-size:13px}
+.ledger-cats,.ledger-rows{display:grid;gap:3px;margin-top:5px}
+.ledger-cat,.ledger-row{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px}
+.ledger-cat{background:#f8eed8;border-radius:4px;padding:2px 6px}
+.ledger-cat b+b{margin-left:6px}
+.in{color:#2b6b45}
+.out{color:#a83c2c}
 summary{cursor:pointer;margin-top:10px}
 .chart .town{transform:translate(-50%,-50%);width:18px;height:18px;border-radius:50%;background:#12333e;border:1px solid #ffdc8a;font-size:11px;padding:0}
 .towns{width:94%;display:grid;grid-template-columns:repeat(auto-fit,minmax(117px,1fr));gap:4px}

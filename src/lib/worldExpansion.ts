@@ -1,4 +1,4 @@
-import type {World} from './companionWorld'
+import type {World,Wish} from './companionWorld'
 import {civilization,openLand,projectSite} from './worldCivilization'
 import {cols,connected,distance,fields,passable,regionOf,regions,rows,sites,terrain,tile,wet,xOf,yOf} from './worldMap'
 import {crops,unlocked,workIndex,works} from './worldRegions'
@@ -30,7 +30,7 @@ export interface LandmarkMod {
 }
 
 export interface CustomBuildJob {
-  op:'new'|'upgrade'|'repair'|'repurpose'|'repairLandmark'|'repurposeLandmark'|'upgradeLandmark'
+  op:'new'|'upgrade'|'repair'|'repurpose'|'demolish'|'repairLandmark'|'repurposeLandmark'|'upgradeLandmark'|'demolishLandmark'
   p:number
   id?:number
   bp?:number
@@ -51,16 +51,111 @@ export interface UnifiedPetBuild {
   demolished?:boolean
 }
 
-export const customBlueprints=[
-  {kind:'木屋',name:'林野别院',cost:{wood:10,stone:6},defense:0},
-  {kind:'工坊',name:'开拓工坊',cost:{wood:12,stone:8,iron:2},defense:2},
-  {kind:'粮仓',name:'储粮谷仓',cost:{wood:12,stone:6},defense:0},
-  {kind:'四季温室',name:'扩建温室',cost:{wood:14,stone:10,iron:2},defense:0},
-  {kind:'货栈',name:'远行货栈',cost:{wood:10,stone:8},defense:0},
-  {kind:'极光台',name:'哨戒瞭望塔',cost:{wood:12,stone:12,iron:2},defense:6},
-  {kind:'石屋',name:'加固避难所',cost:{wood:10,stone:16,iron:3},defense:8},
-  {kind:'冶炼坊',name:'前哨锻造所',cost:{wood:12,stone:14,iron:3},defense:5}
+export type BuildCategory='home'|'farm'|'craft'|'trade'|'culture'|'defense'|'medical'
+export interface BlueprintSpec {
+  kind:string
+  name:string
+  category:BuildCategory
+  cost:{wood:number;stone:number;iron?:number}
+  defense:number
+  regions?:readonly number[]
+  wishes?:readonly Wish[]
+}
+
+export const customBlueprints:readonly BlueprintSpec[]=[
+  {kind:'木屋',name:'林野木屋',category:'home',cost:{wood:10,stone:6},defense:0,wishes:['builder','friends']},
+  {kind:'树顶小屋',name:'林间树屋',category:'home',cost:{wood:12,stone:4},defense:0,regions:[2,3,9],wishes:['wander']},
+  {kind:'海岛别院',name:'临海别院',category:'home',cost:{wood:12,stone:8},defense:0,regions:[10,11],wishes:['angler','wander']},
+  {kind:'冰屋',name:'雪原冰屋',category:'home',cost:{wood:6,stone:12},defense:2,regions:[6],wishes:['wander']},
+  {kind:'雪山营地',name:'高地营地',category:'home',cost:{wood:10,stone:8},defense:2,regions:[5,6],wishes:['wander']},
+  {kind:'客栈',name:'旅人客栈',category:'home',cost:{wood:14,stone:10},defense:0,wishes:['friends','wander']},
+  {kind:'驿路客栈',name:'驿路客栈',category:'home',cost:{wood:12,stone:8},defense:0,wishes:['friends','wander']},
+  {kind:'商队驿站',name:'沙海驿站',category:'home',cost:{wood:10,stone:10},defense:2,regions:[7,8],wishes:['wander','friends']},
+  {kind:'浴场',name:'温泉浴场',category:'home',cost:{wood:10,stone:14},defense:0,wishes:['friends']},
+  {kind:'农场',name:'开拓农场',category:'farm',cost:{wood:12,stone:6},defense:0,wishes:['garden','ranch']},
+  {kind:'粮仓',name:'储粮谷仓',category:'farm',cost:{wood:12,stone:6},defense:0,wishes:['garden','ranch']},
+  {kind:'四季温室',name:'四季温室',category:'farm',cost:{wood:14,stone:10,iron:2},defense:0,wishes:['garden']},
+  {kind:'蘑菇棚',name:'幽谷菇棚',category:'farm',cost:{wood:10,stone:6},defense:0,regions:[2,3,4],wishes:['garden']},
+  {kind:'莲池',name:'静水莲池',category:'farm',cost:{wood:8,stone:10},defense:0,regions:[0,4,10],wishes:['garden','angler']},
+  {kind:'蜂房',name:'花野蜂房',category:'farm',cost:{wood:10,stone:4},defense:0,wishes:['garden','ranch']},
+  {kind:'鸡舍',name:'扩展禽舍',category:'farm',cost:{wood:10,stone:6},defense:0,wishes:['ranch']},
+  {kind:'牛棚',name:'扩展牧棚',category:'farm',cost:{wood:12,stone:8},defense:0,wishes:['ranch']},
+  {kind:'椰林果园',name:'热带果园',category:'farm',cost:{wood:10,stone:6},defense:0,regions:[10,11],wishes:['garden']},
+  {kind:'磨坊',name:'谷物磨坊',category:'farm',cost:{wood:12,stone:10},defense:0,wishes:['garden','ranch']},
+  {kind:'谷物风车',name:'风力磨坊',category:'farm',cost:{wood:14,stone:10,iron:1},defense:0,wishes:['garden','builder']},
+  {kind:'面包店',name:'手作面包坊',category:'farm',cost:{wood:10,stone:8},defense:0,wishes:['friends','garden']},
+  {kind:'餐厅',name:'乡野小馆',category:'farm',cost:{wood:12,stone:8},defense:0,wishes:['friends','angler']},
+  {kind:'熏鱼屋',name:'海风熏鱼屋',category:'farm',cost:{wood:10,stone:6},defense:0,regions:[0,4,10,11],wishes:['angler']},
+  {kind:'木工坊',name:'木作工坊',category:'craft',cost:{wood:12,stone:8,iron:1},defense:2,wishes:['builder']},
+  {kind:'冶炼坊',name:'前哨锻造所',category:'craft',cost:{wood:12,stone:14,iron:3},defense:5,wishes:['builder']},
+  {kind:'陶窑',name:'柴烧陶窑',category:'craft',cost:{wood:10,stone:12},defense:1,regions:[1,7,8],wishes:['builder']},
+  {kind:'碎石机',name:'采石工场',category:'craft',cost:{wood:10,stone:14,iron:2},defense:2,regions:[5,8],wishes:['builder']},
+  {kind:'芦苇工坊',name:'编织工坊',category:'craft',cost:{wood:10,stone:6},defense:0,regions:[4,10],wishes:['builder']},
+  {kind:'渔网坊',name:'织网工坊',category:'craft',cost:{wood:10,stone:6},defense:0,regions:[4,10,11],wishes:['angler']},
+  {kind:'船坞',name:'造船船坞',category:'craft',cost:{wood:16,stone:10,iron:2},defense:2,regions:[10,11],wishes:['angler','builder']},
+  {kind:'装配厂',name:'机械装配所',category:'craft',cost:{wood:12,stone:16,iron:4},defense:5,wishes:['builder']},
+  {kind:'电力站',name:'能源发电站',category:'craft',cost:{wood:10,stone:14,iron:3},defense:4,wishes:['builder']},
+  {kind:'回收站',name:'物资再生站',category:'craft',cost:{wood:10,stone:10,iron:1},defense:1,wishes:['builder']},
+  {kind:'水塔',name:'储水高塔',category:'craft',cost:{wood:8,stone:14,iron:1},defense:2,wishes:['garden','builder']},
+  {kind:'排水站',name:'水利泵站',category:'craft',cost:{wood:10,stone:12,iron:2},defense:2,regions:[0,4,10],wishes:['garden','builder']},
+  {kind:'货栈',name:'远行货栈',category:'trade',cost:{wood:12,stone:8},defense:0,wishes:['friends','builder']},
+  {kind:'杂货铺',name:'街角杂货铺',category:'trade',cost:{wood:10,stone:8},defense:0,wishes:['friends']},
+  {kind:'菜市场',name:'鲜蔬集市',category:'trade',cost:{wood:12,stone:6},defense:0,wishes:['garden','friends']},
+  {kind:'鱼市',name:'渔获鱼市',category:'trade',cost:{wood:12,stone:6},defense:0,regions:[4,10,11],wishes:['angler','friends']},
+  {kind:'邮局',name:'信使邮局',category:'trade',cost:{wood:10,stone:10},defense:0,wishes:['friends','wander']},
+  {kind:'物流中心',name:'货运集散站',category:'trade',cost:{wood:14,stone:12,iron:2},defense:2,wishes:['friends','builder']},
+  {kind:'银行',name:'储蓄金库',category:'trade',cost:{wood:10,stone:16,iron:2},defense:3,wishes:['friends']},
+  {kind:'车站',name:'林野驿站',category:'trade',cost:{wood:14,stone:12,iron:2},defense:1,wishes:['wander']},
+  {kind:'图书馆',name:'静谧书屋',category:'culture',cost:{wood:12,stone:12},defense:0,wishes:['friends','wander']},
+  {kind:'化石馆',name:'地质标本馆',category:'culture',cost:{wood:10,stone:14},defense:0,regions:[5,7,8],wishes:['wander']},
+  {kind:'遗迹档案馆',name:'遗迹档案馆',category:'culture',cost:{wood:10,stone:14},defense:0,wishes:['wander']},
+  {kind:'科研站',name:'深渊科研站',category:'culture',cost:{wood:12,stone:14,iron:3},defense:4,wishes:['wander','builder']},
+  {kind:'珊瑚保育站',name:'海洋保育站',category:'culture',cost:{wood:12,stone:10,iron:1},defense:1,regions:[10,11],wishes:['angler','wander']},
+  {kind:'观星仪',name:'高地观星台',category:'culture',cost:{wood:10,stone:14,iron:2},defense:3,wishes:['wander']},
+  {kind:'极光台',name:'哨戒瞭望台',category:'defense',cost:{wood:12,stone:12,iron:2},defense:6,wishes:['wander','builder']},
+  {kind:'观鸟栈台',name:'林间观景台',category:'culture',cost:{wood:10,stone:4},defense:0,regions:[0,2,3,4],wishes:['wander']},
+  {kind:'萤火亭',name:'夜萤凉亭',category:'culture',cost:{wood:10,stone:4},defense:0,wishes:['friends','wander']},
+  {kind:'剧院',name:'露天剧场',category:'culture',cost:{wood:14,stone:12},defense:0,wishes:['friends']},
+  {kind:'公园',name:'街角绿园',category:'culture',cost:{wood:8,stone:6},defense:0,wishes:['garden','friends']},
+  {kind:'钟楼',name:'守望钟塔',category:'defense',cost:{wood:10,stone:16,iron:2},defense:5,wishes:['builder','friends']},
+  {kind:'山顶灯塔',name:'警戒灯塔',category:'defense',cost:{wood:10,stone:16,iron:3},defense:7,wishes:['wander','builder']},
+  {kind:'巡防所',name:'前哨巡防所',category:'defense',cost:{wood:12,stone:14,iron:3},defense:8,wishes:['builder']},
+  {kind:'警察局',name:'联合治安所',category:'defense',cost:{wood:12,stone:16,iron:3},defense:8,wishes:['friends','builder']},
+  {kind:'应急中心',name:'加固避难所',category:'defense',cost:{wood:10,stone:16,iron:3},defense:9,wishes:['friends','builder']},
+  {kind:'消防站',name:'应急消防站',category:'defense',cost:{wood:12,stone:14,iron:2},defense:6,wishes:['builder']},
+  {kind:'通信站',name:'哨戒通信站',category:'defense',cost:{wood:10,stone:12,iron:3},defense:6,wishes:['wander','builder']},
+  {kind:'诊所',name:'乡野诊所',category:'medical',cost:{wood:10,stone:10},defense:3,wishes:['friends','garden']},
+  {kind:'医院',name:'战地救护院',category:'medical',cost:{wood:14,stone:16,iron:2},defense:6,wishes:['friends']},
+  {kind:'药草屋',name:'草药工坊',category:'medical',cost:{wood:10,stone:8},defense:2,wishes:['garden','friends']}
 ] as const
+
+export function pickPetBlueprintIndex(w:Pick<World,'wish'|'customBuilds'>,region:number,alert:boolean,rand:number,excludeKind?:string):number{
+  const scored=customBlueprints.map((bp,index)=>{
+    if(excludeKind&&bp.kind===excludeKind)return {index,weight:0}
+    let weight=1
+    if(alert&&(bp.category==='defense'||bp.category==='medical'||bp.kind==='科研站'||bp.kind==='电力站'||bp.kind==='冶炼坊'||bp.kind==='装配厂'))weight*=6
+    if(!alert&&(bp.category==='defense'&&bp.defense>=7))weight*=0.35
+    if(bp.regions?.includes(region))weight*=3.2
+    if(bp.wishes?.includes(w.wish))weight*=2.4
+    if(w.customBuilds?.some(b=>b.kind===bp.kind))weight*=0.45
+    return {index,weight}
+  })
+  const total=scored.reduce((s,item)=>s+item.weight,0)
+  if(total<=0)return 0
+  let draw=rand*total
+  for(const item of scored){
+    draw-=item.weight
+    if(draw<=0)return item.index
+  }
+  return scored[scored.length-1].index
+}
+
+export function buildDisplayName(bp:BlueprintSpec,p:number){
+  const area=regions[regionOf(p)]?.name
+  if(!area)return bp.name
+  const short=area.replace(/家园$|谷$|林$|湾$|原$|岛$/, '')
+  return bp.name.startsWith(short)?bp.name:`${short} · ${bp.name}`
+}
 
 const defaultLandmarkKind=(key:string)=>{
   const slot=workIndex(key)
@@ -68,7 +163,7 @@ const defaultLandmarkKind=(key:string)=>{
   if(key==='house'||key==='loft')return '木屋'
   if(key==='coop')return '鸡舍'
   if(key==='barn')return '牛棚'
-  if(key==='beacon')return '极光台'
+  if(key==='beacon')return '山顶灯塔'
   return '木屋'
 }
 
@@ -277,7 +372,7 @@ export function repurposeCustomBuild(w:World,id:number,bpIndex:number):CustomBui
   const bp=customBlueprints[bpIndex]
   if(!b||!bp)return undefined
   b.kind=bp.kind
-  b.name=bp.name
+  b.name=buildDisplayName(bp,b.p)
   b.hp=100
   return b
 }
@@ -286,8 +381,9 @@ export function repurposeLandmark(w:World,key:string,bpIndex:number):LandmarkMod
   const bp=customBlueprints[bpIndex]
   if(!bp||!w.built.includes(key as World['built'][number]))return undefined
   const prev=w.landmarkMods?.[key]
+  const p=projectLocation(w,key)
   w.landmarkMods??={}
-  const next:LandmarkMod={hp:100,kind:bp.kind,name:bp.name,...(prev?.level&&prev.level>1?{level:prev.level}:{})}
+  const next:LandmarkMod={hp:100,kind:bp.kind,name:buildDisplayName(bp,p),...(prev?.level&&prev.level>1?{level:prev.level}:{})}
   w.landmarkMods[key]=next
   return next
 }
@@ -356,7 +452,7 @@ export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landma
   if(job?.customBuild!==undefined){
     const cb=job.customBuild
     if(job.act!=='build'||!cb||!int(cb.p,0,maxTile))return false
-    if(!['new','upgrade','repair','repurpose','repairLandmark','repurposeLandmark','upgradeLandmark'].includes(cb.op))return false
+    if(!['new','upgrade','repair','repurpose','demolish','repairLandmark','repurposeLandmark','upgradeLandmark','demolishLandmark'].includes(cb.op))return false
     if(cb.bp!==undefined&&!int(cb.bp,0,customBlueprints.length-1))return false
     if(cb.id!==undefined&&!buildIds.has(cb.id))return false
     if(cb.landmark!==undefined&&(typeof cb.landmark!=='string'||!w.built.includes(cb.landmark as World['built'][number])))return false

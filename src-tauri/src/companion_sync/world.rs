@@ -703,7 +703,7 @@ fn valid_expansion(data: &Value) -> bool {
         if job["act"] != "build"
             || !matches!(
                 cb["op"].as_str(),
-                Some("new" | "upgrade" | "repair" | "repurpose" | "repairLandmark" | "repurposeLandmark" | "upgradeLandmark")
+                Some("new" | "upgrade" | "repair" | "repurpose" | "demolish" | "repairLandmark" | "repurposeLandmark" | "upgradeLandmark" | "demolishLandmark")
             )
             || cb["p"].as_u64().is_none_or(|p| p >= 196_608)
             || cb.get("id").is_some_and(|id| id.as_u64().is_none_or(|n| !build_ids.contains(&n)))

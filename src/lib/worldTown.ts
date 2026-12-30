@@ -7,7 +7,12 @@ export type City={
   levels:number[];site:number;progress:number
   kinds?:Record<string,string>;ruins?:Record<string,number>;removed?:number[]
 }
-export const townBlueprints=['民居','粮仓','诊所','医院','木工坊','冶炼厂','巡防所','消防站','学校','货栈','电力站','水塔','公园','科研站'] as const
+export const townBlueprints=[
+  '民居','粮仓','农场','面包店','餐厅','杂货铺','菜市场','鱼市','客栈','浴场',
+  '诊所','医院','药草屋','巡防所','警察局','应急中心','消防站','通信站',
+  '木工坊','冶炼厂','船坞','磨坊','装配厂','电力站','排水站','水塔','回收站',
+  '货栈','物流中心','邮局','银行','车站','学校','图书馆','剧院','公园','科研站','钟楼','公所'
+] as const
 export type Parcel={p:number;kind:string;wide?:boolean}
 export type Annex=Parcel&{parent:number;id:string}
 const branches=[

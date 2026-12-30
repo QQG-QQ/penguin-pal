@@ -15,8 +15,9 @@ const caveTypes=['天然洞穴','矿洞','树洞','溶洞','地下河','山体�
 const catalog=new WeakMap<World['society'],{key:string;list:Place[]}>()
 export function spaces(w:World){
   const lmKey=w.landmarkMods?Object.entries(w.landmarkMods).map(([k,m])=>k+':'+m.hp+(m.kind??'')+(m.demolished?'d':'')).join(','):''
+  const cbKey=w.customBuilds?w.customBuilds.map(b=>b.id+':'+b.kind+':'+b.hp+':'+b.level).join(','):''
   const cityKey=w.society.counts.map(c=>[c.city?.levels.join(''),c.city?.removed?.join(','),c.city?.ruins?Object.entries(c.city.ruins).join(','):'',c.city?.kinds?Object.entries(c.city.kinds).join(','):''].join('|'))
-  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.p,v.homes]),...w.built,lmKey,...cityKey].join('/')
+  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.p,v.homes]),...w.built,lmKey,cbKey,...cityKey].join('/')
   const old=catalog.get(w.society)
   if(old?.key===key)return old.list
   const list:Place[]=[],map=civilization(w.seed)
@@ -48,6 +49,9 @@ export function spaces(w:World){
     if(!w.built.includes(key)||!activeLm(key))continue
     const m=w.landmarkMods?.[key]
     add('b'+j,projectSite(w.seed,j),m?.kind??kind,m?.level??1,m?.name??kind)
+  }
+  for(const b of w.customBuilds??[]){
+    if(b.hp>0)add('cb_'+b.id,b.p,b.kind,b.level,b.name)
   }
   for(const [i,plan] of map.layout.districts.entries()){
     const town=map.towns[i],city=w.society.counts[i].city

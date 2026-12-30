@@ -35,6 +35,11 @@ const recentLogs=computed(()=>abyss.value?.history.slice().reverse().slice(0,log
 const groupMap=computed(()=>new Map(abyss.value?.groups.map(g=>[g.id,g])??[]))
 const siteMap=computed(()=>new Map(abyss.value?.sites.map(s=>[s.id,s])??[]))
 const groupLabel=(id:number)=>groupMap.value.get(id)?.name??`族群#${id}`
+function canLocateLog(p?:number){
+  if(p===undefined)return false
+  const hidden=abyss.value?.sites.find(s=>s.p===p&&!s.surface&&!s.discovered)
+  return !hidden
+}
 </script>
 
 <template>
@@ -147,7 +152,7 @@ const groupLabel=(id:number)=>groupMap.value.get(id)?.name??`族群#${id}`
       <summary>深渊演纪 · {{abyss.history.length}} 条</summary>
       <div v-for="(log,idx) in recentLogs" :key="log.day+'-'+idx" class="log">
         <small>第 {{log.day}} 天</small>
-        <button v-if="log.p!==undefined" class="link" @click="emit('look',log.p)">{{log.text}} ↗</button>
+        <button v-if="canLocateLog(log.p)" class="link" @click="emit('look',log.p!)">{{log.text}} ↗</button>
         <p v-else>{{log.text}}</p>
       </div>
       <button v-if="abyss.history.length>logLimit" class="more" @click="logLimit+=80">展开更早演纪（余 {{abyss.history.length-logLimit}} 条）</button>
@@ -168,9 +173,11 @@ const groupLabel=(id:number)=>groupMap.value.get(id)?.name??`族群#${id}`
 .card{border-bottom:1px solid #e7d4af;padding-bottom:6px}
 .card summary{font-weight:600;color:#6f3e24;cursor:pointer;margin:4px 0}
 .town-box,.item,.log{border-top:1px dashed #e2cca2;padding:5px 0;display:grid;gap:2px}
-.link{padding:0;background:transparent;color:#35596e;text-align:left;justify-content:flex-start;font-size:12px}
+button{border:0;font:inherit;color:inherit;cursor:pointer;background:transparent}
+.link{padding:2px 0;background:transparent;color:#35596e;text-align:left;justify-content:flex-start;font-size:12px;font-weight:600;line-height:1.45}
 .link:hover{text-decoration:underline;background:transparent}
-.more{margin-top:4px;padding:3px 8px;background:#f1dfbc;color:#684227;border-radius:5px;font-size:11px;justify-self:start}
+.more{margin-top:4px;padding:4px 9px;background:#f1dfbc;color:#684227;border-radius:5px;font-size:11px;font-weight:600;justify-self:start}
+.more:hover{background:#e8cf9b}
 .sprite-row{display:flex;align-items:center;gap:6px}
 .sprite-row canvas{width:32px;height:32px;flex:none;image-rendering:pixelated;background:#f4e6c7;border-radius:6px;border:1px solid #dfd0ac}
 .sprite-row .meta{flex:1;min-width:0;display:grid;gap:2px}

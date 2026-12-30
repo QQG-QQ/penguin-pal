@@ -1,7 +1,7 @@
 import type {World} from './companionWorld'
 import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures} from './worldExpansion'
-import {damageTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
+import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
 import {adjust,contract,firm,office,record,stock,transfer} from './worldLedger'
 import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMap'
 import {applyWarCasualties,migrate,personName} from './worldPopulation'
@@ -797,22 +797,39 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
     }else{
       td.underSiege=false;td.siegeDays=0
       const city=s.counts[i].city
-      if(!td.fallen&&city&&td.alert>=52&&rng(seed,i+193,day)<0.08){
-        const leisure=city.levels.map((_,idx)=>idx).find(idx=>!lotRemoved(city,idx)&&lotHp(city,idx)===100&&['公园','剧院','餐厅'].includes(lotKind(map.layout.districts[i],city,idx)))
-        if(leisure!==undefined){
-          const oldKind=lotKind(map.layout.districts[i],city,leisure)
-          const nextKind=td.roles.medic<2?'诊所':'巡防所'
-          if(repurposeTownLot(city,leisure,nextKind)){
-            addLog(a,day,`${map.towns[i].name}因战备需要将「${oldKind}」改建为「${nextKind}」。`,false,map.layout.districts[i].parcels[leisure]?.p??townPos)
+      if(!td.fallen&&city&&td.alert>=48&&rng(seed,i+193,day)<0.09){
+        const candidate=city.levels.map((_,idx)=>idx).find(idx=>!lotRemoved(city,idx)&&lotHp(city,idx)===100&&['公园','剧院','餐厅','浴场','面包店','客栈'].includes(lotKind(map.layout.districts[i],city,idx)))
+        if(candidate!==undefined){
+          const oldKind=lotKind(map.layout.districts[i],city,candidate)
+          const warPool=td.techEra>=4?['应急中心','医院','通信站','科研站','巡防所','电力站','装配厂']:td.techEra>=2?['应急中心','医院','巡防所','警察局','消防站','冶炼厂','粮仓']:['巡防所','诊所','粮仓','消防站','药草屋']
+          const nextKind=warPool[Math.floor(rng(seed,i+199+candidate,day)*warPool.length)]
+          if(repurposeTownLot(city,candidate,nextKind)){
+            addLog(a,day,`${map.towns[i].name}因战备需要自主将「${oldKind}」改建为「${nextKind}」。`,false,map.layout.districts[i].parcels[candidate]?.p??townPos)
           }
         }
-      }else if(!td.fallen&&city&&city.ruins&&td.alert<25&&td.roles.engineer>0&&rng(seed,i+197,day)<0.25){
-        const k=Object.keys(city.ruins)[0]
-        if(k!==undefined){
-          const idx=Number(k),wasRuined=city.ruins[k]===0
-          const kind=lotKind(map.layout.districts[i],city,idx)
-          if(repairTownLot(city,idx)){
-            addLog(a,day,`${map.towns[i].name}工程师${wasRuined?'从废墟重建了':'修复了'}${kind}。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+      }else if(!td.fallen&&city&&td.alert<20){
+        if(city.ruins&&td.roles.engineer>0&&rng(seed,i+197,day)<0.25){
+          const k=Object.keys(city.ruins)[0]
+          if(k!==undefined){
+            const idx=Number(k),wasRuined=city.ruins[k]===0
+            const kind=lotKind(map.layout.districts[i],city,idx)
+            const activeLots=city.levels.length-(city.removed?.length??0)
+            if(wasRuined&&s.counts[i].people<activeLots*3&&demolishTownLot(city,idx)){
+              s.counts[i].stores=Math.min(200,s.counts[i].stores+4)
+              addLog(a,day,`${map.towns[i].name}自主拆除了废弃的${kind}废墟以腾出空地并回收建材。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+            }else if(repairTownLot(city,idx)){
+              addLog(a,day,`${map.towns[i].name}工程师${wasRuined?'从废墟重建了':'修复了'}${kind}。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+            }
+          }
+        }else if(rng(seed,i+203,day)<0.04){
+          const warLot=city.levels.map((_,idx)=>idx).find(idx=>!lotRemoved(city,idx)&&lotHp(city,idx)===100&&['巡防所','应急中心','警察局'].includes(lotKind(map.layout.districts[i],city,idx)))
+          if(warLot!==undefined){
+            const oldKind=lotKind(map.layout.districts[i],city,warLot)
+            const peacePool=td.techEra>=3?['科研站','物流中心','装配厂','学校','图书馆','医院','剧院','浴场','民居','公园']:['学校','图书馆','面包店','餐厅','公园','民居','木工坊','货栈','诊所']
+            const nextKind=peacePool[Math.floor(rng(seed,i+207+warLot,day)*peacePool.length)]
+            if(repurposeTownLot(city,warLot,nextKind)){
+              addLog(a,day,`${map.towns[i].name}在和平复苏期自主将「${oldKind}」改建为「${nextKind}」。`,false,map.layout.districts[i].parcels[warLot]?.p??townPos)
+            }
           }
         }
       }

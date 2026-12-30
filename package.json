@@ -2,7 +2,7 @@
   "name": "penguin-pal",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "1.23.0",
+  "version": "1.23.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
