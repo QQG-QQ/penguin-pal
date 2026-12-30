@@ -1194,21 +1194,22 @@ test('跨区市集的实际入口位于家园时仍可存档，行动不会记�
   }
   assert.ok(entered)
 })
-test('模型须显式同意且服务商匹配，失败回退、限频与回包白名单',async()=>{
+test('AI 深度大脑默认开启无冷却，可显式关闭、失败退避与回包白名单',async()=>{
   for(const reply of ['ranch','__proto__','make wood 999']){
     const {api,calls,localStorage}=setup(reply),life=api.worldLife()
     const input={doc,native:true,allowModel:true,provider:'ollama'}
+    api.setPlanner('one','off')
     life.tick(input,now)
-    api.setPlanner('one','codex')
-    life.tick(input,now+1)
     assert.equal(calls.length,0)
-    api.setPlanner('one','ollama')
-    life.tick(input,now+2)
+    api.setPlanner('one','auto')
+    life.tick(input,now+1)
     await Promise.resolve()
-    life.tick(input,now+3)
+    life.tick(input,now+2)
     assert.equal(calls.length,1)
     assert.equal(calls[0].args.action,'worldPlan')
-    assert.equal(api.loadWorld('one',localStorage).saved.planned,reply==='ranch'?'ranch':null)
+    const saved=api.loadWorld('one',localStorage).saved
+    assert.equal(saved.planned,reply==='ranch'?'ranch':null)
+    assert.equal(saved.aiPlan?.stepsLeft,reply==='ranch'?2:undefined)
     assert.equal(api.worldRecall('one','给我去小世界盖房子'),undefined)
     assert.equal(api.worldRecall('one','能帮我写一个农场程序吗？'),undefined)
     assert.match(api.worldRecall('one','你在小世界做什么？'),/小世界/)
@@ -1259,7 +1260,7 @@ test('模型规划仅传固定游戏提示，忽略聊天与记忆，多余输�
     if(url.endsWith('/api/chat')){
       const body=JSON.parse(opts.body)
       assert.equal(body.stream,false)
-      assert.equal(body.options.num_predict,96)
+      assert.equal(body.options.num_predict,220)
       return Response.json({message:{content}})
     }
     return Response.json({choices:[{message:{content}}]})
@@ -2198,4 +2199,112 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   assert.equal(summary.net,9)
   assert.equal(summary.items.length,4)
   assert.equal(ledger.ledgerPartyName(net,'f0_2'),net.towns[0].name+'商行')
+})
+
+test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢弃、长期亲身经历记忆与自动选坐骑',async()=>{
+  const {api,calls,localStorage}=setup((cmd,{payload})=>{
+    if(cmd!=='companion_chat')return
+    const idx=calls.filter(c=>c.args.action==='worldPlan').length
+    if(idx===1){
+      return {wish:'builder',focus:['build','wood'],region:6,buildFocus:'defense',ruinPolicy:'repair',abyssPath:'defender',thought:'先看看眼前情况再规划。'}
+    }
+    return {wish:'angler',focus:['fish','decorate'],region:0,thought:'想出去放松一会儿。'}
+  })
+  const w0=createWorld(777,now,mind)
+  w0.built.push('bridge','pier')
+  api.saveWorld('one',w0,localStorage)
+  const life=api.worldLife()
+  const input={doc,native:true,allowModel:true,provider:'deepseek'}
+  assert.equal(api.planner('one'),'auto')
+
+  const planCalls=()=>calls.filter(c=>c.args.action==='worldPlan')
+  life.tick(input,now)
+  await Promise.resolve()
+  assert.equal(planCalls().length,1)
+  const payload1=planCalls()[0].args.payload
+  assert.deepEqual(payload1.knownRegions,[0])
+  assert.ok(payload1.unknownReachable>0)
+  assert.equal(payload1.abyssStage,undefined)
+  assert.equal(payload1.activeWars,undefined)
+  assert.equal(payload1.seenNests,undefined)
+
+  const saved1=api.loadWorld('one',localStorage).saved
+  assert.equal(saved1.aiPlan.wish,'builder')
+  assert.equal(saved1.aiPlan.stepsLeft,2)
+  assert.equal(saved1.aiPlan.region,undefined)
+  assert.equal(saved1.aiPlan.abyssPath,undefined)
+  assert.match(saved1.journal[0].text,/「思考」先看看眼前情况再规划/)
+
+  const t1=saved1.job.end+1000
+  life.tick(input,t1)
+  await Promise.resolve()
+  const savedAfter1=api.loadWorld('one',localStorage).saved
+  assert.equal(savedAfter1.aiPlan.stepsLeft,1)
+  assert.equal(planCalls().length,1)
+
+  const t2=savedAfter1.job.end+1000
+  life.tick(input,t2)
+  await Promise.resolve()
+  assert.equal(planCalls().length,2)
+  life.close()
+
+  const exp=deps['./worldExpansion']
+  const wMem=createWorld(888,now,mind)
+  exp.recordChronicle(wMem,10,'home_destroyed',0,5)
+  exp.recordChronicle(wMem,12,'friend_lost',0,5)
+  exp.recordChronicle(wMem,25,'region_first',2,3)
+  for(let i=0;i<100;i++)wMem.journal.unshift({at:now+i*1000,text:'日常流水'+i,important:false})
+  wMem.journal.length=80
+  let resolveMem
+  const ctx2=setup(()=>new Promise(r=>{resolveMem=r}))
+  ctx2.api.saveWorld('one',wMem,ctx2.localStorage)
+  const life2=ctx2.api.worldLife()
+  life2.tick({doc,native:true,allowModel:true,provider:'ollama'},now)
+  assert.equal(ctx2.calls.length,1)
+  const chron=ctx2.calls[0].args.payload.chronicle
+  assert.ok(chron.some(e=>e.kind==='home_destroyed'&&e.day===10&&e.weight===5))
+  assert.ok(chron.some(e=>e.kind==='friend_lost'&&e.day===12&&e.weight===5))
+  assert.ok(chron.some(e=>e.kind==='region_first'&&e.region===2))
+  resolveMem({wish:'builder',focus:['build','wood'],thought:'记住之前的经历，先把家园和防线做好。'})
+  await new Promise(r=>setImmediate(r))
+  const afterMem=ctx2.api.loadWorld('one',ctx2.localStorage).saved
+  assert.equal(afterMem.aiPlan.wish,'builder')
+  assert.ok(ctx2.api.parseWorld(JSON.stringify(afterMem)))
+  life2.close()
+
+  let resolveStale
+  const ctx3=setup(()=>new Promise(r=>{resolveStale=r}))
+  const wStale=createWorld(999,now,mind)
+  ctx3.api.saveWorld('one',wStale,ctx3.localStorage)
+  const life3=ctx3.api.worldLife()
+  life3.tick({doc,native:true,allowModel:true,provider:'ollama'},now)
+  life3.tick({doc,native:true,allowModel:true,provider:'ollama'},now+4*dayLength)
+  resolveStale({wish:'ranch',focus:['feed'],thought:'过期计划'})
+  await new Promise(r=>setImmediate(r))
+  const afterStale=ctx3.api.loadWorld('one',ctx3.localStorage).saved
+  assert.equal(afterStale.aiPlan,undefined)
+  life3.close()
+
+  const animalMod=deps['./worldAnimals']
+  const wm=createWorld(321,now,mind)
+  wm.animals={next:4,huntedAt:0,huntedCount:0,livestock:[],tamed:[
+    {id:1,kind:'horse',name:'野马',nick:'追风',role:'mount',bond:50,at:now},
+    {id:2,kind:'reindeer',name:'驯鹿',nick:'霜角',role:'mount',bond:50,at:now},
+    {id:3,kind:'camel',name:'双峰驼',nick:'沙舟',role:'mount',bond:50,at:now}
+  ]}
+  animalMod.autoSelectMount(wm,6,3)
+  assert.equal(wm.animals.mount,2)
+  animalMod.autoSelectMount(wm,7,0)
+  assert.equal(wm.animals.mount,3)
+  animalMod.autoSelectMount(wm,1,0)
+  assert.equal(wm.animals.mount,1)
+
+  const bad=structuredClone(afterMem)
+  bad.aiPlan.thought='bad\nline'
+  assert.equal(ctx2.api.parseWorld(JSON.stringify(bad)),undefined)
+  const badChron=structuredClone(afterMem)
+  badChron.chronicle=[{day:10,lastDay:5,kind:'home_destroyed',region:0,weight:5,count:1}]
+  assert.equal(ctx2.api.parseWorld(JSON.stringify(badChron)),undefined)
+  assert.doesNotMatch(read('components/PetWorld.vue'),/直接控制一次|陪伴建议|设为坐骑/)
+  assert.doesNotMatch(read('components/WorldEvents.vue'),/给企鹅一个建议/)
 })

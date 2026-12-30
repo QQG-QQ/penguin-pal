@@ -52,6 +52,108 @@ export interface UnifiedPetBuild {
 }
 
 export type BuildCategory='home'|'farm'|'craft'|'trade'|'culture'|'defense'|'medical'
+export const brainActions=['farm','fish','mine','wood','forage','build','cook','feed','craft','explore','visit','trade','rest','decorate'] as const
+export type BrainAction=typeof brainActions[number]
+export const brainWishes=['garden','angler','builder','wander','friends','ranch'] as const
+export const brainCategories=['home','farm','craft','trade','culture','defense','medical'] as const
+export const brainRuinPolicies=['repair','repurpose','demolish'] as const
+export type BrainRuinPolicy=typeof brainRuinPolicies[number]
+export const brainAbyssPaths=['ranch','adventurer','crafter','defender','tamer','refugee','diplomat'] as const
+export type BrainAbyssPath=typeof brainAbyssPaths[number]
+
+export const chronicleKinds=[
+  'home_built','home_damaged','home_destroyed','home_rebuilt','exiled','injured',
+  'friend_lost','friend_bond','region_first','monster_seen','monster_fought',
+  'monster_tamed','animal_tamed','disaster_lived','milestone'
+] as const
+export type WorldMemoryKind=typeof chronicleKinds[number]
+
+export interface WorldMemory {
+  day:number
+  lastDay:number
+  kind:WorldMemoryKind
+  region:number
+  weight:number
+  count:number
+}
+
+export function recordChronicle(w:Pick<World,'chronicle'>,day:number,kind:WorldMemoryKind,region:number,weight:number){
+  const list=(w.chronicle??=[])
+  const r=Math.max(0,Math.min(regions.length-1,region))
+  const wt=Math.max(1,Math.min(5,Math.round(weight)))
+  const d=Math.max(0,Math.floor(day))
+  const existing=list.find(e=>e.kind===kind&&e.region===r)
+  if(existing){
+    existing.lastDay=Math.max(existing.lastDay,d)
+    existing.weight=Math.max(existing.weight,wt)
+    existing.count=Math.min(9999,existing.count+1)
+    return
+  }
+  list.push({day:d,lastDay:d,kind,region:r,weight:wt,count:1})
+  if(list.length>48){
+    let drop=0
+    for(let i=1;i<list.length;i++){
+      if(list[i].weight<list[drop].weight||(list[i].weight===list[drop].weight&&list[i].lastDay<list[drop].lastDay))drop=i
+    }
+    list.splice(drop,1)
+  }
+}
+
+export function validChronicle(list:unknown):boolean{
+  if(list===undefined)return true
+  if(!Array.isArray(list)||list.length>48)return false
+  const int=(v:unknown,lo=0,hi=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
+  for(const e of list){
+    if(!e||typeof e!=='object'||Array.isArray(e))return false
+    const m=e as Record<string,unknown>
+    if(!int(m.day)||!int(m.lastDay)||Number(m.lastDay)<Number(m.day))return false
+    if(typeof m.kind!=='string'||!(chronicleKinds as readonly string[]).includes(m.kind))return false
+    if(!int(m.region,0,regions.length-1)||!int(m.weight,1,5)||!int(m.count,1,9999))return false
+  }
+  return true
+}
+
+export interface WorldBrainPlan {
+  day:number
+  at:number
+  wish:Wish
+  focus:BrainAction[]
+  region?:number
+  buildFocus?:BuildCategory
+  ruinPolicy?:BrainRuinPolicy
+  abyssPath?:BrainAbyssPath
+  thought:string
+  stepsLeft:number
+}
+
+export function validAiPlan(value:unknown):value is WorldBrainPlan{
+  if(!value||typeof value!=='object'||Array.isArray(value))return false
+  const p=value as Record<string,unknown>
+  const int=(v:unknown,lo=0,hi=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
+  if(!int(p.day)||!int(p.at,0,8640000000000000-1)||!int(p.stepsLeft,0,8))return false
+  if(typeof p.wish!=='string'||!(brainWishes as readonly string[]).includes(p.wish))return false
+  if(!Array.isArray(p.focus)||!p.focus.length||p.focus.length>3||new Set(p.focus).size!==p.focus.length)return false
+  if(!p.focus.every(a=>typeof a==='string'&&(brainActions as readonly string[]).includes(a)))return false
+  if(p.region!==undefined&&!int(p.region,0,regions.length-1))return false
+  if(p.buildFocus!==undefined&&(typeof p.buildFocus!=='string'||!(brainCategories as readonly string[]).includes(p.buildFocus)))return false
+  if(p.ruinPolicy!==undefined&&(typeof p.ruinPolicy!=='string'||!(brainRuinPolicies as readonly string[]).includes(p.ruinPolicy)))return false
+  if(p.abyssPath!==undefined&&(typeof p.abyssPath!=='string'||!(brainAbyssPaths as readonly string[]).includes(p.abyssPath)))return false
+  if(typeof p.thought!=='string'||p.thought.length>60||/[\r\n]/.test(p.thought))return false
+  return true
+}
+
+export function countDamagedPetBuilds(w:Pick<World,'seed'|'home'|'customBuilds'|'landmarkMods'|'built'>,region?:number,pos?:number,radius=45):number{
+  const visible=(p:number)=>region===undefined||regionOf(p)===region||(pos!==undefined&&distance(p,pos)<=radius)
+  let count=0
+  for(const b of w.customBuilds??[])if(b.hp<100&&visible(b.p))count++
+  if(w.landmarkMods){
+    for(const key of w.built){
+      const m=w.landmarkMods[key]
+      if(m&&!m.demolished&&m.hp<100&&visible(projectLocation(w,key)))count++
+    }
+  }
+  return count
+}
 export interface BlueprintSpec {
   kind:string
   name:string
@@ -129,10 +231,11 @@ export const customBlueprints:readonly BlueprintSpec[]=[
   {kind:'药草屋',name:'草药工坊',category:'medical',cost:{wood:10,stone:8},defense:2,wishes:['garden','friends']}
 ] as const
 
-export function pickPetBlueprintIndex(w:Pick<World,'wish'|'customBuilds'>,region:number,alert:boolean,rand:number,excludeKind?:string):number{
+export function pickPetBlueprintIndex(w:Pick<World,'wish'|'customBuilds'>,region:number,alert:boolean,rand:number,excludeKind?:string,preferredCategory?:BuildCategory):number{
   const scored=customBlueprints.map((bp,index)=>{
     if(excludeKind&&bp.kind===excludeKind)return {index,weight:0}
     let weight=1
+    if(preferredCategory&&bp.category===preferredCategory)weight*=4.5
     if(alert&&(bp.category==='defense'||bp.category==='medical'||bp.kind==='科研站'||bp.kind==='电力站'||bp.kind==='冶炼坊'||bp.kind==='装配厂'))weight*=6
     if(!alert&&(bp.category==='defense'&&bp.defense>=7))weight*=0.35
     if(bp.regions?.includes(region))weight*=3.2
@@ -415,7 +518,9 @@ export function demolishCustomBuild(w:World,id:number):CustomBuild|undefined{
   return removed
 }
 
-export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landmarkMods'|'built'|'job'>):boolean{
+export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landmarkMods'|'built'|'job'|'aiPlan'|'chronicle'>):boolean{
+  if(w.aiPlan!==undefined&&!validAiPlan(w.aiPlan))return false
+  if(!validChronicle(w.chronicle))return false
   const maxTile=cols*rows-1
   const int=(v:unknown,lo=0,hi=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
   if(w.customPlots!==undefined){

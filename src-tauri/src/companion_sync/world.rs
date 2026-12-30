@@ -699,6 +699,56 @@ fn valid_expansion(data: &Value) -> bool {
             return false;
         }
     }
+    if let Some(plan) = data.get("aiPlan") {
+        let valid_focus = |s: &str| {
+            matches!(
+                s,
+                "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate"
+            )
+        };
+        let Some(focus) = plan["focus"].as_array() else {
+            return false;
+        };
+        let mut seen = std::collections::HashSet::new();
+        if !plan.is_object()
+            || !plan["day"].is_u64()
+            || plan["at"].as_u64().is_none_or(|n| n >= 8_640_000_000_000_000)
+            || plan["stepsLeft"].as_u64().is_none_or(|n| n > 8)
+            || !matches!(plan["wish"].as_str(), Some("garden" | "angler" | "builder" | "wander" | "friends" | "ranch"))
+            || focus.is_empty()
+            || focus.len() > 3
+            || !focus.iter().all(|v| v.as_str().is_some_and(|s| valid_focus(s) && seen.insert(s)))
+            || plan.get("region").is_some_and(|v| v.as_u64().is_none_or(|n| n >= 12))
+            || plan.get("buildFocus").is_some_and(|v| !matches!(v.as_str(), Some("home" | "farm" | "craft" | "trade" | "culture" | "defense" | "medical")))
+            || plan.get("ruinPolicy").is_some_and(|v| !matches!(v.as_str(), Some("repair" | "repurpose" | "demolish")))
+            || plan.get("abyssPath").is_some_and(|v| !matches!(v.as_str(), Some("ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat")))
+            || plan["thought"].as_str().is_none_or(|t| t.encode_utf16().count() > 60 || t.contains('\r') || t.contains('\n'))
+        {
+            return false;
+        }
+    }
+    if let Some(chron) = data.get("chronicle") {
+        let Some(arr) = chron.as_array() else { return false };
+        if arr.len() > 48 { return false; }
+        let valid_kind = |s: &str| matches!(
+            s,
+            "home_built" | "home_damaged" | "home_destroyed" | "home_rebuilt" | "exiled" | "injured"
+            | "friend_lost" | "friend_bond" | "region_first" | "monster_seen" | "monster_fought"
+            | "monster_tamed" | "animal_tamed" | "disaster_lived" | "milestone"
+        );
+        for m in arr {
+            let (Some(day), Some(last_day)) = (m["day"].as_u64(), m["lastDay"].as_u64()) else { return false };
+            if !m.is_object()
+                || last_day < day
+                || !m["kind"].as_str().is_some_and(valid_kind)
+                || m["region"].as_u64().is_none_or(|r| r >= 12)
+                || m["weight"].as_u64().is_none_or(|w| !(1..=5).contains(&w))
+                || m["count"].as_u64().is_none_or(|c| !(1..=9999).contains(&c))
+            {
+                return false;
+            }
+        }
+    }
     if let Some(cb) = job.get("customBuild") {
         if job["act"] != "build"
             || !matches!(

@@ -2,16 +2,17 @@ import {validCivic} from './worldCivicSave'
 import {validAnimals} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import {validAbyss} from './worldAbyssSave'
-import {validExpansion} from './worldExpansion'
+import {brainAbyssPaths,brainActions,brainCategories,brainRuinPolicies,countDamagedPetBuilds,customDefenseBonus,customPlotMature,recordChronicle,validAiPlan,validExpansion,type BrainAbyssPath,type BrainAction,type BrainRuinPolicy,type BuildCategory,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {validScars} from './worldTerrain'
 import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
 export {worldMindSyncEnabled,setWorldMindSync} from './worldBridge'
 import {journeyInfo,validJourney} from './worldJourney'
-import {hourMs,responses,validSettings,type Settings,type Response} from './worldEventData'
+import {eventRegion,hourMs,responses,risky,validSettings,type Settings,type Response} from './worldEventData'
 import {validEvents} from './worldEventSave'
 import {eventBook,progressEvents} from './worldEvents'
 import {rules} from './worldClimate'
 import {reportText} from './worldNews'
+import {known,knowsRegion} from './worldKnowledge'
 import {foundSociety,initializeTowns,validSociety,validAttendance} from './worldSociety'
 import {validSpaces} from './worldPlaces'
 import {civilization} from './worldCivilization'
@@ -51,10 +52,9 @@ export function setWeather(on:boolean){
 }
 const saveKey=(id:string)=>channelName+':save:'+id
 const providerKey=(id:string)=>channelName+':model:'+id
-export function planner(id:string){return localStorage.getItem(providerKey(id))||''}
+export function planner(id:string){return localStorage.getItem(providerKey(id))==='off'?'':'auto'}
 export function setPlanner(id:string,provider:string){
-  if(provider)localStorage.setItem(providerKey(id),provider)
-  else localStorage.removeItem(providerKey(id))
+  localStorage.setItem(providerKey(id),!provider||provider==='off'?'off':'auto')
 }
 const owns=(obj:object,key:string)=>Object.prototype.hasOwnProperty.call(obj,key)
 function isWish(s:unknown):s is Wish{return typeof s==='string'&&owns(wishes,s)}
@@ -250,6 +250,138 @@ function tickClock(w:World,now:number,mind:ReturnType<typeof mindOf>,watching:bo
   changeRate(w,watching?c.foreground:c.background)
   return changed||elapsed>0&&!c.paused||previous!==undefined&&previous!==c.rate
 }
+const brainBatchSteps=2
+const wishDefaultFocus:Record<Wish,BrainAction[]>={
+  garden:['farm','cook'],angler:['fish','trade'],builder:['build','wood','mine'],
+  wander:['explore','mine'],friends:['visit','trade'],ranch:['feed','farm']
+}
+function petPerception(w:World){
+  const pos=w.job.route[w.job.route.length-1]??w.home
+  const region=regionOf(pos)
+  const map=civilization(w.seed)
+  const knownRegions=regions.map((_,i)=>i).filter(i=>unlocked(i,w.built)&&knowsRegion(w,i))
+  const unknownReachable=regions.map((_,i)=>i).filter(i=>unlocked(i,w.built)&&!knowsRegion(w,i)).length
+  const nearbyDamaged=countDamagedPetBuilds(w,region,pos,45)
+  const recentHeard=(w.events?.heard??[]).filter(h=>w.time-h.at<=48*hourMs).slice(0,3)
+  const riskyHeardId=recentHeard.find(h=>risky(h.kind)&&h.phase>=1&&h.phase<=3)?.id??0
+  const a=w.abyss
+  let seenNests=0,seenSurfaceNests=0,seenMonsters=0,seenSieges=0,localThreat=0,perceivedAbyss=false
+  if(a){
+    const visibleSiteIds=new Set<number>()
+    for(const st of a.sites){
+      if(!st.discovered)continue
+      if(known(w,st.p)||distance(st.p,pos)<=55){
+        visibleSiteIds.add(st.id)
+        seenNests++
+        if(st.surface)seenSurfaceNests++
+      }
+    }
+    const siteMap=new Map(a.sites.map(st=>[st.id,st]))
+    for(const g of a.groups){
+      if(g.pop<=0||g.dormantUntil>a.day||!visibleSiteIds.has(g.siteId))continue
+      const st=siteMap.get(g.siteId)!
+      const d=distance(st.p,pos)
+      if(st.surface||d<=45){
+        seenMonsters++
+        if(d<=65)localThreat+=g.pop*(1+g.tier*0.5)
+      }
+    }
+    localThreat=Math.min(1000,Math.round(localThreat))
+    for(const td of a.towns){
+      if(!td.underSiege)continue
+      const tp=map.towns[td.town]?.p
+      if(tp!==undefined&&(distance(tp,pos)<=55||(regionOf(tp)===region&&known(w,tp))))seenSieges++
+    }
+    perceivedAbyss=seenNests>0||seenMonsters>0||seenSieges>0||a.pet.ranchDestroyed||a.pet.exiled||
+      a.pet.injuryDays>0||a.pet.fallenFriends.length>0||a.pet.tamed.length>0||a.pet.missions>0||a.pet.rescued>0
+  }
+  return {pos,region,knownRegions,unknownReachable,nearbyDamaged,recentHeard,riskyHeardId,seenNests,seenSurfaceNests,seenMonsters,seenSieges,localThreat,perceivedAbyss}
+}
+function criticalSig(w:World){
+  const p=petPerception(w),a=w.abyss
+  const threatBand=p.localThreat>=40?2:p.localThreat>0?1:0
+  return `${a?.pet.ranchDestroyed?1:0}:${a?.pet.exiled?1:0}:${(a?.pet.injuryDays??0)>0?1:0}:${threatBand}:${p.seenSieges>0?1:0}:${p.riskyHeardId}`
+}
+function brainSig(w:World){
+  const p=petPerception(w)
+  return `${criticalSig(w)}|${p.region}|${p.knownRegions.length}|${p.nearbyDamaged}|${p.seenNests}|${p.recentHeard[0]?.id??0}`
+}
+function needsAiPlan(w:World,lastSig:string){
+  const plan=w.aiPlan
+  return !plan||plan.stepsLeft<=0||calendar(w).day!==plan.day||brainSig(w)!==lastSig
+}
+function selectChronicle(w:World,day:number):WorldMemory[]{
+  const list=[...(w.chronicle??[])]
+  const a=w.abyss,pet=a?.pet
+  const pushIfMissing=(kind:WorldMemory['kind'],region:number,weight:number,count=1)=>{
+    if(!list.some(e=>e.kind===kind))list.push({day:Math.max(1,day),lastDay:Math.max(1,day),kind,region,weight,count})
+  }
+  if(pet?.ranchDestroyed)pushIfMissing('home_destroyed',0,5)
+  if(pet?.exiled)pushIfMissing('exiled',regionOf(pet.campTile),5)
+  if(pet&&pet.fallenFriends.length>0)pushIfMissing('friend_lost',0,5,pet.fallenFriends.length)
+  if(pet&&pet.injuryDays>0)pushIfMissing('injured',0,4)
+  if(pet&&pet.tamed.length>0)pushIfMissing('monster_tamed',0,4,pet.tamed.length)
+  if(pet&&(pet.missions>0||pet.rescued>0))pushIfMissing('monster_fought',0,4,pet.missions+pet.rescued)
+  return list
+    .sort((x,y)=>(y.weight*10000+y.lastDay)-(x.weight*10000+x.lastDay))
+    .slice(0,10)
+}
+function brainPayload(w:World,doc:SyncDocument,provider:string){
+  const {mood,personality}=mindOf(doc),cal=calendar(w)
+  const p=petPerception(w),a=w.abyss
+  if(p.seenNests>0||p.seenMonsters>0||p.seenSieges>0)recordChronicle(w,cal.day,'monster_seen',p.region,4)
+  const homeHere=p.region===0
+  const basePlots=homeHere?w.beds.filter(b=>!b.untilled).length:0
+  const baseMature=homeHere?w.beds.filter(b=>!b.untilled&&b.planted>0&&b.watered>=2).length:0
+  const localCustomPlots=(w.customPlots??[]).filter(b=>regionOf(b.p)===p.region)
+  const localCustomMature=localCustomPlots.filter(b=>customPlotMature(w,b,dayLength)).length
+  const chronicle=selectChronicle(w,cal.day)
+  const monsterMats=a?a.pet.materials.chitin+a.pet.materials.core+a.pet.materials.spore+a.pet.materials.ectoplasm:0
+  const knownRanchDamage=homeHere||!!a?.pet.ranchDestroyed||!!a?.pet.exiled||(a?a.pet.ranchIntegrity<100:false)
+  return {
+    provider,mood:Math.round(mood),personality,
+    buildings:w.built.length+(w.customBuilds?.length??0),harvest:w.harvest,depth:w.depth,
+    fish:w.bag.fish,friends:w.friends.reduce((sum,n)=>sum+n,0),
+    energy:Math.round(w.energy),day:cal.day,hour:Math.floor(cal.hour),season:cal.season,sky:cal.sky,
+    region:p.region,knownRegions:p.knownRegions,unknownReachable:p.unknownReachable,
+    wood:w.bag.wood,stone:w.bag.stone,ore:w.bag.ore,iron:w.bag.iron,fruit:w.bag.fruit,coin:w.bag.coin,
+    nearbyPlots:basePlots+localCustomPlots.length,nearbyMature:baseMature+localCustomMature,
+    nearbyDamaged:p.nearbyDamaged,customBuilds:w.customBuilds?.length??0,
+    wish:w.wish,act:w.job.act,chronicle,
+    ...(w.aiPlan?{prevWish:w.aiPlan.wish,prevFocus:w.aiPlan.focus}:{}),
+    heard:p.recentHeard.map(h=>({kind:h.kind,phase:h.phase,region:eventRegion(h.p),via:h.via,trust:h.trust})),
+    ...(a&&p.perceivedAbyss?{
+      seenNests:p.seenNests,seenSurfaceNests:p.seenSurfaceNests,seenMonsters:p.seenMonsters,
+      seenSieges:p.seenSieges,localThreat:p.localThreat,abyssPath:a.pet.path,
+      ranchDefense:a.pet.ranchDefense+customDefenseBonus(w),
+      ...(knownRanchDamage?{ranchIntegrity:a.pet.ranchIntegrity}:{}),
+      ranchDestroyed:a.pet.ranchDestroyed,exiled:a.pet.exiled,injuryDays:a.pet.injuryDays,
+      grief:a.pet.grief,fallenFriends:a.pet.fallenFriends.length,
+      missions:a.pet.missions,rescued:a.pet.rescued,tamedMonsters:a.pet.tamed.length,monsterMats
+    }:{})
+  }
+}
+function normalizeAiPlan(raw:unknown,w:World):WorldBrainPlan|undefined{
+  const obj=typeof raw==='string'?{wish:raw}:raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:undefined
+  if(!obj)return
+  const wish=obj.wish??obj.reply
+  if(!isWish(wish))return
+  const rawFocus=Array.isArray(obj.focus)?obj.focus.filter((a):a is BrainAction=>typeof a==='string'&&(brainActions as readonly string[]).includes(a)):[]
+  const focus=[...new Set(rawFocus)].slice(0,3)
+  if(!focus.length)focus.push(...wishDefaultFocus[wish])
+  const perception=petPerception(w)
+  const region=typeof obj.region==='number'&&Number.isSafeInteger(obj.region)&&obj.region>=0&&obj.region<regions.length&&unlocked(obj.region,w.built)&&knowsRegion(w,obj.region)?obj.region:undefined
+  const buildFocus=typeof obj.buildFocus==='string'&&(brainCategories as readonly string[]).includes(obj.buildFocus)?obj.buildFocus as BuildCategory:undefined
+  const ruinPolicy=typeof obj.ruinPolicy==='string'&&(brainRuinPolicies as readonly string[]).includes(obj.ruinPolicy)?obj.ruinPolicy as BrainRuinPolicy:undefined
+  const abyssPath=perception.perceivedAbyss&&typeof obj.abyssPath==='string'&&(brainAbyssPaths as readonly string[]).includes(obj.abyssPath)?obj.abyssPath as BrainAbyssPath:undefined
+  const thought=typeof obj.thought==='string'?obj.thought.replace(/[\r\n]/g,'').trim().slice(0,60):''
+  const plan:WorldBrainPlan={
+    day:calendar(w).day,at:w.time,wish,focus,thought,stepsLeft:brainBatchSteps,
+    ...(region!==undefined?{region}:{}),...(buildFocus?{buildFocus}:{}),
+    ...(ruinPolicy?{ruinPolicy}:{}),...(abyssPath?{abyssPath}:{})
+  }
+  return validAiPlan(plan)?plan:undefined
+}
 export function worldLife(receive?:(view:SyncView)=>void){
   const readWeather=weatherReader()
   let id='',w:World|undefined,notice='',model='',pending=false,closed=false,news=''
@@ -257,6 +389,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
   let saving:Promise<void>|undefined,view:SyncView|null|undefined,lastDoc:SyncDocument|undefined
   let latest:Snapshot|undefined,channel:ReturnType<typeof watchChannel>|undefined
   let currentMind:ReturnType<typeof mindOf>|undefined,lastSave=0,lastReport=0,urgent=false
+  let retryAfter=0,lastBrainSig=''
   let replay:World|undefined,catchupBase:WorldSnapshot|undefined,bridgeState:BridgeState|undefined
   function catchUp(original:World,now:number,mind:ReturnType<typeof mindOf>){
     const c=original.clock,elapsed=now-(c?.realAt??original.stamp)
@@ -287,7 +420,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
     const next=role(view,now),key=view?.world?.token??''
     if(doc.petId===id&&mode===next&&key===token&&w)return false
     id=doc.petId;mode=next;token=key;w=undefined;notice='';model='';news='';dirty=false;queuedSync=[];syncingMind=undefined
-    lastSave=lastReport=0;urgent=false;replay=undefined;catchupBase=undefined;lastDoc=doc
+    lastSave=lastReport=0;urgent=false;retryAfter=0;lastBrainSig='';replay=undefined;catchupBase=undefined;lastDoc=doc
     bridgeState=loadBridgeState(id,now)
     if(view?.world){
       w=parseWorld(JSON.stringify(view.world.data))
@@ -352,19 +485,36 @@ export function worldLife(receive?:(view:SyncView)=>void){
   }
   async function plan(current:World,{doc,provider}:Input){
     pending=true
-    model='正在想明天的计划'
+    model='AI 深度思考中'
+    const snapDay=calendar(current).day
+    const snapCritical=criticalSig(current)
+    lastBrainSig=brainSig(current)
     try{
-      const {mood,personality}=mindOf(doc)
-      const answer=await invoke<string>('companion_chat',{action:'worldPlan',payload:{
-        provider,mood:Math.round(mood),personality,buildings:current.built.length,harvest:current.harvest,
-        depth:current.depth,fish:current.bag.fish,friends:current.friends.reduce((sum,n)=>sum+n,0)}})
+      const answer=await invoke<unknown>('companion_chat',{action:'worldPlan',payload:brainPayload(current,doc,provider)})
       if(closed||current!==w||mode==='owner'&&role(view,Date.now())!=='owner')return
-      if(planner(id)!==provider){model='';return}
-      if(!isWish(answer))throw Error()
-      current.planned=answer
+      if(!planner(id)){model='';return}
+      if(criticalSig(current)!==snapCritical||Math.abs(calendar(current).day-snapDay)>2){
+        lastBrainSig='';model='';return
+      }
+      const nextPlan=normalizeAiPlan(answer,current)
+      if(!nextPlan)throw Error()
+      current.aiPlan=nextPlan
+      current.wish=nextPlan.wish
+      current.planned=nextPlan.wish
+      if(nextPlan.thought){
+        const entryText='「思考」'+nextPlan.thought
+        if(current.journal[0]?.text!==entryText){
+          current.journal.unshift({at:current.time,text:entryText,important:false})
+          if(current.journal.length>80)current.journal.length=80
+        }
+      }
+      retryAfter=0
       model=''
       persist()
-    }catch{if(current===w)model='模型暂不可用，按性格自主生活'}
+    }catch{
+      retryAfter=Date.now()+20000
+      if(current===w)model='AI 暂不可用，规则接管中'
+    }
     finally{pending=false}
   }
   function announce(doc:SyncDocument,now=Date.now()){
@@ -435,8 +585,8 @@ export function worldLife(receive?:(view:SyncView)=>void){
         news=reportText(report)
         lastReport=now
       }
-      const enabled=input.native&&provider&&planner(id)===provider
-      const due=!w.clock?.paused&&enabled&&input.allowModel&&!pending&&!w.planned&&now-w.modelAt>=3600000
+      const enabled=!!(input.native&&provider&&planner(id))
+      const due=!w.clock?.paused&&enabled&&input.allowModel&&!pending&&now>=retryAfter&&needsAiPlan(w,lastBrainSig)
       const syncItems=input.native&&bridgeState
         ?collectWorldSyncItems(snapBefore,w,bridgeState,now,{first,afterCatchup,enabled:worldMindSyncEnabled(),doc,emit:!queuedSync.length&&!syncingMind})
         :[]
@@ -456,7 +606,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
       }
       latest={...info,world:w,canSuggest:true,frozen:w.clock?.paused,notice,weatherStatus,
         storage:mode==='owner'?(saving||view?.worldPending?'待同步':'世界版本 '+view?.world?.revision):'本机存档',
-        model:w.planned?'明日计划 · '+wishes[w.planned]:enabled?model||'模型规划已开启':'本地自主决策'}
+        model:model||(w.aiPlan?'AI 深度大脑 · '+wishes[w.aiPlan.wish]:enabled?'AI 深度大脑就绪':'本地自主决策')}
     }catch(e){
       latest={name:'企鹅',notice:e instanceof Error?e.message:'无法读取本机小世界。',model:'',mood:0,still:true}
     }

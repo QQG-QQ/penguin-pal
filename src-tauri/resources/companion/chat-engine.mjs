@@ -171,8 +171,29 @@ function requireTranscript(request){
   if(!request.subtitles?.trim())throw Error('当前模型需要字幕或清晰语音，本段未计入进度')
 }
 function worldInput(request){
-  return {system:'只选择一项心愿。仅返回含 reply 的 JSON 对象，不使用任何工具。',input:request.prompt,
-    schema:object({reply:{...string,enum:['garden','angler','builder','wander','friends','ranch']}})}
+  return {
+    system:'你是风屿大陆小世界的桌宠决策大脑。只能基于企鹅自身身处位置、长期亲身经历记忆、上一轮打算、亲眼所见与听闻的有限信息做连贯自主决策，绝不能假设未探明区域或未听说的远处局势，也不能遗忘此前亲历过的重大事件；仅返回符合结构的 JSON 对象，不使用任何工具。',
+    input:request.prompt,
+    schema:object({
+      reply:{...string,enum:['garden','angler','builder','wander','friends','ranch']},
+      focus:{type:'array',items:{...string,enum:['farm','fish','mine','wood','forage','build','cook','feed','craft','explore','visit','trade','rest','decorate']}},
+      region:{type:'integer'},
+      buildFocus:{...string,enum:['auto','home','farm','craft','trade','culture','defense','medical']},
+      ruinPolicy:{...string,enum:['auto','repair','repurpose','demolish']},
+      abyssPath:{...string,enum:['auto','ranch','adventurer','crafter','defender','tamer','refugee','diplomat']},
+      thought:string
+    })
+  }
+}
+function worldOutput(output){
+  const out={reply:output?.reply}
+  if(Array.isArray(output?.focus))out.focus=output.focus
+  if(Number.isInteger(output?.region))out.region=output.region
+  if(typeof output?.buildFocus==='string')out.buildFocus=output.buildFocus
+  if(typeof output?.ruinPolicy==='string')out.ruinPolicy=output.ruinPolicy
+  if(typeof output?.abyssPath==='string')out.abyssPath=output.abyssPath
+  if(typeof output?.thought==='string')out.thought=output.thought
+  return out
 }
 export async function run(request,{factory}={}){
   const world=request.action==='worldPlan'?worldInput(request):null
@@ -286,7 +307,7 @@ let extra='\n图片表达：根据 context.visual、当前 mood/personality 和�
       await rpc.request('turn/start',{threadId:thread.id,approvalPolicy:'never',sandboxPolicy:{type:'readOnly',networkAccess:false},outputSchema:view?.schema||planning?.schema||resultSchema,input:[{type:'text',text:input},...(view?.vision?[{type:'image',url:'data:image/jpeg;base64,'+request.image}]:[])]})
       await completed
       let output;try{output=JSON.parse(replies.at(-1)??'')}catch{throw Error('模型没有返回有效的陪伴数据')}
-      if(world)return {reply:output.reply}
+      if(world)return worldOutput(output)
       if(view)return viewingResult(request,view.vision,output)
       if(agent)return adapter.normalize(output,planning.choices,model)
       const validated=validateResult(output,sources,request.action==='reply'&&request.learnExperiences===true)
@@ -338,7 +359,7 @@ async function deepseek(request,instruction,extra,transcript){
       const sourceText=/(原话|quote|依据)/i.test(lastError)?'\n各条 source 原文（quote 必须逐字复制其中连续片段）：'+sources.map(x=>x.id+' => '+String(x.text??x.content??'').slice(0,200)).join('\n'):''
       messages.push({role:'user',content:'上一次输出没有通过校验：'+(lastError||'格式不符合要求')+'。上一次输出片段：'+last.slice(0,600)+sourceText+'\n请只返回符合要求的单个 JSON 对象，quote 必须逐字复制原话；输出要精简。'})
     }
-    const body={model,temperature:attempt?0.1:0.4,max_tokens:budget,response_format:{type:'json_object'},messages}
+    const body={model,temperature:attempt?0.1:0.4,max_tokens:request.action==='worldPlan'?320:budget,response_format:{type:'json_object'},messages}
     let response
     for(let attemptHttp=0;;attemptHttp++){
       response=await fetch(base+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key},body:JSON.stringify(body),signal:AbortSignal.timeout(120000)})
@@ -352,7 +373,7 @@ async function deepseek(request,instruction,extra,transcript){
     last=choice?.message?.content??''
     if(!last.trim()){lastError='返回内容为空（finish_reason='+(choice?.finish_reason??'unknown')+'，可能被截断）';if(choice?.finish_reason==='length')budget=6144;continue}
     try{
-      if(request.action==='worldPlan')return {reply:JSON.parse(last).reply}
+      if(request.action==='worldPlan')return worldOutput(JSON.parse(last))
       if(transcript)return viewingResult(request,false,JSON.parse(last))
       const validated=validateResult(JSON.parse(last),sources,request.action==='reply'&&request.learnExperiences===true)
       if(request.action==='analysis'&&(validated.analyses.length!==sources.length||sources.some(x=>!validated.analyses.some(a=>a.sourceId===x.id))))throw Error('这批对话未完整整理，已保留待重试')
@@ -404,11 +425,11 @@ async function ollama(request,instruction,extra){
     const {system,input,schema}=worldInput(request)
     const messages=[{role:'user',content:system+'\n'+input}]
     const res=await localRequest(baseUrl+'/api/chat',{model,messages,stream:false,think:false,
-      format:schema,keep_alive:keepAlive,options:{num_predict:96,num_ctx:Math.min(policy.models?.[model]?.window||4096,4096)}},60000,request.provider)
+      format:schema,keep_alive:keepAlive,options:{num_predict:220,num_ctx:Math.min(policy.models?.[model]?.window||4096,4096)}},60000,request.provider)
     if(!res.ok)throw Error('本机模型规划不可用')
     const result=await res.json()
     request.meter?.(result)
-    return {reply:JSON.parse(result.message.content).reply}
+    return worldOutput(JSON.parse(result.message.content))
   }
   if(request.action==='biliImpression'){
     if(strata)throw Error('观影只允许本机 Ollama')

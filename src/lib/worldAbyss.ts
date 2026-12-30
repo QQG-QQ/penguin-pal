@@ -1,6 +1,6 @@
 import type {World} from './companionWorld'
 import {civilization,type Network} from './worldCivilization'
-import {customDefenseBonus,damageNearbyStructures} from './worldExpansion'
+import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
 import {adjust,contract,firm,office,record,stock,transfer} from './worldLedger'
 import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMap'
@@ -865,9 +865,10 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
   return fallenFriendKeys
 }
 
-function choosePetPath(a:AbyssState,seed:number,homeThreat:number):PetPath{
+function choosePetPath(a:AbyssState,seed:number,homeThreat:number,preferred?:PetPath):PetPath{
   const pet=a.pet
   if(pet.ranchDestroyed||pet.exiled)return 'refugee'
+  if(preferred&&preferred!=='refugee')return preferred
   if(homeThreat>=45&&pet.ranchDefense<40)return 'ranch'
   const hasDiplomatic=a.groups.some(g=>g.traits.includes('diplomatic')&&g.pop>0)
   if(hasDiplomatic&&rng(seed,a.day,401)<0.22)return 'diplomat'
@@ -879,7 +880,7 @@ function choosePetPath(a:AbyssState,seed:number,homeThreat:number):PetPath{
   return pool[Math.floor(rng(seed,a.day,421)*pool.length)]
 }
 
-type ExpansionHost=Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'>
+type ExpansionHost=Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'aiPlan'|'chronicle'>
 
 function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number,fallenFriends:number[],host?:ExpansionHost){
   const pet=a.pet,day=a.day
@@ -889,6 +890,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         pet.fallenFriends.push(key)
         pet.grief=clamp(pet.grief+18,0,100)
         addLog(a,day,`熟识的伙伴 ${personName(key)} 在灾变中离世，桌宠深受触动。`,true)
+        if(host)recordChronicle(host,day,'friend_lost',regionOf(home),5)
       }
     }
   }else if(pet.grief>0){
@@ -910,8 +912,9 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
   })
   const homeThreat=homeHostiles.reduce((n,g)=>n+groupPower(g)*0.22,0)
 
-  if(day-pet.lastPathDay>=5||pet.ranchDestroyed){
-    const nextPath=choosePetPath(a,seed,homeThreat)
+  const preferredPath=host?.aiPlan?.abyssPath
+  if(day-pet.lastPathDay>=5||pet.ranchDestroyed||(preferredPath&&preferredPath!=='refugee'&&preferredPath!==pet.path&&!pet.exiled)){
+    const nextPath=choosePetPath(a,seed,homeThreat,preferredPath)
     if(nextPath!==pet.path){
       pet.path=nextPath;pet.lastPathDay=day
       addLog(a,day,`桌宠选择了新的生活方式：「${petPathNames[nextPath]}」。`,false,anchor)
@@ -936,6 +939,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       if(host){
         const hits=damageNearbyStructures(host as World,anchor,48,dmg*2.2)
         for(const msg of hits.slice(0,2))addLog(a,day,`怪物袭击波及家园：${msg}。`,true,anchor)
+        if(hits.length)recordChronicle(host,day,'home_damaged',regionOf(anchor),4)
       }
       if(pet.ranchIntegrity===0){
         pet.ranchDestroyed=true
@@ -945,6 +949,11 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         pet.campTile=safeTown?map.towns[safeTown.town].p:map.towns[0].p
         pet.path='refugee'
         addLog(a,day,'牧场防线在怪物袭击中被摧毁！桌宠负伤陷入休养，被迫流亡寻找安全避难处。',true,anchor)
+        if(host){
+          recordChronicle(host,day,'home_destroyed',regionOf(anchor),5)
+          recordChronicle(host,day,'exiled',regionOf(pet.campTile),5)
+          recordChronicle(host,day,'injured',regionOf(anchor),4)
+        }
         return
       }
     }
@@ -961,6 +970,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         if(pet.ranchIntegrity>=60){
           pet.ranchDestroyed=false;pet.exiled=false;pet.campTile=home;pet.path='ranch'
           addLog(a,day,'周边威胁缓和，桌宠重返故土并初步重建起牧场防线。',true,home)
+          if(host)recordChronicle(host,day,'home_rebuilt',regionOf(home),5)
         }
       }
       break
@@ -975,6 +985,9 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         if(target.tier>=3&&rng(seed,day,509)<0.18){
           pet.injuryDays=3
           addLog(a,day,`桌宠在探索地下城时遭遇高阶${target.name}，负伤撤回休养。`,true,siteMap.get(target.siteId)?.p)
+          if(host)recordChronicle(host,day,'injured',regionOf(siteMap.get(target.siteId)?.p??home),4)
+        }else if(host&&pet.missions%3===1){
+          recordChronicle(host,day,'monster_fought',regionOf(siteMap.get(target.siteId)?.p??home),4)
         }
       }
       break
@@ -994,6 +1007,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         town.wall=clamp(town.wall+3,0,120)
         town.relief=clamp(town.relief+3,0,40)
         pet.rescued++
+        if(host&&pet.rescued%3===1)recordChronicle(host,day,'monster_fought',regionOf(map.towns[town.town].p),4)
       }
       break
     }
@@ -1005,6 +1019,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
           const nick=clades[candidate.clade].name.slice(0,2)+'幼崽#'+id
           pet.tamed.push({id,clade:candidate.clade,name:nick,bond:20,tamedDay:day,...(candidate.traits[0]?{trait:candidate.traits[0]}:{})})
           addLog(a,day,`桌宠在野外安抚并收养了一只温顺的${nick}。`,true,siteMap.get(candidate.siteId)?.p)
+          if(host)recordChronicle(host,day,'monster_tamed',regionOf(siteMap.get(candidate.siteId)?.p??home),4)
         }
       }
       for(const t of pet.tamed)t.bond=clamp(t.bond+1,0,100)

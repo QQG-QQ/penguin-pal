@@ -1,8 +1,8 @@
 import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack} from './worldJourney'
-import {feedRanchAnimals,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook} from './worldAnimals'
+import {autoSelectMount,feedRanchAnimals,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
-import {buildDisplayName,customBlueprints,customPlotMature,demolishCustomBuild,demolishLandmark,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod} from './worldExpansion'
+import {buildDisplayName,customBlueprints,customPlotMature,demolishCustomBuild,demolishLandmark,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
@@ -72,6 +72,8 @@ export interface World {
   customPlots?:CustomPlot[]
   customBuilds?:CustomBuild[]
   landmarkMods?:Record<string,LandmarkMod>
+  aiPlan?:WorldBrainPlan
+  chronicle?:WorldMemory[]
   version:1|2|3;mapWidth?:number;seed:number;rng:number;time:number;stamp:number;energy:number;feeling:number
   events?:EventBook;spaces?:Spaces;surveys?:number;tracks?:number[];wild?:string[];society:Society
   lands:Land[];trip?:Trip;nextTrip:number;nextBuild:number
@@ -338,7 +340,8 @@ function choices(w:World,m:Mind){
   for(const a of Object.keys(weights) as Action[]){
     if(!weights[a])continue
     const bias=1+w.affinity[a]*.08
-    weights[a]*=bias*(goals[w.wish].includes(a)?3:1)*(w.job.act===a?.18:1)
+    const aiBoost=w.aiPlan?.focus.includes(a as never)?2.4:1
+    weights[a]*=bias*aiBoost*(goals[w.wish].includes(a)?3:1)*(w.job.act===a?.18:1)
   }
   return weights
 }
@@ -357,12 +360,17 @@ function wakeTime(w:World,m:Mind){
 }
 function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|undefined{
   const alert=!!w.abyss?.towns.some(t=>t.alert>=40||t.underSiege)
+  const policy=w.aiPlan?.ruinPolicy,buildFocus=w.aiPlan?.buildFocus
   const list=w.customBuilds??[]
   const seedKey=w.seed+(w.morningDay??0)*13+list.length*31
   const n0=noise(seedKey,911),n1=noise(seedKey,919),n2=noise(seedKey,929)
   const broken=list.find(b=>b.hp<100)
   if(broken){
-    if(broken.hp===0&&n0<.24)return {job:{op:'demolish',id:broken.id,p:broken.p},cost:{},title:'拆除废墟'+broken.name}
+    if(broken.hp===0&&(policy==='demolish'||!policy&&n0<.24))return {job:{op:'demolish',id:broken.id,p:broken.p},cost:{},title:'拆除废墟'+broken.name}
+    if(broken.hp===0&&policy==='repurpose'){
+      const bp=pickPetBlueprintIndex(w,regionOf(broken.p),alert,n2,broken.kind,buildFocus)
+      return {job:{op:'repurpose',id:broken.id,bp,p:broken.p},cost:{wood:4,stone:6},title:'改建'+broken.name+'为'+customBlueprints[bp].name}
+    }
     return {job:{op:'repair',id:broken.id,p:broken.p},cost:{wood:3,stone:2},title:(broken.hp===0?'重建':'修复')+broken.name}
   }
   if(w.landmarkMods){
@@ -373,7 +381,12 @@ function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|u
     if(key){
       const m=w.landmarkMods[key]
       const title=m.name??projects[key as Project][0]
-      if(m.hp===0&&key!=='house'&&n0<.2)return {job:{op:'demolishLandmark',landmark:key,p:projectLocation(w,key)},cost:{},title:'拆除废墟'+title}
+      if(m.hp===0&&key!=='house'&&(policy==='demolish'||!policy&&n0<.2))return {job:{op:'demolishLandmark',landmark:key,p:projectLocation(w,key)},cost:{},title:'拆除废墟'+title}
+      if(m.hp===0&&key!=='house'&&policy==='repurpose'){
+        const p=projectLocation(w,key)
+        const bp=pickPetBlueprintIndex(w,regionOf(p),alert,n2,m.kind,buildFocus)
+        return {job:{op:'repurposeLandmark',landmark:key,bp,p},cost:{wood:4,stone:6},title:'改建'+title+'为'+customBlueprints[bp].name}
+      }
       return {job:{op:'repairLandmark',landmark:key,p:projectLocation(w,key)},cost:{wood:3,stone:2},title:(m.hp===0?'重建':'修复')+title}
     }
   }
@@ -386,7 +399,7 @@ function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|u
       ?intact.find(b=>customBlueprints.find(bp=>bp.kind===b.kind)?.category!=='defense')
       :intact.find(b=>customBlueprints.find(bp=>bp.kind===b.kind)?.category==='defense')??intact[Math.floor(n1*intact.length)]
     if(target){
-      const bp=pickPetBlueprintIndex(w,regionOf(target.p),alert,n2,target.kind)
+      const bp=pickPetBlueprintIndex(w,regionOf(target.p),alert,n2,target.kind,buildFocus)
       return {job:{op:'repurpose',id:target.id,bp,p:target.p},cost:{wood:4,stone:6},title:'改建'+target.name+'为'+customBlueprints[bp].name}
     }
   }
@@ -402,12 +415,12 @@ function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|u
     const lm=w.built.find(k=>k!=='house'&&k!=='pier'&&k!=='bridge'&&!w.landmarkMods?.[k]?.demolished&&!w.landmarkMods?.[k]?.kind)
     if(lm){
       const p=projectLocation(w,lm)
-      const bp=pickPetBlueprintIndex(w,regionOf(p),true,n2)
+      const bp=pickPetBlueprintIndex(w,regionOf(p),true,n2,undefined,buildFocus)
       return {job:{op:'repurposeLandmark',landmark:lm,bp,p},cost:{wood:4,stone:6},title:'改建'+projects[lm][0]+'为'+customBlueprints[bp].name}
     }
   }
   const anchor=destination(w)
-  const bp=pickPetBlueprintIndex(w,regionOf(anchor),alert,n2)
+  const bp=pickPetBlueprintIndex(w,regionOf(anchor),alert,n2,undefined,buildFocus)
   const spec=customBlueprints[bp]
   if(missing(w,spec.cost))return
   const p=findOpenBuildTile(w,anchor)
@@ -476,8 +489,9 @@ function chooseRegion(w:World,m:Mind,act:Action){
   const {sky,hour}=calendar(w),here=regionOf(destination(w))
   if(act==='rest'&&here)return here
   if(!['fish','wood','forage','explore','mine','visit','trade'].includes(act)||w.energy<24||sky===5||hour>21.85)return 0
+  const aiRegion=w.aiPlan?.region
   const chance=act==='explore'?.76:goals[w.wish].includes(act)?.36:.18
-  const desire=chance*(.35+w.energy/100)*(m.personality==='playful'?1.35:1)*(rains(sky)?.45:1)
+  const desire=chance*(.35+w.energy/100)*(m.personality==='playful'?1.35:1)*(rains(sky)?.45:1)+(aiRegion&&aiRegion!==here&&unlocked(aiRegion,w.built)?.25:0)
   if(roll(w)>desire+(here?.28:0))return 0
   const net=civilization(w.seed)
   const weights=regions.map(({center},i)=>{
@@ -488,6 +502,7 @@ function chooseRegion(w:World,m:Mind,act:Action){
     let weight=land.visits?1:3
     if(i===here)weight*=5
     else if(w.time-land.last<3600000)weight*=.25
+    if(aiRegion===i)weight*=4
     if(!town&&(m.personality==='quiet'||w.wish==='wander'||m.stress>40))weight*=2
     if(town&&(m.personality==='warm'||w.wish==='friends'))weight*=2
     if(act==='wood'&&w.time-land.cut<dayLength)weight*=.15
@@ -545,6 +560,13 @@ function eventPlan(w:World,m:Mind):Job|undefined{
   if(social)choices.push('社交')
   if(choices.includes('帮忙')&&m.personality==='gentle')choices.push('帮忙')
   if(tip&&choices.includes(tip))choices.push(tip,tip)
+  const ai=w.aiPlan
+  if(ai){
+    if((ai.abyssPath==='defender'||ai.focus.includes('build'))&&choices.includes('帮忙'))choices.push('帮忙','帮忙')
+    if(ai.focus.includes('explore')&&choices.includes('调查'))choices.push('调查','调查')
+    if(ai.focus.includes('visit')&&choices.includes('社交'))choices.push('社交','社交')
+    if(ai.focus.includes('rest')&&choices.includes('避险'))choices.push('避险','避险')
+  }
   const response=pick(w,choices)
   let target=h.p
   if(danger){
@@ -615,6 +637,7 @@ function decide(w:World,m:Mind):Job{
       thought:'前面的山路不好走，在这里歇一歇。'}
   }
   const start=w.time
+  if(route.length>20)autoSelectMount(w,region,calendar(w).sky)
   const air=surveyId===undefined?undefined:surveyPoint(surveyId)
   const flight=air?Math.ceil(Math.hypot(air.x-xOf(from),air.y-yOf(from))*rules.travel.ruralMetres*3*3600/rules.travel.balloonKph):0
   const march=planWalk(w,route,flight)
@@ -837,6 +860,7 @@ function finishEvent(w:World){
     w.affinity.explore=Math.min(7,w.affinity.explore+.25)
   }
   w.feeling=Math.max(-15,Math.min(15,w.feeling+(risky(e.kind)?-1:1)))
+  if(risky(e.kind))recordChronicle(w,calendar(w).day,'disaster_lived',regionOf(destination(w)),4)
   return '「'+name+'」 · '+(response==='避险'?'走到了安全地带。':response==='帮忙'?'搭了把手。':response==='社交'?'在附近等了一会儿。':'花了一点时间'+response+'。')
 }
 function finishCustomBuild(w:World,job:CustomBuildJob){
@@ -846,6 +870,7 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
     if(!pay(w,{wood:3,stone:2}))return '修复材料不够，先放一放。'
     const wasRuined=b.hp===0
     repairCustomBuild(w,b.id)
+    recordChronicle(w,calendar(w).day,'home_rebuilt',regionOf(b.p),wasRuined?4:3)
     return (wasRuined?'从废墟重建好了':'修缮好了')+b.name+'！'
   }
   if(job.op==='repairLandmark'&&job.landmark){
@@ -855,6 +880,7 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
     const wasRuined=m.hp===0||!!m.demolished
     const name=m.name??projects[job.landmark as Project]?.[0]??job.landmark
     repairLandmark(w,job.landmark)
+    recordChronicle(w,calendar(w).day,'home_rebuilt',regionOf(job.p),wasRuined?4:3)
     return (wasRuined?'从废墟重建好了':'修缮好了')+name+'！'
   }
   if(job.op==='repurposeLandmark'&&job.landmark&&job.bp!==undefined){
@@ -914,6 +940,7 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
     const name=buildDisplayName(spec,job.p)
     w.customBuilds.push({id:nextCustomBuildId(w),kind:spec.kind,name,p:job.p,level:1,at:w.time,hp:100})
     w.nextBuild=w.time+3*3600000
+    recordChronicle(w,calendar(w).day,'home_built',regionOf(job.p),3)
     return '新建好了「'+name+'」！'
   }
   return '材料不够，先放一放。'
@@ -994,7 +1021,10 @@ function afterArrival(w:World,m:Mind,offline:boolean):Job{
 function complete(w:World,m:Mind,offline:boolean){
   const {act}=w.job,builds=w.built.length
   const area=regionOf(destination(w)),land=w.lands[area]
-  if(!land.visits&&!w.job.march)note(w,'第一次到达'+regions[area].name+'，在地图上留下了足迹。',true)
+  if(!land.visits&&!w.job.march){
+    note(w,'第一次到达'+regions[area].name+'，在地图上留下了足迹。',true)
+    recordChronicle(w,calendar(w).day,'region_first',area,3)
+  }
   land.visits++;land.last=w.time
   if(w.job.arrival){
     note(w,'抵达'+(civilization(w.seed).towns.find(t=>t.p===destination(w))?.name??regions[area].name)+'，先在车站看看方向。')
@@ -1007,6 +1037,11 @@ function complete(w:World,m:Mind,offline:boolean){
   if(!w.job.eventId&&!w.job.stay&&act!=='mine'&&area&&nearTown(civilization(w.seed),destination(w))>=0&&['forage','mine','fish'].includes(act)&&roll(w)<.35)collect(w,regions[area].special)
   const text=finish(w)
   const win=w.built.length>builds,miss=act==='fish'&&w.failedFish>0
+  const dayNow=calendar(w).day
+  if(win)recordChronicle(w,dayNow,'home_built',area,3)
+  if(text.includes('成了我的新坐骑')||text.includes('决定跟着我一起生活'))recordChronicle(w,dayNow,'animal_tamed',area,3)
+  if(act==='visit'&&w.friends.some(n=>n===5||n===15))recordChronicle(w,dayNow,'friend_bond',area,3)
+  if((act==='farm'&&w.harvest>0&&w.harvest%15===0)||(act==='mine'&&w.depth>0&&w.depth%15===0))recordChronicle(w,dayNow,'milestone',area,2)
   const resource=['fish','mine','wood','forage'].indexOf(act)
   const empty=resource>=0&&basinAt(w.society,destination(w))?.reserves[resource]===0
   const delta=miss?-2:win?4:goals[w.wish].includes(act)?1:0
@@ -1015,6 +1050,7 @@ function complete(w:World,m:Mind,offline:boolean){
   w.affinity[act]=Math.min(7,Math.max(-6,w.affinity[act]+learned))
   w.energy=Math.max(0,Math.min(100,w.energy-(['sleep','rest','cook'].includes(act)?0:['wood','mine','build'].includes(act)?13:6)))
   note(w,(!w.job.survey&&area?regions[area].name+' · ':'')+text,win)
+  if(!offline&&w.aiPlan&&w.aiPlan.stepsLeft>0)w.aiPlan.stepsLeft--
   if(act==='sleep')morning(w,m)
   w.job=afterArrival(w,m,offline)
 }

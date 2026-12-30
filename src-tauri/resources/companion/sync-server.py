@@ -1206,6 +1206,42 @@ def validate_world(data, previous):
                     or "level" in m and (type(m["level"]) is not int or not 1 <= m["level"] < 2**53)
                     or "demolished" in m and m["demolished"] is not True):
                 raise ValueError("invalid landmark mod")
+    if "aiPlan" in data:
+        p = data["aiPlan"]
+        valid_focus = {"farm", "fish", "mine", "wood", "forage", "build", "cook", "feed", "craft", "explore", "visit", "trade", "rest", "decorate"}
+        focus = p.get("focus") if isinstance(p, dict) else None
+        if (not isinstance(p, dict)
+                or type(p.get("day")) is not int or p["day"] < 0
+                or type(p.get("at")) is not int or not 0 <= p["at"] < 8640000000000000
+                or type(p.get("stepsLeft")) is not int or not 0 <= p["stepsLeft"] <= 8
+                or p.get("wish") not in ("garden", "angler", "builder", "wander", "friends", "ranch")
+                or not isinstance(focus, list) or not 1 <= len(focus) <= 3
+                or len(set(focus)) != len(focus) or any(a not in valid_focus for a in focus)
+                or "region" in p and (type(p["region"]) is not int or not 0 <= p["region"] < 12)
+                or "buildFocus" in p and p["buildFocus"] not in ("home", "farm", "craft", "trade", "culture", "defense", "medical")
+                or "ruinPolicy" in p and p["ruinPolicy"] not in ("repair", "repurpose", "demolish")
+                or "abyssPath" in p and p["abyssPath"] not in ("ranch", "adventurer", "crafter", "defender", "tamer", "refugee", "diplomat")
+                or not isinstance(p.get("thought"), str) or len(p["thought"].encode("utf-16-le")) > 120
+                or "\r" in p["thought"] or "\n" in p["thought"]):
+            raise ValueError("invalid ai plan")
+    if "chronicle" in data:
+        chron = data["chronicle"]
+        valid_kinds = {
+            "home_built", "home_damaged", "home_destroyed", "home_rebuilt", "exiled", "injured",
+            "friend_lost", "friend_bond", "region_first", "monster_seen", "monster_fought",
+            "monster_tamed", "animal_tamed", "disaster_lived", "milestone"
+        }
+        if not isinstance(chron, list) or len(chron) > 48:
+            raise ValueError("invalid chronicle")
+        for m in chron:
+            if (not isinstance(m, dict)
+                    or type(m.get("day")) is not int or m["day"] < 0
+                    or type(m.get("lastDay")) is not int or m["lastDay"] < m["day"]
+                    or m.get("kind") not in valid_kinds
+                    or type(m.get("region")) is not int or not 0 <= m["region"] < 12
+                    or type(m.get("weight")) is not int or not 1 <= m["weight"] <= 5
+                    or type(m.get("count")) is not int or not 1 <= m["count"] <= 9999):
+                raise ValueError("invalid chronicle entry")
     job = data["job"]
     if "customTile" in job and (job.get("act") != "farm" or type(job["customTile"]) is not int or not 0 <= job["customTile"] < 196608):
         raise ValueError("invalid custom farm job")

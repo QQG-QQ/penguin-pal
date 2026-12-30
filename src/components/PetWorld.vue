@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import {Backpack,BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Compass,Eye,Flame,Heart,House,LocateFixed,Map as MapIcon,Maximize,Minimize,Minus,Moon,Plus,Snowflake,Sun,Star,Users,X} from '@lucide/vue'
-import {actions,calendar,crops,destination,fish,items,location,mature,neighbors,nextSite,projects,requests,seasons,skies,timeLabel,wishes,type RequestAction} from '../lib/companionWorld'
+import {actions,calendar,crops,destination,fish,items,location,mature,neighbors,nextSite,projects,seasons,skies,timeLabel,wishes} from '../lib/companionWorld'
 import {daylight,rains} from '../lib/worldCalendar'
 import {journeyInfo} from '../lib/worldJourney'
 import {flora,microclimate} from '../lib/worldBiosphere'
@@ -399,24 +399,12 @@ function finish(e:PointerEvent){
   }
 }
 const listener=new BroadcastChannel(channelName)
-function chooseMount(id?:number){
-  if(!world.value||!snapshot.value?.canSuggest)return
-  listener.postMessage({seed:world.value.seed,kind:'mount',id})
-}
 function setTime(field:ClockMode|'paused',value:number|boolean){
   if(!world.value||!snapshot.value?.canSuggest||disconnected.value)return
   listener.postMessage({seed:world.value.seed,kind:'clock',field,value})
 }
 function reportVisibility(){
   listener.postMessage(document.hidden?'hidden':'watch')
-}
-const requested=ref<RequestAction>('farm')
-const mode=ref<'watch'|'company'|'direct'>('watch')
-function suggest(choice:typeof mode.value){
-  const w=world.value
-  if(!w||!snapshot.value?.canSuggest||disconnected.value)return
-  listener.postMessage({seed:w.seed,kind:'intent',mode:choice,act:requested.value,start:w.job.start})
-  mode.value='watch'
 }
 let frame=0,last=0,received=performance.now(),lastRequest=0
 listener.onmessage=e=>{
@@ -584,23 +572,18 @@ onBeforeUnmount(()=>{
         <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
         <p>{{world.job.thought}}</p>
         <span><Star :size="14" fill="currentColor"/>今日心愿　{{wishes[world.wish]}}</span>
+        <small v-if="world.aiPlan" class="plan">
+          <b>AI 思路</b> · {{world.aiPlan.thought||world.aiPlan.focus.map(a=>actions[a]).join(' / ')}}
+          （优先：{{world.aiPlan.focus.map(a=>actions[a]).join('、')}}<template v-if="world.aiPlan.region!==undefined"> · 目标{{regions[world.aiPlan.region]?.name}}</template>）
+        </small>
       </section>
       <nav><button v-for="(t,i) in tabs" :key="t.title" :aria-pressed="tab===i" :class="{selected:tab===i}" @click="tab=i"><component :is="t.icon" :size="16"/>{{t.title}}</button></nav>
       <article :key="tab">
         <template v-if="tab===0">
           <div class="intent">
-            <p v-if="world.intent">{{world.intent.mode==='company'?'已建议':'下一次'}} · {{actions[world.intent.act]}}，{{timeLabel(world.intent.until)}} 前有效</p>
-            <p v-else-if="journey?.away">预计抵达 {{journey.eta}} <button @click="tab=5">查看行程</button></p>
+            <p v-if="journey?.away">预计抵达 {{journey.eta}} <button @click="tab=5">查看行程</button></p>
             <p v-else>预计 {{timeLabel(world.job.end)}} 结束{{world.energy<18?' · 需要恢复体力':goal?' · 筹备'+goal.title:''}}</p>
-            <template v-if="snapshot.canSuggest&&!disconnected">
-              <select v-model="mode" aria-label="互动方式"><option value="watch">旁观</option><option value="company">陪伴建议</option><option value="direct">直接控制一次</option></select>
-              <template v-if="mode!=='watch'">
-                <select v-model="requested" aria-label="选择活动"><option v-for="a in requests" :key="a" :value="a">{{actions[a]}}</option></select>
-                <button @click="suggest(mode)">{{mode==='company'?'提议':'安排'}}</button>
-                <small>等当前活动结束。体力、天气、食材和通行条件仍然生效。</small>
-              </template>
-              <button v-if="world.intent" @click="suggest('watch')">取消安排</button>
-            </template>
+            <small>所有行动、路线、建设与应对均由 AI 自主决策执行，无需人工确认。</small>
           </div>
           <div v-for="(entry,i) in world.journal" :key="entry.at+'-'+i" class="entry">
             <small>{{entry.oldDay?'旧历程 · 第 '+entry.oldDay+' 天':new Date(entry.at).toLocaleDateString('zh-CN')+' · '+timeLabel(entry.at)}} <Star v-if="entry.important" :size="12" fill="currentColor"/></small>
@@ -647,12 +630,7 @@ onBeforeUnmount(()=>{
           <h2>动物伙伴 · {{world.animals?.tamed.length??0}} 只（无上限）</h2>
           <template v-if="world.animals?.tamed.length">
             <div v-for="t in world.animals.tamed" :key="t.id" class="entry">
-              {{t.nick}} · {{t.name}}（{{t.role==='mount'?'坐骑'+(mountTrait(t.kind)?' · '+mountTrait(t.kind):''):'伙伴'}} · 亲密 {{t.bond}}）
-              <button v-if="t.role==='mount'" :disabled="!snapshot?.canSuggest"
-                :class="{selected:world.animals.mount===t.id}"
-                @click="chooseMount(world.animals.mount===t.id?undefined:t.id)">
-                {{world.animals.mount===t.id?'骑乘中（点击步行）':'设为坐骑'}}
-              </button>
+              {{t.nick}} · {{t.name}}（{{t.role==='mount'?'坐骑'+(mountTrait(t.kind)?' · '+mountTrait(t.kind):''):'伙伴'}} · 亲密 {{t.bond}}{{t.role==='mount'&&world.animals.mount===t.id?' · 骑乘中':''}}）
             </div>
           </template>
           <p v-else class="hint">外出带些果蔬或鲜鱼，有机会结识坐骑与宠物。</p>
@@ -898,6 +876,8 @@ h1{font-size:18px;overflow-wrap:anywhere}
 .progress{background:#e7cf9d;height:6px;margin:9px 0 12px;border-radius:3px;overflow:hidden}
 .progress i{display:block;background:#68995a;height:100%}
 .activity p{background:#f7e7c1;padding:10px 12px;border-radius:4px 10px 10px 10px}
+.activity .plan{display:block;margin-top:8px;padding:6px 9px;border-radius:6px;background:#eef4e2;color:#335842;line-height:1.45}
+.activity .plan b{font-size:12px;color:#24523b}
 .activity span{margin-top:12px;color:#805126;font-size:13px}
 .activity svg,.entry svg{color:#d28b28}
 nav{display:flex;gap:2px;margin:0 10px;padding-bottom:10px;border-bottom:2px solid #d7b581}

@@ -150,6 +150,23 @@ export function activeMount(w:World){
   return book.tamed.find(t=>t.id===book.mount&&t.role==='mount')
 }
 
+export function autoSelectMount(w:World,targetRegion:number,sky=0){
+  const book=w.animals
+  if(!book)return
+  const mounts=book.tamed.filter(t=>t.role==='mount')
+  if(!mounts.length)return
+  const snowy=sky===3||targetRegion===6
+  let best=mounts[0],bestScore=-1
+  for(const m of mounts){
+    const spec=specByKind.get(m.kind)
+    let score=(spec?.speed??1.3)+m.bond*.0015+(spec?.regions.includes(targetRegion)?.18:0)
+    if(snowy&&spec?.snow)score+=.35
+    if((targetRegion===7||targetRegion===8)&&m.kind==='camel')score+=.3
+    if(score>bestScore){bestScore=score;best=m}
+  }
+  book.mount=best.id
+}
+
 export function companionPets(w:World){
   return (w.animals?.tamed.filter(t=>t.role==='pet')??[]).slice(0,2)
 }

@@ -911,6 +911,62 @@ fn save_pc_turn(service: &Service, data: &Value, id: &str, at: i64) -> Result<Va
     Ok(response)
 }
 
+fn heard_event_name(kind: &str) -> Option<&'static str> {
+    match kind {
+        "storm" => Some("强降雨"),
+        "typhoon" => Some("沿海风暴"),
+        "drought" => Some("水源枯竭"),
+        "slide" => Some("山坡滑塌"),
+        "flood" => Some("河水溢岸"),
+        "sky" => Some("流星划过"),
+        "bloom" => Some("野花盛开"),
+        "birds" => Some("候鸟停歇"),
+        "migration" => Some("兽群迁徙"),
+        "rare_sighting" => Some("珍稀物种现身"),
+        "fire" => Some("山林失火"),
+        "regrowth" => Some("植被恢复"),
+        "dispute" => Some("集市纠纷"),
+        "market" => Some("赶集换货"),
+        "opening" => Some("新店开张"),
+        "feast" => Some("节日庆典"),
+        "wedding" => Some("邻里婚礼"),
+        "care" => Some("邻里探病"),
+        "closure" => Some("道路中断"),
+        "shortage" => Some("物资紧张"),
+        "rescue" => Some("居民救援"),
+        "repair" => Some("抢修道路"),
+        "research" => Some("野外研究"),
+        "build" => Some("邻里施工"),
+        "pests" => Some("菜地虫害"),
+        "boar_raid" => Some("野猪拱田"),
+        "hatch" => Some("雏鸡孵出"),
+        "inspiration" => Some("旅途灵感"),
+        "reunion" => Some("老友相聚"),
+        _ => None,
+    }
+}
+
+fn chronicle_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "home_built" => Some("建成家园设施"),
+        "home_damaged" => Some("家园建筑受损"),
+        "home_destroyed" => Some("牧场防线被摧毁"),
+        "home_rebuilt" => Some("修缮或重建家园"),
+        "exiled" => Some("被迫流亡避难"),
+        "injured" => Some("负伤休养"),
+        "friend_lost" => Some("熟识伙伴遇难离世"),
+        "friend_bond" => Some("与邻里结下深厚情谊"),
+        "region_first" => Some("首次踏足并探索"),
+        "monster_seen" => Some("亲眼目击怪物或围城"),
+        "monster_fought" => Some("参与探渊或援城抗敌"),
+        "monster_tamed" => Some("驯养温顺地底生物"),
+        "animal_tamed" => Some("结识动物伙伴或坐骑"),
+        "disaster_lived" => Some("亲历突发灾害"),
+        "milestone" => Some("农耕或采矿取得阶段成果"),
+        _ => None,
+    }
+}
+
 fn world_prompt(data: &Value) -> Result<String, String> {
     let personality = match data["personality"].as_str() {
         Some("quiet") => "安静",
@@ -920,10 +976,187 @@ fn world_prompt(data: &Value) -> Result<String, String> {
         _ => return Err("性格无效".into()),
     };
     let number = |key: &str| data[key].as_u64().filter(|n| *n <= 1_000_000_000).ok_or("游戏统计无效");
+    let opt_num = |key: &str, max: u64| data.get(key).and_then(Value::as_u64).filter(|n| *n <= max);
     let mood = number("mood")?;
     if mood > 100 { return Err("心情无效".into()); }
-    Ok(format!("为自己在风屿大陆的生活选明天的心愿。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。依据性情和经历选择，reply 字段只能填一个英文代号：garden 种田、angler 垂钓、builder 建设、wander 探索、friends 交友、ranch 养殖。",
-        number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?))
+    let mut text = format!(
+        "你是风屿大陆小世界里的桌宠，只能依据自己当前身处位置、过往亲身经历、随身记忆、亲眼所见和听闻的有限信息做决策（你并不知道未探明区域或未听说的远处动态）。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。",
+        number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?
+    );
+    if let Some(energy) = opt_num("energy", 100) {
+        let seasons = ["春", "夏", "秋", "冬"];
+        let skies = ["晴", "雨", "阴", "雪", "雾", "雷暴"];
+        let regions = ["溪谷家园", "风车草原", "密林", "雾菇谷", "湿地泽国", "矿脉高地", "雪原冰峰", "风蚀沙海", "荒原峡谷", "幽林古道", "海岸渔村", "珊瑚群岛", "马林海岸"];
+        let channels = ["目击", "口传", "告示", "广播", "信件", "报纸", "旅人"];
+        let phases = ["预兆", "发生", "发展", "响应", "结束", "余波", "中断"];
+        let day = opt_num("day", 1_000_000_000).unwrap_or(1);
+        let hour = opt_num("hour", 23).unwrap_or(8);
+        let season = opt_num("season", 3).map(|i| seasons[i as usize]).unwrap_or("春");
+        let sky = opt_num("sky", 5).map(|i| skies[i as usize]).unwrap_or("晴");
+        let region = opt_num("region", 11).unwrap_or(0);
+        text.push_str(&format!(" 第{day}天 {season} {hour}时 {sky}，体力{energy}/100，身处{}({region})。", regions[region as usize]));
+        let wood = opt_num("wood", 1_000_000_000).unwrap_or(0);
+        let stone = opt_num("stone", 1_000_000_000).unwrap_or(0);
+        let ore = opt_num("ore", 1_000_000_000).unwrap_or(0);
+        let iron = opt_num("iron", 1_000_000_000).unwrap_or(0);
+        let fruit = opt_num("fruit", 1_000_000_000).unwrap_or(0);
+        let coin = opt_num("coin", 1_000_000_000).unwrap_or(0);
+        let nearby_plots = opt_num("nearbyPlots", 1_000_000_000).unwrap_or(0);
+        let nearby_mature = opt_num("nearbyMature", 1_000_000_000).unwrap_or(0);
+        let nearby_damaged = opt_num("nearbyDamaged", 1_000_000_000).unwrap_or(0);
+        let custom_builds = opt_num("customBuilds", 1_000_000_000).unwrap_or(0);
+        text.push_str(&format!(" 随身物资:木{wood}/石{stone}/矿{ore}/铁{iron}/果蔬{fruit}/贝币{coin}，眼前耕地{nearby_plots}(成熟{nearby_mature})，扩建{custom_builds}处(眼前受损或废墟{nearby_damaged}处)。"));
+        if let Some(chron) = data.get("chronicle").and_then(Value::as_array) {
+            let items: Vec<String> = chron.iter().take(10).filter_map(|m| {
+                let kind = m.get("kind").and_then(Value::as_str).and_then(chronicle_label)?;
+                let last_day = m.get("lastDay").and_then(Value::as_u64).filter(|n| *n <= 1_000_000_000)?;
+                let r = m.get("region").and_then(Value::as_u64).filter(|n| *n < 12).map(|i| regions[i as usize]).unwrap_or("附近");
+                let count = m.get("count").and_then(Value::as_u64).filter(|n| *n >= 1 && *n <= 9999).unwrap_or(1);
+                let ago = day.saturating_sub(last_day);
+                let times = if count > 1 { format!("(共{count}次)") } else { String::new() };
+                Some(format!("第{last_day}天(距今{ago}天)在{r}:{kind}{times}"))
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 长期亲身经历记忆:[{}]。", items.join("；")));
+            }
+        }
+        if let Some(known_list) = data.get("knownRegions").and_then(Value::as_array) {
+            let list: Vec<String> = known_list.iter()
+                .filter_map(Value::as_u64)
+                .filter(|n| *n < 12)
+                .take(12)
+                .map(|n| format!("{n}:{}", regions[n as usize]))
+                .collect();
+            let unknown = opt_num("unknownReachable", 12).unwrap_or(0);
+            if !list.is_empty() {
+                text.push_str(&format!(" 已知地区:[{}]", list.join(",")));
+                if unknown > 0 { text.push_str(&format!("，另有{unknown}处未探明方向可外出探索")); }
+                text.push('。');
+            }
+        }
+        if let Some(heard) = data.get("heard").and_then(Value::as_array) {
+            let items: Vec<String> = heard.iter().take(3).filter_map(|h| {
+                let kind = h.get("kind").and_then(Value::as_str).and_then(heard_event_name)?;
+                let phase = h.get("phase").and_then(Value::as_u64).filter(|n| *n < 7).map(|i| phases[i as usize]).unwrap_or("发生");
+                let r = h.get("region").and_then(Value::as_u64).filter(|n| *n < 13).map(|i| regions[i as usize]).unwrap_or("附近");
+                let via = h.get("via").and_then(Value::as_u64).filter(|n| *n < 7).map(|i| channels[i as usize]).unwrap_or("听说");
+                Some(format!("{via}:{r}{kind}({phase})"))
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 近期见闻:[{}]。", items.join("；")));
+            }
+        }
+        let seen_nests = opt_num("seenNests", 64).unwrap_or(0);
+        let seen_surface = opt_num("seenSurfaceNests", 64).unwrap_or(0);
+        let seen_monsters = opt_num("seenMonsters", 64).unwrap_or(0);
+        let seen_sieges = opt_num("seenSieges", 12).unwrap_or(0);
+        let local_threat = opt_num("localThreat", 1000).unwrap_or(0);
+        let injury = opt_num("injuryDays", 365).unwrap_or(0);
+        let grief = opt_num("grief", 100).unwrap_or(0);
+        let fallen = opt_num("fallenFriends", 1000).unwrap_or(0);
+        let missions = opt_num("missions", 10000).unwrap_or(0);
+        let rescued = opt_num("rescued", 10000).unwrap_or(0);
+        let tamed_m = opt_num("tamedMonsters", 1000).unwrap_or(0);
+        let mats = opt_num("monsterMats", 10000).unwrap_or(0);
+        let ruined = data.get("ranchDestroyed") == Some(&Value::Bool(true));
+        let exiled = data.get("exiled") == Some(&Value::Bool(true));
+        if seen_nests > 0 || seen_monsters > 0 || seen_sieges > 0 || ruined || exiled || injury > 0 || fallen > 0 || data.get("abyssPath").is_some() {
+            text.push_str(&format!(" 亲历异常与战备:已见巢穴{seen_nests}(地表{seen_surface})，附近怪物族群{seen_monsters}，目击/近处围城{seen_sieges}，周边威胁{local_threat}，探渊/战备{missions}次，救援{rescued}次，驯养地底生物{tamed_m}只，怪物材料{mats}"));
+            if let Some(hp) = opt_num("ranchIntegrity", 100) {
+                let def = opt_num("ranchDefense", 500).unwrap_or(0);
+                text.push_str(&format!("，家园耐久{hp}/100、防务{def}"));
+            }
+            if ruined || exiled { text.push_str("，牧场曾被毁或流亡中"); }
+            if injury > 0 { text.push_str(&format!("，负伤休养剩{injury}天")); }
+            if fallen > 0 || grief > 0 { text.push_str(&format!("，熟识伙伴遇难{fallen}位(悲痛{grief}/100)")); }
+            text.push('。');
+        }
+        if let Some(pw) = data.get("prevWish").and_then(Value::as_str)
+            .filter(|w| matches!(*w, "garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) {
+            let prev_focus: Vec<&str> = data.get("prevFocus").and_then(Value::as_array)
+                .map(|arr| arr.iter().take(3).filter_map(Value::as_str)
+                    .filter(|a| matches!(*a, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate"))
+                    .collect())
+                .unwrap_or_default();
+            text.push_str(&format!(" 上轮打算:心愿{pw}"));
+            if !prev_focus.is_empty() { text.push_str(&format!("，优先[{}]", prev_focus.join(","))); }
+            text.push('。');
+        } else if let Some(wish) = data.get("wish").and_then(Value::as_str)
+            .filter(|w| matches!(*w, "garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) {
+            text.push_str(&format!(" 当前心愿:{wish}。"));
+        }
+    }
+    text.push_str(" 请结合企鹅从过往至今的长期亲身经历记忆、当前所见所闻与上轮打算，做出连贯且符合自身经历的自主决策，不要因时间推移而遗忘此前经历过的重大事件与现状。返回严格 JSON：reply 选总心愿(garden/angler/builder/wander/friends/ranch)；focus 选1~3项优先行动(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/visit/trade/rest/decorate)；region 只能从已知地区编号选择或填-1保持现状/探索未知；buildFocus 选auto/home/farm/craft/trade/culture/defense/medical；ruinPolicy 选auto/repair/repurpose/demolish；abyssPath 选auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat（若未感知到怪物威胁则选auto）；thought 用45字以内第一人称结合过往经历与当前所见简述打算。");
+    Ok(text)
+}
+
+fn default_focus_for_wish(wish: &str) -> Vec<&'static str> {
+    match wish {
+        "garden" => vec!["farm", "cook"],
+        "angler" => vec!["fish", "trade"],
+        "builder" => vec!["build", "wood", "mine"],
+        "wander" => vec!["explore", "mine"],
+        "friends" => vec!["visit", "trade"],
+        "ranch" => vec!["feed", "farm"],
+        _ => vec!["explore"],
+    }
+}
+
+fn parse_world_plan(result: &Value) -> Result<Value, String> {
+    let raw_wish = result["reply"].as_str().or_else(|| result["wish"].as_str()).map(str::trim);
+    let wish = match raw_wish {
+        Some(goal @ ("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) => goal,
+        _ => return Err("模型没有选出有效心愿".into()),
+    };
+    let mut focus: Vec<String> = Vec::new();
+    if let Some(arr) = result.get("focus").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(act) = item.as_str().map(str::trim) {
+                if matches!(act, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate")
+                    && !focus.iter().any(|x| x == act) {
+                    focus.push(act.to_string());
+                    if focus.len() == 3 { break; }
+                }
+            }
+        }
+    }
+    if focus.is_empty() {
+        focus = default_focus_for_wish(wish).into_iter().map(String::from).collect();
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("reply".into(), json!(wish));
+    out.insert("wish".into(), json!(wish));
+    out.insert("focus".into(), json!(focus));
+    if let Some(r) = result.get("region").and_then(Value::as_i64) {
+        if (0..12).contains(&r) {
+            out.insert("region".into(), json!(r));
+        }
+    }
+    if let Some(bf) = result.get("buildFocus").and_then(Value::as_str).map(str::trim) {
+        if matches!(bf, "home" | "farm" | "craft" | "trade" | "culture" | "defense" | "medical") {
+            out.insert("buildFocus".into(), json!(bf));
+        }
+    }
+    if let Some(rp) = result.get("ruinPolicy").and_then(Value::as_str).map(str::trim) {
+        if matches!(rp, "repair" | "repurpose" | "demolish") {
+            out.insert("ruinPolicy".into(), json!(rp));
+        }
+    }
+    if let Some(ap) = result.get("abyssPath").and_then(Value::as_str).map(str::trim) {
+        if matches!(ap, "ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat") {
+            out.insert("abyssPath".into(), json!(ap));
+        }
+    }
+    if let Some(raw_thought) = result.get("thought").and_then(Value::as_str) {
+        let cleaned: String = raw_thought.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        let trimmed = cleaned.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && !lower.contains("http:") && !lower.contains("https:") && !lower.contains("sessdata") && !lower.contains("bili_jct") {
+            let short: String = trimmed.chars().take(56).collect();
+            out.insert("thought".into(), json!(short));
+        }
+    }
+    Ok(Value::Object(out))
 }
 
 fn world_plan(service: &Service, chat: &ChatService, data: Value) -> Result<Value, String> {
@@ -939,10 +1172,7 @@ fn world_plan(service: &Service, chat: &ChatService, data: Value) -> Result<Valu
     let request = json!({"action":"worldPlan","background":true,"prompt":world_prompt(&data)?,
         "binding":agent_runtime::binding(&llm),"document":{"brain":{"config":{"model":model}}}});
     let result = bridge_progress(service, request, |_| Ok(()), Some(&chat.scheduler))?;
-    match result["reply"].as_str().map(str::trim) {
-        Some(goal @ ("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) => Ok(json!(goal)),
-        _ => Err("模型没有选出有效心愿".into()),
-    }
+    parse_world_plan(&result)
 }
 
 #[tauri::command]
@@ -1248,6 +1478,51 @@ mod tests {
         game["fish"]=json!(1);
         game["personality"]=json!("custom text");
         assert!(world_prompt(&game).is_err());
+    }
+    #[test]
+    fn world_plan_prompt_and_parser_enforce_perception_and_whitelists() {
+        let game = json!({
+            "personality":"warm","mood":72,"buildings":5,"harvest":12,"depth":11,"fish":2,"friends":6,
+            "energy":80,"day":18,"hour":9,"season":1,"sky":0,"region":0,
+            "knownRegions":[0,1],"unknownReachable":2,
+            "wood":12,"stone":8,"ore":4,"iron":2,"fruit":6,"coin":30,
+            "nearbyPlots":12,"nearbyMature":3,"nearbyDamaged":1,"customBuilds":2,
+            "chronicle":[
+                {"day":8,"lastDay":8,"kind":"home_destroyed","region":0,"weight":5,"count":1},
+                {"day":12,"lastDay":15,"kind":"friend_lost","region":0,"weight":5,"count":2},
+                {"day":1,"lastDay":1,"kind":"UNTRUSTED_TAG","region":0,"weight":5,"count":1}
+            ],
+            "heard":[{"kind":"storm","phase":1,"region":1,"via":2,"trust":96}],
+            "seenNests":1,"seenSurfaceNests":1,"seenMonsters":2,"seenSieges":0,"localThreat":50,
+            "ranchIntegrity":30,"ranchDefense":18,"ranchDestroyed":true,"grief":40,"fallenFriends":1,
+            "prevWish":"builder","prevFocus":["wood","build","bad_act"],
+            "abyssStage":"warfare","activeWars":9
+        });
+        let prompt = world_prompt(&game).unwrap();
+        assert!(prompt.contains("第8天(距今10天)在溪谷家园:牧场防线被摧毁"));
+        assert!(prompt.contains("第15天(距今3天)在溪谷家园:熟识伙伴遇难离世(共2次)"));
+        assert!(prompt.contains("告示:风车草原强降雨"));
+        assert!(prompt.contains("上轮打算:心愿builder"));
+        assert!(!prompt.contains("UNTRUSTED_TAG") && !prompt.contains("战争期"));
+
+        let parsed = parse_world_plan(&json!({
+            "reply":"builder",
+            "focus":["wood","build","invalid","wood","mine","fish"],
+            "region":1,
+            "buildFocus":"defense",
+            "ruinPolicy":"repair",
+            "abyssPath":"ranch",
+            "thought":"先把家园修好再说\nhttps://bad.example"
+        })).unwrap();
+        assert_eq!(parsed["wish"], "builder");
+        assert_eq!(parsed["focus"], json!(["wood","build","mine"]));
+        assert_eq!(parsed["region"], 1);
+        assert_eq!(parsed["buildFocus"], "defense");
+        assert!(parsed.get("thought").is_none());
+
+        let clean = parse_world_plan(&json!({"reply":"ranch","thought":"家园刚受创，先备料加固防线。"})).unwrap();
+        assert_eq!(clean["focus"], json!(["feed","farm"]));
+        assert_eq!(clean["thought"], "家园刚受创，先备料加固防线。");
     }
     #[test]
     fn automatic_learning_thresholds_and_restart() {

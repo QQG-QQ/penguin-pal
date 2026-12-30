@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import type {Feedback} from '../lib/worldLife'
 import {civilization} from '../lib/worldCivilization'
-import {catalog,medium,eventRegion,phases,regionNames,responses,type Response,type Settings,type Story} from '../lib/worldEventData'
+import {catalog,medium,eventRegion,phases,regionNames,type Settings,type Story} from '../lib/worldEventData'
 import {isNightHour,isUrgentEvent,participants} from '../lib/worldEventPeople'
 import {personName} from '../lib/worldPopulation'
 import {calendar,timeLabel} from '../lib/worldCalendar'
@@ -46,9 +46,6 @@ function origin(id:number){
 function set(key:keyof Settings,value:number){
   emit('send',{seed:props.world.seed,kind:'settings',settings:{...book.value!.settings,[key]:value}})
 }
-function suggest(id:number,action:Response){
-  emit('send',{seed:props.world.seed,kind:'suggest',id,action})
-}
 </script>
 
 <template>
@@ -78,10 +75,6 @@ function suggest(id:number,action:Response){
         <button class="loc" @click="emit('look',h.p)">{{regionNames[eventRegion(h.p)]}} · {{catalog[h.kind].name}} ↗</button>
         <p>{{phases[h.phase]}}{{h.detail?' · '+h.detail:''}}</p>
         <small v-if="h.via">消息来自{{townNames[h.source]}}</small>
-        <details v-if="enabled&&h.p>=0&&h.phase>0&&world.job.eventId!==h.id&&book.active.some(e=>e.id===h.id&&!e.choice)">
-          <summary>{{book.suggestion?.id===h.id?'已建议'+book.suggestion.action:'给企鹅一个建议'}}</summary>
-          <div class="row"><button v-for="action in responses(h.kind,world.energy)" :key="action" @click="suggest(h.id,action)">{{action}}</button></div>
-        </details>
       </div>
     </template>
     <template v-else>

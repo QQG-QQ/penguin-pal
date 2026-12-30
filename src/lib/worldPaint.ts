@@ -941,7 +941,7 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   if(w.society.civic)fleet(r,w,network,{t,night:calendar(w).night,visible})
   for(const p of waterfalls(w.seed))if(visible(p)&&wet(terrain(w.seed,p)))cascade(r,X(p),Y(p)-10,t)
   const seat=w.society.civic?.lines.find(l=>l.id===w.job.ride&&w.time>=l.depart)
-  if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false}
+  if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false,inTransit:true}
   if(walking&&!air&&!wet(terrain(w.seed,from))){
     const step=footPosition(w).i
     for(let j=Math.max(0,step-3);j<=step;j++){
@@ -959,7 +959,7 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   if(mount&&walking){
     const bob=Math.sin(t/120)*1.5
     drawMount(r,mount,x,y+bob)
-    return {x,y:y-8+bob,walking:false}
+    return {x,y:y-8+bob,walking:false,inTransit:true}
   }
   if(!walking&&!air&&(w.job.act==='sleep'&&from!==w.home||w.job.thought.includes('扎营')||footPosition(w).rest==='扎营过夜')){
     for(let j=0;j<17;j++){
@@ -971,9 +971,9 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   if(air){
     const u=(air.x+.5)*unit,v=(air.y+.5)*unit-18
     balloon(r,u,v)
-    return {x:u,y:v,walking:false}
+    return {x:u,y:v,walking:false,inTransit:true}
   }
-  return {x,y,walking}
+  return {x,y,walking,inTransit:false}
 }
 export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
   const ctx=canvas.getContext('2d')!,ground=groundCache(ctx,atlas)
@@ -994,9 +994,11 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
     }
     if(!pos||!inside&&roomView(w))return
     const {x,y,walking}=pos
+    const inTransit='inTransit' in pos&&pos.inTransit
     const {from,to}=location(w)
     const r=brush(ctx)
-    const frame=inside?.frame??sprite(w,walking,xOf(from)>xOf(to),t)
+    const left=xOf(from)>xOf(to)
+    const frame=inside?.frame??(inTransit?(left?'look-left':'look-right'):sprite(w,walking,left,t))
     if(!images.has(frame)){
       const img=new Image()
       img.src=companionArtwork(frame).src;images.set(frame,img)
@@ -1006,13 +1008,13 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
       if(img.naturalWidth)ctx.drawImage(img,x-9,y-15,18,18)
       return
     }
-    oval(r,x,y+3,15,5,'#30382f60')
+    if(!inTransit)oval(r,x,y+3,15,5,'#30382f60')
     if(img.naturalWidth){
       ctx.imageSmoothingEnabled=true
       ctx.drawImage(img,x-24,y-41,48,48)
       ctx.imageSmoothingEnabled=false
     }
-    if(!walking&&!inside)tool(ctx,w,x,y,t)
+    if(!walking&&!inside&&!inTransit)tool(ctx,w,x,y,t)
     if(!inside)sky(ctx,w,t)
     const dy=Math.round(Math.sin(t/350)*2)
     for(let j=0;j<4;j++)r(x-6+j*2,y-51+j*2+dy,12-j*4,2,'#fff9d5')
