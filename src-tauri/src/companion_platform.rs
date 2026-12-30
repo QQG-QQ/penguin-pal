@@ -211,7 +211,10 @@ mod windows {
                 let mut rect = Rect::default();
                 if GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) != 0
                     && GetWindowRect(hwnd, &mut rect) != 0
-                    && executable(hwnd) != "explorer.exe"
+                    && !matches!(
+                        executable(hwnd).as_str(),
+                        "explorer.exe" | "penguin-pal.exe" | "penguinpal-companion.exe"
+                    )
                 {
                     result.fullscreen = rect.left <= info.monitor.left
                         && rect.top <= info.monitor.top

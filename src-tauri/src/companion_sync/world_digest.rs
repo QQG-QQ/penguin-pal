@@ -269,6 +269,10 @@ pub(crate) fn summarize_world(data: &Value) -> Option<String> {
         parts.push(abyss);
     }
 
+    if let Some(thought) = data["aiPlan"]["thought"].as_str().map(|s| scrub(s, 60)).filter(|s| !s.is_empty()) {
+        parts.push(format!("最新思路：{thought}"));
+    }
+
     if let Some(journal) = data["journal"].as_array() {
         let entries: Vec<String> = journal
             .iter()

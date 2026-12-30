@@ -967,13 +967,14 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
       r(x-43+j,y-2*j,45-2*j,2,'#edb64d')
     }
     r(x-32,y-14,14,15,ink);r(x+18,y-4,7,7,'#ffe08a')
+    return {x,y,walking:false,inTransit:false,camping:true}
   }
   if(air){
     const u=(air.x+.5)*unit,v=(air.y+.5)*unit-18
     balloon(r,u,v)
-    return {x:u,y:v,walking:false,inTransit:true}
+    return {x:u,y:v,walking:false,inTransit:true,camping:false}
   }
-  return {x,y,walking,inTransit:false}
+  return {x,y,walking,inTransit:false,camping:false}
 }
 export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
   const ctx=canvas.getContext('2d')!,ground=groundCache(ctx,atlas)
@@ -995,10 +996,11 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
     if(!pos||!inside&&roomView(w))return
     const {x,y,walking}=pos
     const inTransit='inTransit' in pos&&pos.inTransit
+    const camping='camping' in pos&&pos.camping
     const {from,to}=location(w)
     const r=brush(ctx)
     const left=xOf(from)>xOf(to)
-    const frame=inside?.frame??(inTransit?(left?'look-left':'look-right'):sprite(w,walking,left,t))
+    const frame=inside?.frame??(camping?'sleep':inTransit?(left?'look-left':'look-right'):sprite(w,walking,left,t))
     if(!images.has(frame)){
       const img=new Image()
       img.src=companionArtwork(frame).src;images.set(frame,img)
@@ -1014,7 +1016,7 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
       ctx.drawImage(img,x-24,y-41,48,48)
       ctx.imageSmoothingEnabled=false
     }
-    if(!walking&&!inside&&!inTransit)tool(ctx,w,x,y,t)
+    if(!walking&&!inside&&!inTransit&&!camping)tool(ctx,w,x,y,t)
     if(!inside)sky(ctx,w,t)
     const dy=Math.round(Math.sin(t/350)*2)
     for(let j=0;j<4;j++)r(x-6+j*2,y-51+j*2+dy,12-j*4,2,'#fff9d5')

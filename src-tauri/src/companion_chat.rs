@@ -227,18 +227,40 @@ const STARTUP_GRACE: Duration = Duration::from_secs(120);
 fn bridge(service: &Service, request: Value) -> Result<Value, String> {
     bridge_progress(service, request, |_| Ok(()), None)
 }
+fn runtime_info(llm: &crate::companion_llm::LlmConfig, doc: &Value) -> String {
+    match llm.provider.as_str() {
+        "ollama" => {
+            let model = if llm.local_model == "penguin-auto" { "本地自动选择" } else { llm.local_model.as_str() };
+            format!("当前对话与风屿大陆小世界的思考均运行在本机 Ollama 本地推理（模型策略：{model}，不上传云端）。")
+        }
+        "deepseek" => {
+            let model = if llm.model.is_empty() { "deepseek-chat" } else { llm.model.as_str() };
+            format!("当前对话与风屿大陆小世界的思考均运行在云端 DeepSeek（模型：{model}）。")
+        }
+        _ => {
+            let model = doc["brain"]["config"]["model"].as_str().filter(|s| !s.is_empty()).unwrap_or("Codex CLI 当前模型");
+            format!("当前对话与风屿大陆小世界的思考均运行在云端 Codex（模型：{model}）。")
+        }
+    }
+}
+
 fn bridge_progress(service: &Service, mut request: Value, mut progress: impl FnMut(Value) -> Result<(), String>, background: Option<&Scheduler>) -> Result<Value, String> {
     if background.is_some() && crate::local_ai::memory_pressure() { return Err(YIELDED.into()); }
     if background.is_some_and(Scheduler::interactive_waiting) {
         return Err(YIELDED.into());
     }
     request["petSession"] = json!(pet_session(""));
-    if matches!(request["action"].as_str(), Some("reply") | Some("opener")) { request["visualContext"] = crate::companion_visual::context(service); }
-    if matches!(request["action"].as_str(), Some("reply") | Some("opener")) {
+    let action_name = request["action"].as_str().unwrap_or("").to_string();
+    if matches!(action_name.as_str(), "reply" | "opener") { request["visualContext"] = crate::companion_visual::context(service); }
+    if matches!(action_name.as_str(), "reply" | "opener" | "agentPlan") {
         if let Ok(root) = service.chat_root() {
-            if let Some(text) = crate::companion_dsh::digest_text(&root, chrono::Utc::now().timestamp_millis() as u64) {
-                request["workDigest"] = json!(text);
+            if matches!(action_name.as_str(), "reply" | "opener") {
+                if let Some(text) = crate::companion_dsh::digest_text(&root, chrono::Utc::now().timestamp_millis() as u64) {
+                    request["workDigest"] = json!(text);
+                }
             }
+            let llm = crate::companion_llm::load(&root);
+            request["runtimeInfo"] = json!(runtime_info(&llm, &request["document"]));
         }
         if let Some(text) = service.world_digest() {
             request["worldDigest"] = json!(text);
@@ -980,13 +1002,13 @@ fn world_prompt(data: &Value) -> Result<String, String> {
     let mood = number("mood")?;
     if mood > 100 { return Err("心情无效".into()); }
     let mut text = format!(
-        "你是风屿大陆小世界里的桌宠，只能依据自己当前身处位置、过往亲身经历、随身记忆、亲眼所见和听闻的有限信息做决策（你并不知道未探明区域或未听说的远处动态）。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。",
+        "你正生活在风屿大陆，只能依据自己当前身处位置、过往亲身经历、随身记忆、亲眼所见和听闻的有限信息决定接下来的生活（你并不知道未探明区域或未听说的远处动态）。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。",
         number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?
     );
     if let Some(energy) = opt_num("energy", 100) {
         let seasons = ["春", "夏", "秋", "冬"];
         let skies = ["晴", "雨", "阴", "雪", "雾", "雷暴"];
-        let regions = ["溪谷家园", "风车草原", "密林", "雾菇谷", "湿地泽国", "矿脉高地", "雪原冰峰", "风蚀沙海", "荒原峡谷", "幽林古道", "海岸渔村", "珊瑚群岛", "马林海岸"];
+        let regions = ["溪谷家园", "榆灯镇", "远杉林", "雾菇谷", "芦花泽", "赤铜岭", "霜冠雪山", "流金沙丘", "星门遗迹", "风车原", "潮汐湾", "珊瑚岛", "马林海岸"];
         let channels = ["目击", "口传", "告示", "广播", "信件", "报纸", "旅人"];
         let phases = ["预兆", "发生", "发展", "响应", "结束", "余波", "中断"];
         let day = opt_num("day", 1_000_000_000).unwrap_or(1);
@@ -1086,7 +1108,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             text.push_str(&format!(" 当前心愿:{wish}。"));
         }
     }
-    text.push_str(" 请结合企鹅从过往至今的长期亲身经历记忆、当前所见所闻与上轮打算，做出连贯且符合自身经历的自主决策，不要因时间推移而遗忘此前经历过的重大事件与现状。返回严格 JSON：reply 选总心愿(garden/angler/builder/wander/friends/ranch)；focus 选1~3项优先行动(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/visit/trade/rest/decorate)；region 只能从已知地区编号选择或填-1保持现状/探索未知；buildFocus 选auto/home/farm/craft/trade/culture/defense/medical；ruinPolicy 选auto/repair/repurpose/demolish；abyssPath 选auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat（若未感知到怪物威胁则选auto）；thought 用45字以内第一人称结合过往经历与当前所见简述打算。");
+    text.push_str(" 请结合过往至今的长期亲身经历记忆、当前所见所闻与上轮打算，做出连贯且符合自身经历的自主决定，不要因时间推移而遗忘此前经历过的重大事件与现状。返回严格 JSON：reply 选总心愿(garden/angler/builder/wander/friends/ranch)；focus 选1~3项优先行动(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/visit/trade/rest/decorate)；region 只能从已知地区编号选择或填-1保持现状/探索未知；buildFocus 选auto/home/farm/craft/trade/culture/defense/medical；ruinPolicy 选auto/repair/repurpose/demolish；abyssPath 选auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat（若未感知到怪物威胁则选auto）；thought 用45字以内自然纯中文第一人称简述自己的想法与打算，不要夹杂英文术语，不要自称AI或桌宠。");
     Ok(text)
 }
 
@@ -1501,7 +1523,7 @@ mod tests {
         let prompt = world_prompt(&game).unwrap();
         assert!(prompt.contains("第8天(距今10天)在溪谷家园:牧场防线被摧毁"));
         assert!(prompt.contains("第15天(距今3天)在溪谷家园:熟识伙伴遇难离世(共2次)"));
-        assert!(prompt.contains("告示:风车草原强降雨"));
+        assert!(prompt.contains("告示:榆灯镇强降雨"));
         assert!(prompt.contains("上轮打算:心愿builder"));
         assert!(!prompt.contains("UNTRUSTED_TAG") && !prompt.contains("战争期"));
 

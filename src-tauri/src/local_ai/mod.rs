@@ -288,6 +288,7 @@ pub fn chat(
     let hold = retention(&p, automatic, more);
     let label = match (action, automatic) {
         ("reply", _) => "桌宠聊天",
+        ("worldPlan", _) => "小世界 AI 思考",
         ("analysis", true) => "自动整理历史聊天",
         ("analysis", false) => "手动整理记忆",
         ("opener", _) => "主动搭话",
