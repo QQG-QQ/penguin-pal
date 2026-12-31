@@ -16,7 +16,8 @@ export type Company={owner:number;wage:number;staff:number;revenue:number;expens
 export type Worker=[sector:number,skill:number,education:number,reputation:number,credit:number,opinion:number,hired:number,wage:number,values:number]
 export type Region={
   industry?:Industry
-  food?:{pressure:number;due:number;aid:number;hunted:number;gathered:number;fished:number;imports:number;departed:number;abandoned?:number}
+  relocation?:{to:number;left:number;until:number;relief:boolean}
+  food?:{pressure:number;due:number;aid:number;hunted:number;gathered:number;fished:number;imports:number;departed:number;abandoned?:number;suspended?:number[]}
   upkeep?:{houses:number;road:number;fleet:number;sewage:number;signal:boolean;power:boolean}
   batches?:[good:'鱼'|'果蔬',quantity:number,age:number,source:number][]
   stock:Lot;depot:Lot;companies:Company[];price:number;pollution:number;tech:number;wear:number;ore:number;trees:number
@@ -32,6 +33,8 @@ export type Docket={id:number;law:number;revision:number;town:number;filed:numbe
   stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
   knowledge?:[civil:number,era:number]
+  relocation?:'evacuate'|'relief'
+  aid?:number
   guests?:number[];boarding?:[key:number,origin:number,fee:number,payer:string][]
   supplies?:[meals:number,water:number];metres?:number;track?:number[]
   foot?:true
@@ -176,9 +179,18 @@ export function abandon(s:Society,i:number){
   if(c.people||f.abandoned!==undefined||b.lines.some(l=>l.to===i&&l.riders.length))return
   f.abandoned=b.day;f.due=r.demand=c.farms=r.area=r.growth=r.work=0
   r.crop=r.order=-1
+  f.suspended=r.companies.flatMap((co,j)=>co.closed?[]:[j])
   for(const co of r.companies){co.staff=0;co.closed=true}
   r.industry?.staff.fill(-1);r.industry?.demand.fill(0)
   record(b,i,'最后一位居民离开，聚落废弃，房屋逐渐荒芜')
+}
+export function resettleTown(s:Society,i:number){
+  const b=s.civic!,r=b.regions[i],f=r.food
+  if(!s.counts[i].people||f?.abandoned===undefined)return
+  for(const j of f.suspended??[3,4])r.companies[j].closed=false
+  delete f.abandoned;delete f.suspended
+  f.pressure=0
+  record(b,i,'居民重新定居，恢复因弃城暂停的机构和招聘')
 }
 export const capacity=(k:Good)=>k==='粮食'?200:10000
 export function fits(s:Society,i:number,lot:Lot){

@@ -538,7 +538,8 @@ export function cityLots(plan:District,city:City){
 }
 function proposal(plan:District,c:Census,day:number){
   const city=c.city!,levels=city.levels,n=levels.length
-  if(n<plan.parcels.length&&n<demand(c.people))return n
+  const production=c.people>=36?9:c.people>=22?8:0
+  if(n<plan.parcels.length&&n<Math.max(production,demand(c.people)))return n
   if(c.stores<planning.upgradeStores||!n)return -1
   let best=-1,score=0
   for(let i=0;i<n;i++){

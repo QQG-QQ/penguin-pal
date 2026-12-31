@@ -1,6 +1,6 @@
 import type {World} from './companionWorld'
 import {activeMount,mountLoadFactor,mountSpeedFactor} from './worldAnimals'
-import {petPersonalVehicle} from './worldCivSim'
+import {personalVehicleSpecs,petPersonalVehicle} from './worldCivData'
 import {civilization,nearTown} from './worldCivilization'
 import {adjust,firm,fits,petPay,shopOpen} from './worldLedger'
 import {calendar,dayLength,timeLabel} from './worldCalendar'
@@ -12,7 +12,7 @@ import {modes,runFraction} from './worldTransit'
 import {basinAt} from './worldBiosphere'
 
 export type Pack={food:number;water:number;tent:number;pass?:boolean}
-export type March={offset:number;speed:number;arrival:number;paid?:number;flight?:number}
+export type March={offset:number;speed:number;arrival:number;paid?:number;flight?:number;vehicle?:string;fuel?:number}
 type Job=World['job']
 type Halt={at:number;until:number;label:string}
 type Timetable={times:number[];stops:Halt[];sea:number;effort:number}
@@ -57,7 +57,7 @@ export function stepTimeAt(w:World,i:number){
   const j=w.job
   return j.march?timetable(w.seed,j.route,j.start,j.march).times[i]:j.start+i*(j.pace??390)
 }
-export function footPosition(w:World,at=w.time){
+export function footPosition(w:Pick<World,'job'|'seed'|'time'>,at=w.time){
   const j=w.job,{route,start,march}=j,last=route.length-1
   if(!march){
     const pos=Math.max(0,(at-start)/(j.pace??390)),i=Math.min(last,Math.floor(pos))
@@ -80,12 +80,22 @@ export function planWalk(w:World,route:number[],flight=0):March{
   const load=Math.min(1,(w.bag.ore+w.bag.stone+w.bag.wood)/80)*mountLoadFactor(w)
   const bonus=w.built.includes('boardwalk')?.15:0
   const veh=petPersonalVehicle(w)
-  const vehBoost=veh&&(w.civ?.pet.vehicleFuel??0)>5?veh.speed:1
-  const rawSpeed=walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0))*Math.max(mountSpeedFactor(w,sky),vehBoost)
-  const speed=Math.max(10,Math.min(50,Math.round(rawSpeed)))
+  const mount=mountSpeedFactor(w,sky)
+  const need=veh?.fuelGood?Math.ceil(routeProfile(civilization(w.seed),route).metres/500):0
+  const drive=veh&&route.length>1&&veh.speed>mount&&need<=(w.civ?.pet.vehicleFuel??0)&&!route.some(p=>terrain(w.seed,p)==='ferry')
+  const rawSpeed=walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0))*(drive?veh.speed:mount)
+  const speed=Math.max(10,Math.min(drive?Math.round(50*veh.speed):50,Math.round(rawSpeed)))
   const offset=new Date(w.time).getTimezoneOffset()
   const table=timetable(w.seed,route,w.time,{speed,offset})
-  return {offset,speed,arrival:table.times[route.length-1],...(flight?{flight}:{})}
+  return {offset,speed,arrival:table.times[route.length-1],...(flight?{flight}:{}),...(drive?{vehicle:veh.id}:{}),...(drive&&need?{fuel:need}:{})}
+}
+export function journeyVehicle(j:Job){
+  const id=j.march?.vehicle
+  return id?personalVehicleSpecs.find(v=>v.id===id):undefined
+}
+function fuelUsed(w:World,at:number){
+  const {lengths,metres}=routeProfile(civilization(w.seed),w.job.route)
+  return Math.floor((w.job.march?.fuel??0)*lengths[footPosition(w,at).i]/Math.max(1,metres))
 }
 export function validJourney(w:World){
   const {job:j,pack}=w,m=j.march
@@ -94,9 +104,14 @@ export function validJourney(w:World){
     pack.pass!==undefined&&typeof pack.pass!=='boolean'))return false
   if(j.resupply!==undefined&&(j.resupply!==true||!['wood','trade','forage','rest'].includes(j.act)))return false
   if(m===undefined)return true
-  if(!m||!bounded(Math.abs(m.offset),840)||!Number.isSafeInteger(m.offset)||!bounded(m.speed,50)||m.speed<10||!bounded(m.arrival,j.end)||m.arrival<j.start||
+  const vehicle=journeyVehicle(j)
+  if(m?.vehicle!==undefined&&(!vehicle||w.time<m.arrival&&vehicle.id!==w.civ?.pet.vehicleId))return false
+  const top=vehicle?Math.round(50*vehicle.speed):50
+  if(!m||!bounded(Math.abs(m.offset),840)||!Number.isSafeInteger(m.offset)||!bounded(m.speed,top)||m.speed<10||!bounded(m.arrival,j.end)||m.arrival<j.start||
     (m.flight!==undefined)!==!!j.survey||m.flight!==undefined&&(!bounded(m.flight,dayLength)||!m.flight||m.arrival+m.flight!==j.end)||
-    (m.paid!==undefined)!==!!j.ride)return false
+    (m.paid!==undefined)!==!!j.ride||!!vehicle?.fuelGood!==(m.fuel!==undefined)||
+    m.fuel!==undefined&&(!m.fuel||!bounded(m.fuel,100)||m.fuel!==Math.ceil(routeProfile(civilization(w.seed),j.route).metres/500)))return false
+  if(m.fuel&&m.fuel-fuelUsed(w,w.time)>(w.civ?.pet.vehicleFuel??0))return false
   if(j.ride){
     const line=w.society.civic?.lines.find(l=>l.id===j.ride)
     if(!line||m.arrival>=line.depart||j.route[j.route.length-1]!==civilization(w.seed).towns[line.from]?.p||
@@ -168,6 +183,11 @@ export function travelCost(w:World,until:number){
   if(w.time>=end)return false
   const table=timetable(w.seed,j.route,j.start,m)
   const quarter=hourMs/4
+  let fuel=0
+  if(m.fuel&&w.civ&&w.time<m.arrival){
+    fuel=fuelUsed(w,end)-fuelUsed(w,w.time)
+    w.civ.pet.vehicleFuel=Math.max(0,w.civ.pet.vehicleFuel-fuel)
+  }
   const start=Math.floor((w.time-j.start)/quarter)+1
   const last=Math.floor((end-j.start)/quarter)
   for(let k=start;k<=last;k++){
@@ -181,7 +201,7 @@ export function travelCost(w:World,until:number){
     const change=(fed?22:eat?-5:0)+(active?-1:halt?1:0)
     w.energy=Math.min(100,Math.max(0,w.energy+change))
   }
-  return last>=start
+  return fuel>0||last>=start
 }
 export function journeyInfo(w:World){
   const j=w.job,map=civilization(w.seed),{i,fraction,rest}=footPosition(w)
@@ -190,9 +210,9 @@ export function journeyInfo(w:World){
   const boarded=bus&&w.time>=bus.depart
   const end=bus?bus.depart+Math.ceil(bus.duration/hourMs)*hourMs+bus.delay:j.survey?j.end:arrival
   const destination=bus?map.towns[bus.to].name:j.survey?'野外考察往返':regions[regionOf(to)].name
-  const mount=activeMount(w)
+  const mount=activeMount(w),vehicle=journeyVehicle(j)
   const mode=boarded?modes[bus.mode].name+(bus.held?' · 暂停通行':''):rest||
-    (w.time>=arrival?bus?'候车':j.survey?'热气球':'已到达':terrain(w.seed,j.route[i+1])==='ferry'?'渡轮':bus?'步行到站':mount?'骑乘'+mount.nick:'步行')
+    (w.time>=arrival?bus?'候车':j.survey?'热气球':'已到达':terrain(w.seed,j.route[i+1])==='ferry'?'渡轮':vehicle?vehicle.name:bus?'步行到站':mount?'骑乘'+mount.nick:'步行')
   const leg=bus?bus.metres??routeProfile(map,bus.track??map.links[bus.link].route).metres:
     (j.march?.flight??0)*rules.travel.balloonKph/3600
   const progress=bus?runFraction(w.time,bus):leg?Math.max(0,Math.min(1,(w.time-arrival)/(end-arrival))):0

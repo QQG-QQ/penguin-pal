@@ -10,7 +10,7 @@ import {file} from './worldLaw'
 import {service} from './worldTown'
 import {employment,industry,research,researchTeam,specialist,toolmaking,trades} from './worldTrades'
 import {profile} from './worldPopulation'
-import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
+import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,resettleTown,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
 
 type Crop={name:string;group:string;good:Good;days:number;warm:number;wet:number;months:number[]}
 export const varieties:Crop[]=[
@@ -391,6 +391,7 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
     preserve(s,i,false)
     return
   }
+  resettleTown(s,i)
   const crew=workforce(map,s,i,monthly),{labor,onDuty,candidates}=crew
   const storage=services(map,s,i,crew)
   researchTeam(map,s,i,onDuty,monthly)

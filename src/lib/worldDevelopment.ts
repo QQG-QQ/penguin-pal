@@ -129,7 +129,8 @@ export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?
   const extra=city.extra??[]
   if(!project&&era===undefined&&c.people<=(city.levels.length+extra.length)*4.2)return false
   const materials={木材:-4,工具:-1,钢材:-1}
-  if(project&&(extra.some(e=>e.kind===project)||!fits(s,i,materials)))return false
+  const factory=b.regions[i].companies[1]
+  if(project&&(factory.closed||!factory.staff||extra.some(e=>e.kind===project)||!fits(s,i,materials)))return false
   const center=map.towns[i].p,cx=xOf(center),cy=yOf(center)
   const tech=Math.max(0,Math.min(6,era??Math.floor((b.regions[i]?.tech??1)/2)))
   const pool=eraSuburbPools[tech]
@@ -200,32 +201,37 @@ export function expandOutpost(map:Network,s:Society,site:Settlement){
   }
   return false
 }
-export function foundRefugeeSettlement(map:Network,s:Society,fromTown:number,year:number,refugees:number,avoid:number[]=[]){
-  const b=s.civic
-  if(!b||refugees<4)return undefined
-  const names=existingTownNames(map,b)
+function campAvailable(map:Network,s:Society,p:number,avoid:number[]){
+  if(terrain(map.seed,p)!=='grass'||!openLand(map.seed,p)||occupiedExtra(s,p))return false
+  if(map.towns.some(t=>distance(p,t.p)<24)||s.civic!.settlements.some(v=>distance(p,v.p)<20))return false
+  if(avoid.some(ap=>distance(p,ap)<44))return false
+  const cell=environment(map.seed,xOf(p),yOf(p))
+  return cell.groundwater>=.25&&cell.height<9&&yard(map,p,[])
+}
+export function campSite(map:Network,s:Society,town:number,salt:number,avoid:number[]){
+  const center=map.towns[town].p
   for(let k=0;k<80;k++){
-    const x=16+((map.seed*13+fromTown*47+year*29+k*73)%(cols-32))
-    const y=14+((map.seed*19+fromTown*31+year*17+k*59)%(rows-54))
+    const angle=(salt+k*137.5)*Math.PI/180,r=26+k%35
+    const x=xOf(center)+Math.round(r*Math.cos(angle)),y=yOf(center)+Math.round(r*Math.sin(angle))
+    if(x<4||x>=cols-4||y<5||y>=rows-4)continue
     const p=y*cols+x
-    if(terrain(map.seed,p)!=='grass'||!openLand(map.seed,p))continue
-    if(map.towns.some(t=>distance(p,t.p)<24))continue
-    if(b.settlements.some(v=>distance(p,v.p)<20))continue
-    if(avoid.some(ap=>distance(p,ap)<44))continue
-    const cell=environment(map.seed,x,y)
-    if(cell.groundwater<.25||cell.height>=9||!yard(map,p,[]))continue
-    const id=nextSettlementId(b)
-    const name=settlementName(map.seed,p,names,true)
-    const created:Settlement={
-      id,town:fromTown,p,year,homes:1,empty:0,spur:[p],yards:[p],
-      name,people:Math.max(6,refugees),kinds:['民居'],refugee:true,wall:6,techEra:0,alert:15,underSiege:false,fallen:false,raidsRepelled:0
-    }
-    b.settlements.push(created)
-    b.titles['s'+id]=title(office(fromTown))
-    record(b,fromTown,'幸存难民在荒野建立避难新镇「'+name+'」')
-    return created
+    if(campAvailable(map,s,p,avoid))return p
   }
-  return undefined
+}
+export function foundRefugeeSettlement(map:Network,s:Society,fromTown:number,year:number,refugees:number,site:number[]|number=[]){
+  const b=s.civic
+  if(!b||refugees<4)return
+  const p=typeof site==='number'?site:campSite(map,s,fromTown,year,site)
+  if(p===undefined||!campAvailable(map,s,p,[]))return
+  const id=nextSettlementId(b),name=settlementName(map.seed,p,existingTownNames(map,b),true)
+  const created:Settlement={
+    id,town:fromTown,p,year,homes:1,empty:0,spur:[p],yards:[p],
+    name,people:refugees,kinds:['民居'],refugee:true,wall:6,techEra:0,alert:15,underSiege:false,fallen:false,raidsRepelled:0
+  }
+  b.settlements.push(created)
+  b.titles['s'+id]=title(office(fromTown))
+  record(b,fromTown,refugees+' 名迁徙居民抵达并建立新镇「'+name+'」')
+  return created
 }
 function settle(map:Network,s:Society,i:number,year:number){
   const b=s.civic!,c=s.counts[i],r=b.regions[i]

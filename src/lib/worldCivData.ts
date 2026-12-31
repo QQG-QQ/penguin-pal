@@ -211,6 +211,10 @@ export interface VehicleSpec {
   allTerrain?:boolean
 }
 
+export function petPersonalVehicle(w:{civ?:CivState}){
+  const id=w.civ?.pet.vehicleId
+  return id?personalVehicleSpecs.find(v=>v.id===id):undefined
+}
 export const personalVehicleSpecs:readonly VehicleSpec[]=[
   {id:'canoe',name:'独木舟与木推车',era:0,category:'personal',speed:1.18,cargo:4,power:0,cost:12},
   {id:'wagon',name:'双轮篷马车',era:1,category:'personal',speed:1.36,cargo:12,power:2,fuelGood:'饲料',cost:28},
@@ -375,6 +379,7 @@ export interface FieldUnit {
   cargo?:Partial<Record<string,number>>
   specimens?:Partial<Record<MonsterMaterial,number>>
   prisoners?:number
+  settlers?:number
   clade?:string
   state:'moving'|'fighting'|'returning'
   battleId?:number

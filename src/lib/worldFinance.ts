@@ -8,10 +8,30 @@ import {staffed} from './worldTrades'
 
 function sign(b:Civic,terms:Omit<Contract,'state'|'signed'|'id'>,memo:string){
   const {a,b:recipient,sum}=terms
-  if(a===recipient||!(b.cash[a]>=sum)||!Number.isSafeInteger(b.cash[recipient]))return
+  if(a===recipient||!Number.isSafeInteger(sum)||sum<=0||!(b.cash[a]>=sum)||!Number.isSafeInteger(b.cash[recipient]+sum))return
   const c=contract(b,terms)
   if(c)transfer(b,a,recipient,sum,memo)
   return c
+}
+export function defenseBonds(b:Civic,i:number,issue:boolean){
+  const lender=bank(i),debtor=office(i)
+  const active=b.contracts.filter(c=>c.kind==='债券'&&c.a===lender&&c.b===debtor&&c.state==='有效').length
+  if(!issue||active>=6||b.cash[debtor]>=120||b.regions[i].companies[4].closed)return active
+  if(!sign(b,{a:lender,b:debtor,sum:80,due:b.day+180,town:i,kind:'债券',rate:4},'战争债券'))return active
+  record(b,i,'发行战争债券筹措防务经费')
+  return active+1
+}
+function reconcileDefenseBond(b:Civic,c:Contract){
+  if(c.kind!=='债券'||(c.state!=='有效'&&c.state!=='违约')||c.a!==office(c.town)||c.b!==bank(c.town))return
+  const paid=b.entries.find(([day,from,to,,memo])=>day===c.signed&&from===c.b&&to===c.a&&memo==='战争债券')
+  if(!paid||c.state==='违约'){
+    c.state='清算'
+    record(b,c.town,'旧战债放款或追索记录有误，封存待核，未扣款')
+    return
+  }
+  c.sum=paid[3]
+  c.a=bank(c.town);c.b=office(c.town)
+  record(b,c.town,'按放款记录核正旧战债金额与还款方向')
 }
 function mature(b:Civic,c:Contract){
   if(c.state!=='有效'||c.due>b.day||c.kind==='运输')return
@@ -51,6 +71,7 @@ function liquidation(b:Civic,c:Contract){
 export function financeDay(s:Society){
   const b=s.civic!
   for(const c of b.contracts){
+    reconcileDefenseBond(b,c)
     mature(b,c)
     liquidation(b,c)
     if(c.state==='违约'&&c.kind!=='借贷'&&b.day-c.due>=90){

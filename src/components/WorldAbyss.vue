@@ -42,7 +42,7 @@ const townRows=computed(()=>{
     const pending=research.projects.filter(project=>!project.done)
     const first=gaps[0],missing=pending[0]?.missing
     const more=gaps.length>1?'，另有 '+(gaps.length-1)+' 项未达标':''
-    const obstacle=research.hold||(first?`${first.name} ${first.value}/${first.need}${more}`:missing?'试制需要'+missing:'')
+    const obstacle=research.hold||research.plant||(first?`${first.name} ${first.value}/${first.need}${more}`:missing?'试制需要'+missing:'')
     return {td,macro,milestone,plan:{...research,points,checks,obstacle,completed:research.projects.length-pending.length}}
   })??[]
 })

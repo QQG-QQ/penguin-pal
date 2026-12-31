@@ -148,9 +148,12 @@ function fillHouseholds(s:Society){
     if(next>=0)rows[i]=rows.splice(next,1)[0]
   }
 }
+function passengersAway(s:Society){
+  return new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
+}
 export function vitalDay(map:Network,s:Society,visits?:number[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
-  const away=new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
+  const away=passengersAway(s)
   for(let i=book.rows.length-1;i>=0;i--){
     const row=book.rows[i],town=row[3]
     if(row[5]<0||away.has(row[0]))continue
@@ -178,11 +181,11 @@ export function vitalDay(map:Network,s:Society,visits?:number[]){
 export function applyWarCasualties(s:Society,town:number,limit:number,visits?:number[]){
   const book=s.registry
   if(!book||limit<=0||!s.counts[town]?.people)return [] as {key:number;slot:number;wasFriend:boolean}[]
-  const away=new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
+  const away=passengersAway(s)
   const fallen:{key:number;slot:number;wasFriend:boolean}[]=[]
   for(let i=book.rows.length-1;i>=0&&fallen.length<limit;i--){
     const row=book.rows[i]
-    if(row[3]!==town||row[5]<0||away.has(row[0]))continue
+    if(row[3]!==town||row[5]<0||away.has(row[0])||s.civic?.visitors?.[row[0]])continue
     const wasFriend=i<named&&(visits?.[i]??0)>0
     fallen.push({key:row[0],slot:i,wasFriend})
     retireIdentity(s,i,visits)
@@ -191,9 +194,19 @@ export function applyWarCasualties(s:Society,town:number,limit:number,visits?:nu
   return fallen
 }
 export function migrate(s:Society,from:number,to:number,limit:number,busy?:Set<number>){
-  const rows=s.registry!.rows
-  const eligible=(row:Life)=>row[3]===from&&!busy?.has(row[0])&&row[5]>=0&&row[5]<=s.day&&ageAt(row,s.day)>=cfg.adult&&ageAt(row,s.day)<cfg.retire
-  const id=rows.findIndex((r,i)=>i>1&&i<named&&i!==20&&eligible(r)&&s.homes.lastIndexOf(from)>i)
+  if(from===to||limit<=0)return 0
+  if(s.civic){
+    const r=s.civic.regions[from],people=s.counts[from].people
+    const away=s.civic.lines.reduce((n,l)=>n+(l.from===from&&!l.boarding?l.riders.length:0),0)
+    const left=Math.min(limit,people)-away
+    if(left>0&&(!r.relocation||r.relocation.until<s.day||limit>=people||r.relocation.to===to&&left>r.relocation.left))
+      r.relocation={to,left,until:s.day+6,relief:!s.counts[to].people}
+    return 0
+  }
+  const rows=s.registry!.rows,away=passengersAway(s)
+  const eligible=(row:Life)=>row[3]===from&&!busy?.has(row[0])&&!away.has(row[0])&&
+    row[5]>=0&&row[5]<=s.day&&ageAt(row,s.day)>=cfg.adult&&ageAt(row,s.day)<cfg.retire
+  const id=s.moving?-1:rows.findIndex((r,i)=>i>1&&i<named&&i!==20&&eligible(r)&&s.homes.lastIndexOf(from)>i)
   if(id>=0)s.moving={id,to}
   let moved=0
   for(let i=named;i<rows.length&&moved<limit-Number(id>=0);i++){

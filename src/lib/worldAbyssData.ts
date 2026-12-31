@@ -246,6 +246,7 @@ export interface TownDefense {
   relief: number
   refugees: number
   fallen: boolean
+  recoveryDays?: number
   occupiedBy: number
   underSiege: boolean
   siegeDays: number

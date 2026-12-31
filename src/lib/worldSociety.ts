@@ -150,6 +150,10 @@ function exchange(map:Network,s:Society,book?:EventBook){
 }
 function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather'],home?:number,abyss?:World['abyss'],host?:Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'civ'|'time'|'bag'|'society'|'abyss'>){
   const returning=overnight(map,s,book)
+  if(s.moving&&s.civic){
+    const key=s.registry!.rows[s.moving.id][0]
+    if(s.civic.visitors?.[key]||s.civic.lines.some(l=>l.riders.includes(key)||l.guests?.includes(key)))s.moving=null
+  }
   if(s.moving){
     const link=connection(map,s.homes[s.moving.id],s.moving.to,false)
     if(link&&impassable(map,map.links.indexOf(link),book))s.moving=null

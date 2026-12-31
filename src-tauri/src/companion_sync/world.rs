@@ -333,6 +333,14 @@ fn valid_escrow(book: &Value) -> bool {
     let mut total = 0_u64;
     for line in lines {
         let Some(cargo) = line["cargo"].as_object() else { return false };
+        if let Some(aid) = line.get("aid") {
+            if aid.as_u64().is_none_or(|n| n > 10) || line.get("contract").is_some() || line.get("foot").is_some()
+                || cargo.len() != 1 || cargo.get("粮食").and_then(Value::as_u64) != Some(6)
+            {
+                return false;
+            }
+            continue;
+        }
         if cargo.is_empty() && line.get("contract").is_none() {
             continue;
         }
@@ -778,7 +786,7 @@ fn valid_expansion(data: &Value) -> bool {
             || o.get("buildTarget").is_some_and(|v| !short_ok(v, 48))
             || o.get("buildTo").is_some_and(|v| !short_ok(v, 48))
             || o.get("buildPlace").is_some_and(|v| !matches!(v.as_str(), Some("home" | "water" | "woods" | "town" | "outpost" | "here")))
-            || o.get("civBuy").is_some_and(|v| !matches!(v.as_str(), Some("none" | "gear" | "vehicle")))
+            || o.get("civBuy").is_some_and(|v| !matches!(v.as_str(), Some("none" | "gear" | "vehicle" | "refill")))
             || o.get("animalKind").is_some_and(|v| !short_ok(v, 24))
             || o.get("mountId").is_some_and(|v| !v.is_u64())
             || o.get("eventId").is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
@@ -1228,6 +1236,21 @@ mod tests {
             "bag":{"fish":2},"affinity":{},"friends":[0,0],"built":[],"decor":[],"collection":[],
             "beds":vec![json!({"kind":0,"watered":0,"planted":0});12],"journal":[],
             "job":{"act":"rest","thought":"歇一会儿","start":at,"end":at+30000,"route":[249]}})
+    }
+
+    #[test]
+    fn relief_supplies_cannot_bypass_freight_escrow() {
+        let mut b = json!({"lines":[{"aid":0,"cargo":{"粮食":6}}],"contracts":[],"cash":{"escrow":0}});
+        assert!(valid_escrow(&b));
+        b["lines"][0]["aid"] = json!(11);
+        assert!(!valid_escrow(&b));
+        b["lines"][0]["aid"] = json!(10);
+        assert!(valid_escrow(&b));
+        b["lines"][0]["cargo"]["粮食"] = json!(7);
+        assert!(!valid_escrow(&b));
+        b["lines"][0]["cargo"]["粮食"] = json!(6);
+        b["lines"][0]["contract"] = json!(1);
+        assert!(!valid_escrow(&b));
     }
 
     #[test]

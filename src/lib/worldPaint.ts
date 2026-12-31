@@ -1,7 +1,6 @@
-import {footPosition} from './worldJourney'
+import {footPosition,journeyVehicle} from './worldJourney'
 import {drawAbyssLayer,drawTamedMonsters} from './worldAbyssArt'
 import {drawCivLayer,drawPetPersonalGear,drawPetPersonalVehicle} from './worldCivArt'
-import {petPersonalVehicle} from './worldCivSim'
 import {customPlotMature,isLandmarkDemolished,landmarkMod,projectLocation} from './worldExpansion'
 import {cropArt,produceStand} from './worldFarmArt'
 import {daylight,oceanClock} from './worldCalendar'
@@ -962,13 +961,13 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   }
   if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
   const mount=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'?activeMount(w):undefined
-  const personalVeh=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'&&(w.civ?.pet.vehicleFuel??0)>5?petPersonalVehicle(w):undefined
+  const personalVeh=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'?journeyVehicle(w.job):undefined
   const buddies=!air&&!seat?companionPets(w):[]
   for(const [idx,petBuddy] of buddies.entries()){
     drawPetBuddy(r,petBuddy,x-18-idx*15+Math.sin(t/420+idx)*2,y+4+idx*3,t)
   }
   if(!air&&!seat)drawTamedMonsters(ctx,r,w,x,y,t)
-  if(personalVeh&&walking&&(!mount||personalVeh.speed>=1.45)){
+  if(personalVeh&&walking){
     const bob=Math.sin(t/120)*1.4
     drawPetPersonalVehicle(r,personalVeh.id,x,y+bob,xOf(from)>xOf(to),t)
     return {x,y:y-7+bob,walking:false,inTransit:true}

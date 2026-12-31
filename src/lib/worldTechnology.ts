@@ -59,9 +59,11 @@ export function researchStatus(map:Network,s:Society,t:TownDefense){
       site&&!service(map.layout.districts[i],c,site)?site:practice&&!practice(r)?requires:''
     return {name,done,missing,build:!done&&missing===site?site:undefined}
   })
+  const factory=r.companies[1]
   const hold=risk||(!c.people?'无人居住':c.event==='洪水'?'洪水':r.food?.pressure?'缺粮':!staff?'等待研发人员到岗':'')
-  const canInvest=prerequisites.every(a=>a.value>=a.need)
-  return {next,checks,projects,hold,canInvest,funding,ready:!hold&&checks.every(a=>a.value>=a.need)&&projects.every(p=>p.done)}
+  const plant=factory.closed?'工厂停业':!factory.staff?'等待生产人员到岗':''
+  const canInvest=!plant&&prerequisites.every(a=>a.value>=a.need)
+  return {next,checks,projects,hold,plant,canInvest,funding,ready:!hold&&canInvest&&checks.every(a=>a.value>=a.need)&&projects.every(p=>p.done)}
 }
 
 export function changeResearch(t:TownDefense,delta:number){

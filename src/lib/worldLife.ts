@@ -22,7 +22,7 @@ import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
+import {actions,advance,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
 import {fieldCount,unlocked} from './worldRegions'
@@ -78,6 +78,27 @@ function validContinent(w:World){
   if(job.pace!==undefined&&!validPace(job.pace,!!w.clock))return false
   return job.route.every((p,i)=>unlocked(regionOf(p),w.built)&&passable(terrain(w.seed,p),w.built)&&(!i||distance(job.route[i-1],p)===1&&connected(job.route[i-1],p)))
 }
+function restorePassengerHomes(s:World['society']){
+  const b=s.civic,rows=s.registry?.rows
+  if(!b||!rows||!Array.isArray(b.lines)||b.lines.length>40)return
+  for(const line of b.lines){
+    if(!Array.isArray(line.guests)||line.guests.length>30)continue
+    for(const key of line.guests){
+      const v=b.visitors?.[key]
+      if(!v||v.at&&line.foot||v.town!==(v.at?line.from:line.to))continue
+      const home=v.at?line.to:line.from,slot=rows.findIndex(row=>row[0]===key)
+      if(slot<0||!s.counts[home])continue
+      const row=rows[slot]
+      if(row[5]<0||row[3]===home||!s.counts[row[3]]?.people)continue
+      if(slot<s.homes.length){
+        if(s.homes[slot]!==row[3])continue
+        s.homes[slot]=home
+      }
+      if(s.moving?.id===slot)s.moving=null
+      s.counts[row[3]].people--;s.counts[home].people++;row[3]=home
+    }
+  }
+}
 export function parseWorld(raw:string|null){
   if(!raw)return
   try{
@@ -109,6 +130,9 @@ export function parseWorld(raw:string|null){
     if(w.version!==1&&w.time!==w.stamp)return
     settleContinent(w)
     const net=civilization(w.seed)
+    const move=w.society?.moving
+    if(move&&Number.isSafeInteger(move.id)&&move.id>=2&&move.to===w.society.homes?.[move.id]&&
+      w.society.registry?.rows[move.id]?.[3]===move.to)w.society.moving=null
     if(w.society===undefined){
       w.society=foundSociety(w.seed,calendar(w).day)
       if(!old&&!preview&&!validContinent(w)&&j.route.every((p,i)=>!i||distance(j.route[i-1],p)===1)){
@@ -116,6 +140,7 @@ export function parseWorld(raw:string|null){
         if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
       }
     }
+    restorePassengerHomes(w.society)
     if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validCiv(w)||!validExpansion(w))return
     initializeTowns(w.society,net)
     initializeCivic(w)
@@ -258,7 +283,7 @@ const wishDefaultFocus:Record<Wish,BrainAction[]>={
   wander:['explore','mine'],friends:['visit','trade'],ranch:['feed','farm']
 }
 function petPerception(w:World){
-  const pos=w.job.route[w.job.route.length-1]??w.home
+  const pos=location(w).from
   const region=regionOf(pos)
   const map=civilization(w.seed)
   const knownRegions=regions.map((_,i)=>i).filter(i=>unlocked(i,w.built)&&knowsRegion(w,i))
@@ -530,7 +555,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
       replay=structuredClone(original)
       if(replay.clock)changeRate(replay,replay.clock.offline)
       replay.events??=eventBook(replay.stamp)
-      finishTravel(replay,target,mind)
+      finishTravel(replay,target,mind,true)
     }
     replay.weather=original.weather
     const start=Math.max(replay.events!.next,target-rules.economy.catchup*dayLength)

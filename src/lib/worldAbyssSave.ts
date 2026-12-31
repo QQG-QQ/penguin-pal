@@ -72,6 +72,7 @@ export function validAbyss(w:Pick<World,'abyss'|'society'>):boolean{
     if(!int(t.warTax)||!int(t.warBonds)||typeof t.curfew!=='boolean'||typeof t.conscription!=='boolean')return false
     if(!int(t.hoarding)||!int(t.relief)||!int(t.refugees))return false
     if(typeof t.fallen!=='boolean'||!int(t.occupiedBy,0,state.nextId)||typeof t.underSiege!=='boolean'||!int(t.siegeDays))return false
+    if(t.recoveryDays!==undefined&&!int(t.recoveryDays,0,29))return false
     if(!int(t.raidsRepelled)||!int(t.casualties)||!int(t.truceWith,0,state.nextId))return false
     if(!int(t.lastExpedition,-1000)||!int(t.intelShared))return false
   }

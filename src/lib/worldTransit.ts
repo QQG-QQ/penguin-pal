@@ -10,7 +10,7 @@ import {file} from './worldLaw'
 import {companyKind,facility,service} from './worldTown'
 import {routeIndex,routeProfile,walkDuration,walkingSpeed} from './worldTravel'
 import {industry,staffed} from './worldTrades'
-import {abandon,adjust,availableFood,capacity,contract,firm,fits,foodReserve,office,person,provisions,record,stock,transfer,type Good,type Run} from './worldLedger'
+import {abandon,account,adjust,availableFood,capacity,contract,firm,fits,foodReserve,office,person,provisions,record,resettleTown,stock,transfer,type Good,type Run} from './worldLedger'
 
 export const modes=[
   {name:'班车',hours:[6,14],speed:42,seats:8,capacity:12,cost:2},
@@ -140,6 +140,8 @@ function reachesStation(w:Departure,line:Run,key:number,p:number){
 }
 function reserve(w:Departure,line:Run,group:number[],payer:string){
   const cost=line.foot?0:modes[line.mode].cost,b=w.society.civic!
+  const s=w.society
+  if(s.moving&&group.includes(s.registry!.rows[s.moving.id][0]))return false
   const pending=line.boarding?.reduce((n,[,,fee,a])=>a===payer?n+fee:n,0)??0
   if(b.cash[payer]<pending+cost*group.length||group.some(k=>dutyAt(w.events,k,w.time)))return false
   const origins=group.map(k=>w.locate?w.locate(w.time).get(k):w.map.towns[line.from].p)
@@ -151,6 +153,7 @@ function reserve(w:Departure,line:Run,group:number[],payer:string){
 function resettle(w:Departure,line:Run,space:number){
   const s=w.society,b=s.civic!,{from,to}=line
   const busy=new Set([...b.lines.flatMap(passengers),...Object.keys(b.visitors??{}).map(Number)])
+  if(s.moving)busy.add(s.registry!.rows[s.moving.id][0])
   const rows=s.registry!.rows.filter(a=>a[3]===from&&a[5]>=0)
   const minor=(a:typeof rows[number])=>s.day-a[1]<rules.population.adult*rules.population.yearDays
   const ready=(a:typeof rows[number])=>!busy.has(a[0])&&!dutyAt(w.events,a[0],w.time)
@@ -186,7 +189,20 @@ function board(w:Departure,line:Run){
   const s=w.society,b=s.civic!,{from,to}=line,map=w.map
   const arriving=b.lines.reduce((n,l)=>n+(l.to===to?l.riders.length:0),0)
   const space=Math.min(line.seats,map.towns[to].capacity-s.counts[to].people-arriving)
-  if(space<=0||displaced(s,to)||!s.counts[to].people)return
+  if(space<=0)return
+  const move=b.regions[from].relocation
+  if(line.foot&&move&&move.to===to&&move.until>=s.day){
+    const target=w.abyss?.towns[to]
+    if(target?.underSiege||s.counts[to].event==='洪水'||!move.relief&&(target?.fallen||displaced(s,to)))return
+    if(move.relief&&(!s.counts[from].people||w.abyss?.groups.some(g=>g.id===target?.occupiedBy&&g.pop>=10)))return
+    const room=move.relief?Math.min(8,s.counts[from].people-12):availableFood(s,to)-foodReserve(s,to)-arriving
+    if(room>0&&stock(s,move.relief?from:to,'水')){
+      resettle(w,line,Math.min(space,move.left,room))
+      if(line.riders.length)line.relocation=move.relief?'relief':'evacuate'
+    }
+    return
+  }
+  if(displaced(s,to)||!s.counts[to].people||w.abyss?.towns[to]?.fallen)return
   if(displaced(s,from)){
     const welcome=availableFood(s,to)-foodReserve(s,to)-arriving
     if(welcome<1||!stock(s,to,'水')||s.counts[to].event==='洪水')return
@@ -276,16 +292,19 @@ function schedule(w:Departure,link:number,from:number,mode:number,traffic:number
 }
 function issue(w:Departure,link:number,from:number){
   const s=w.society,b=s.civic!,map=w.map,edge=map.links[link],to=from===edge.a?edge.b:edge.a
-  const back=returning(w,from,to,edge.sea),emergency=displaced(s,from)
+  const move=b.regions[from].relocation
+  if(move&&move.until<s.day)delete b.regions[from].relocation
+  const planned=!edge.sea&&move?.to===to&&move.until>=s.day
+  const back=returning(w,from,to,edge.sea),emergency=displaced(s,from)||planned
   const stranded=!edge.sea&&back.some(key=>w.time-b.visitors![key].until>=24*hourMs)
   const foot=emergency&&!edge.sea||stranded
   const mode=foot?0:lineMode(map,s,link),type=modes[mode],depart=w.time+hourMs,hour=new Date(depart).getHours()
-  if(!type.hours.includes(hour)||!stranded&&(!s.counts[from].people||!s.counts[to].people)||b.lines.length>=40)return
+  if(!type.hours.includes(hour)||!stranded&&(!s.counts[from].people||!s.counts[to].people&&!planned)||b.lines.length>=40)return
   const traffic=b.lines.filter(l=>l.link===link)
   if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
   const grid=b.regions[from].upkeep,power=mode===2?'电力':'燃料',cost=mode===3?2:1
   const {line,duration,onFoot}=schedule(w,link,from,mode,traffic.length)
-  if(foot&&hour===6&&(s.day%7===from%7||stranded)&&!halted(w,map,line)){
+  if(foot&&hour===6&&(planned||s.day%7===from%7||stranded)&&!halted(w,map,line)){
     line.foot=true;line.duration=onFoot
     if(emergency)board(w,line)
     guests(w,line,back)
@@ -295,18 +314,27 @@ function issue(w:Departure,link:number,from:number){
     }
     delete line.foot;line.duration=duration
   }
-  if(stranded&&hour===6)return
+  if(stranded&&hour===6||!s.counts[to].people||planned||w.abyss?.towns[to]?.fallen&&!back.length)return
   if(halted(w,map,line)||!fits(s,from,{[power]:-cost}))return
   const available=b.regions[from].companies[5].staff||b.regions[from].companies[2].staff
   if(!available||b.regions[from].companies[2].closed)return
   const mail=b.letters[from]||b.post.some(([a,d])=>a===from&&d===to)
   const needed=repairSupply(s,from,to)
+  const donor=w.abyss?.towns[from]
+  const aid=w.abyss?.towns[to]?.underSiege&&donor&&!donor.fallen&&!donor.underSiege&&donor.roles.hauler>0&&
+    s.day%3===0&&hour===type.hours[0]&&s.counts[from].stores>Math.max(75,foodReserve(s,from)+5)&&
+    s.counts[to].stores+inbound(s,to,'粮食')<=capacity('粮食')-6&&!b.lines.some(l=>l.to===to&&l.aid!==undefined)
   const urgent=grainOrder(s,from,to)?'粮食':needed&&!inbound(s,to,needed)?needed:undefined
   const regular=back.length||mail||type.hours[0]===hour&&(s.day+link)%3===0
-  if(stock(s,from,power)-cost<2||!regular&&!urgent&&!emergency)return
+  if(stock(s,from,power)-cost<2||!regular&&!urgent&&!emergency&&!aid)return
   const payer=b.cash[firm(from,2)]>=type.cost?firm(from,2):office(from)
-  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency&&!back.length)return
-  const freight=urgent&&consignment(s,line,urgent)
+  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency&&!back.length&&!aid)return
+  if(aid&&adjust(s,from,{粮食:-6})){
+    line.aid=Math.min(10,donor.supplies)
+    donor.supplies-=line.aid
+    line.cargo.粮食=6
+  }
+  const freight=line.aid!==undefined||urgent&&consignment(s,line,urgent)
   if(!freight&&!regular&&!emergency)return
   board(w,line)
   guests(w,line,back)
@@ -335,8 +363,16 @@ function arrivals(w:World,map:Network,line:Run){
     const row=s.registry!.rows.find(r=>r[0]===key)
     if(!row||row[5]<0||row[3]!==from)continue
     const slot=s.registry!.rows.indexOf(row)
+    if(s.moving?.id===slot)s.moving=null
     if(slot<s.homes.length)s.homes[slot]=to
     row[3]=to;s.counts[from].people--;s.counts[to].people++
+    const source=w.civ?.towns[from].demo,dest=w.civ?.towns[to].demo
+    if(source&&dest&&source.total>s.counts[from].people){
+      const age=(s.day-row[1])/rules.population.yearDays
+      const cohort=age<rules.population.adult?'young':age>=rules.population.retire?'elder':'adult'
+      const available=source[cohort]?cohort:source.adult?'adult':source.young?'young':'elder'
+      if(source[available]){source[available]--;dest[cohort]++;source.total--;dest.total++}
+    }
     moved++
     b.arrivals[key]=w.time
     const roster=b.regions[from].industry?.staff
@@ -344,6 +380,13 @@ function arrivals(w:World,map:Network,line:Run){
     b.workers[key][0]=-1;b.workers[key][6]=b.workers[key][7]=0
   }
   if(moved){
+    resettleTown(s,to)
+    const target=w.abyss?.towns[to]
+    if(target&&line.relocation==='evacuate')target.refugees+=moved
+    if(target&&line.relocation==='relief'&&!w.abyss?.groups.some(g=>g.id===target.occupiedBy&&g.pop>=10)){
+      target.fallen=false;target.occupiedBy=0;target.recoveryDays=0;target.wall=Math.max(20,target.wall)
+      record(b,to,'重建队抵达，居民恢复自治')
+    }
     provisions(b.regions[from]).departed+=moved
     record(b,from,moved+' 位居民迁至'+map.towns[to].name)
     if(!s.counts[from].people)abandon(s,from)
@@ -409,8 +452,17 @@ function deliver(w:World,map:Network,line:Run){
     delete w.job.ride;delete w.job.march;w.job.arrival=true
     record(b,to,'企鹅乘'+modes[line.mode].name+'抵达')
   }
+  if(line.aid!==undefined){
+    const depot=b.regions[to].depot,td=w.abyss?.towns[to]
+    depot.粮食=(depot.粮食??0)+6
+    provisions(b.regions[to]).imports+=6
+    if(td)td.supplies+=line.aid
+    record(b,to,map.towns[from].name+'的 6 份援粮'+(line.aid?'和 '+line.aid+' 份军需':'')+'抵达')
+  }
   if(order){
     transfer(b,'escrow',order.b,order.sum,'货款');order.state='履行'
+    const buyer=account(b,order.a)
+    if(buyer)buyer.expense+=order.sum
     const depot=b.regions[to].depot
     for(const k of Object.keys(line.cargo) as Good[]){
       const units=line.cargo[k]!
@@ -474,6 +526,11 @@ function dispatch(w:Departure,line:Run){
     for(const [key] of tickets)delete b.attendance.returning[key]
   }
   line.supplies=pack(s,line.from,meals,water)
+  const move=b.regions[line.from].relocation
+  if(line.relocation&&move?.to===line.to){
+    move.left-=line.riders.length
+    if(move.left<=0)delete b.regions[line.from].relocation
+  }
   return true
 }
 function shortage(s:Society,keys:number[]){

@@ -451,6 +451,14 @@ class IncrementalSyncScenarios(unittest.TestCase):
         return {"token": "a1", "data": {"version": 2, "time": NOW, "stamp": NOW, "seed": 1,
                 "job": {}, "bag": {"fish": 3}, "beds": [], "journal": []}}
 
+    def test_relief_cargo_is_separate_from_paid_freight(self):
+        line = {"aid": 0, "cargo": {"粮食": 6}}
+        book = {"lines": [line], "contracts": [], "cash": {"escrow": 0}}
+        server.validate_escrow(book)
+        for changes in ({"aid": False}, {"aid": 11}, {"contract": 1}, {"foot": True}, {"cargo": {"粮食": 7}}, {"cargo": {"工具": 6}}):
+            with self.assertRaises(ValueError):
+                server.validate_escrow(dict(book, lines=[dict(line, **changes)]))
+
     def test_world_clock_migration_pause_and_rollback(self):
         update = self.start_world()
         self.world("A", update=update)

@@ -723,7 +723,7 @@ function executeAiOrder(w:World,m:Mind,order:WorldAiOrder):Job{
     w.abyss.pet.path=order.abyssPath
     w.abyss.pet.lastPathDay=w.abyss.day
   }
-  if(order.civBuy==='gear'||order.civBuy==='vehicle'){
+  if(order.civBuy&&order.civBuy!=='none'){
     const purchased=buyPetCivUpgrade(w,order.civBuy,civilization(w.seed))
     if(purchased.ok&&purchased.msg)note(w,purchased.msg,true)
   }
@@ -1361,11 +1361,11 @@ function interrupt(w:World,at:number,m:Mind,offline:boolean,aiControlled=false){
   delete w.trip
   w.job=afterArrival(w,m,offline,aiControlled)
 }
-export function finishTravel(w:World,now:number,m:Mind){
+export function finishTravel(w:World,now:number,m:Mind,aiControlled=false){
   const job=w.job
   if(now<=job.end+offlineLimit||(!job.ride&&(!job.march||job.route.length===1&&!job.survey)))return
   while(w.job===job&&job.end<=now&&job.end>w.time){
-    advance(w,job.end,m,true)
+    advance(w,job.end,m,true,aiControlled)
   }
 }
 export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=false){
@@ -1378,7 +1378,7 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
   ensureAbyss(w)
   ensureCiv(w)
   w.events??=eventBook(w.stamp)
-  if(!offline)finishTravel(w,now,m)
+  if(!offline)finishTravel(w,now,m,aiControlled)
   const startBucket=Math.floor(w.time/civStep)
   const resting=(w.job.act==='sleep'||!!w.job.march||!!w.job.ride)&&now<=w.job.end+offlineLimit
   if(now<w.time||!resting&&now-w.time>Math.max(offlineLimit,30000*(w.clock?.rate??1))){
@@ -1442,7 +1442,7 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
   const endBucket=Math.floor(now/civStep)
   const civTicks=Math.min(Math.ceil(offlineLimit/civStep),Math.max(0,endBucket-startBucket))
   for(let k=0;k<civTicks;k++){
-    stepCivRealtime(w,civilization(w.seed),civStep,(endBucket-civTicks+k+1)*civStep)
+    stepCivRealtime(w,civilization(w.seed),civStep,(endBucket-civTicks+k+1)*civStep,aiControlled)
   }
   if(w.clock){
     w.clock.dayStart=calendar(w).dayStart

@@ -84,6 +84,7 @@ function transit(b:Civic,w:World,map:Network){
     if(!l||!link(l.link)||!int(l.mode)||!modes[l.mode]||ids.has(l.id)||!inventory(l.cargo))return false
     const edge=map.links[l.link]
     if(l.knowledge!==undefined&&(!numbers(l.knowledge,2)||l.knowledge.length!==2||l.knowledge[0]>10||l.knowledge[1]>6))return false
+    if(l.relocation!==undefined&&(!l.foot||!['evacuate','relief'].includes(l.relocation)))return false
     if(l.foot!==undefined&&(l.foot!==true||l.mode!==0||edge.sea||w.job.ride===l.id||l.letters||l.contract!==undefined))return false
     if(l.fresh!==undefined&&(!l.cargo.果蔬||!numbers(l.fresh,2)||l.fresh.length!==2||
       l.fresh[0]>=15||l.fresh[1]>=b.regions.length))return false
@@ -107,7 +108,8 @@ function transit(b:Civic,w:World,map:Network){
       riders.add(key)
     }
     const load=Object.values(l.cargo).reduce<number>((n,v)=>n+(v??0),0)
-    if(seats.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined))return false
+    if(l.aid!==undefined&&(!int(l.aid)||l.aid>10||!w.abyss||l.foot||l.contract!==undefined||l.cargo.粮食!==6||Object.keys(l.cargo).length!==1))return false
+    if(seats.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined||l.aid!==undefined))return false
     if(l.contract!==undefined){
       const c=b.contracts.find(c=>c.id===l.contract)
       if(!c||!c.sum||c.town!==l.to||c.a!==firm(l.to,2)||![firm(l.from,0),firm(l.from,1)].includes(c.b)||c.kind!=='运输'||c.state!=='有效'||escrow.has(c.id))return false
@@ -120,6 +122,9 @@ function transit(b:Civic,w:World,map:Network){
     list(b.post,48)&&b.post.every(a=>list(a,3)&&int(a[0])&&int(a[1])&&mail(a[2],a[0],a[1]))
 }
 function facilities(r:Region,count:number){
+  const move=r.relocation
+  if(move!==undefined&&(!move||!int(move.to)||move.to>=count||!int(move.left)||!move.left||
+    move.left>5000||!int(move.until)||typeof move.relief!=='boolean'))return false
   const aWork=r.industry
   const team=aWork?.faculty
   if(team!==undefined&&(!team||!int(team.day)||!int(team.education)||team.education>100||
@@ -130,6 +135,7 @@ function facilities(r:Region,count:number){
     !numbers(aWork.sites,32)||!aWork.sites.every(p=>p<cols*rows)||aWork.study>24||
     ![aWork.study,aWork.surveys,aWork.lastField,aWork.lastReport,aWork.tools,aWork.bought,aWork.previousOrders,aWork.previousImports].every(int)))return false
   const f=r.food
+  if(f?.suspended!==undefined&&(f.abandoned===undefined||!numbers(f.suspended,6)||f.suspended.some(j=>j>=6)))return false
   if(f!==undefined&&(!f||![f.pressure,f.due,f.aid,f.hunted,f.gathered,f.fished,f.imports,f.departed].every(int)||
     f.pressure>rules.food.maxPressure||f.due>rules.population.limit||f.abandoned!==undefined&&!int(f.abandoned)))return false
   const g=r.upkeep,a=r.batches

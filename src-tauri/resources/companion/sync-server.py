@@ -985,6 +985,11 @@ def validate_escrow(book):
     for line in book["lines"]:
         if not isinstance(line, dict) or not isinstance(line.get("cargo"), dict):
             raise ValueError("invalid cargo")
+        if "aid" in line:
+            if (type(line["aid"]) is not int or not 0 <= line["aid"] <= 10 or "contract" in line or "foot" in line
+                    or line["cargo"] != {"粮食": 6} or type(line["cargo"]["粮食"]) is not int):
+                raise ValueError("invalid relief cargo")
+            continue
         if not line["cargo"] and "contract" not in line:
             continue
         key = line.get("contract")
@@ -1274,7 +1279,7 @@ def validate_world(data, previous):
                 or "buildTarget" in o and not short_ok(o["buildTarget"], 96)
                 or "buildTo" in o and not short_ok(o["buildTo"], 96)
                 or "buildPlace" in o and o["buildPlace"] not in ("home", "water", "woods", "town", "outpost", "here")
-                or "civBuy" in o and o["civBuy"] not in ("none", "gear", "vehicle")
+                or "civBuy" in o and o["civBuy"] not in ("none", "gear", "vehicle", "refill")
                 or "animalKind" in o and not short_ok(o["animalKind"], 48)
                 or "mountId" in o and (type(o["mountId"]) is not int or o["mountId"] < 0)
                 or "eventId" in o and (type(o["eventId"]) is not int or o["eventId"] < 1)

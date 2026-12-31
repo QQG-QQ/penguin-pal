@@ -2,7 +2,7 @@ import type {World} from './companionWorld'
 import {materialNames} from './worldAbyssData'
 import {cols,distance,rows} from './worldMap'
 import {
-  battleKindNames,chaosDomainNames,damageTypes,energySpecMap,fieldUnitNames,gangKindNames,
+  battleKindNames,chaosDomainNames,civGoods,damageTypes,energySpecMap,fieldUnitNames,gangKindNames,
   penaltyOrder,regimeNames,zoneNames,type ButterflyChain,type CivState
 } from './worldCivData'
 
@@ -62,6 +62,11 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     num(u.supplies,0,100)&&num(u.fuel,0,100)&&['moving','fighting','returning'].includes(u.state)&&int(u.bornAt)&&
     (u.stepAt===undefined||int(u.stepAt))&&(u.pace===undefined||num(u.pace,0,80))&&
     (u.stop===undefined||int(u.stop))&&(u.drone===undefined||typeof u.drone==='boolean')&&
+    (u.settlers===undefined||u.kind==='refugee'&&u.mission==='migrate'&&int(u.settlers,4,10))&&
+    (u.prisoners===undefined||u.mission==='escort_prisoner'&&int(u.prisoners))&&
+    (u.cargo===undefined||u.cargo&&typeof u.cargo==='object'&&!Array.isArray(u.cargo)&&
+      (u.mission==='trade'||u.mission==='purge_nest'||u.mission==='explore_nest')&&
+      Object.entries(u.cargo).every(([k,v])=>civGoods.includes(k)&&int(v,1,999999)))&&
     (u.specimens===undefined||u.state==='returning'&&(u.mission==='purge_nest'||u.mission==='explore_nest')&&
       u.specimens&&typeof u.specimens==='object'&&!Array.isArray(u.specimens)&&
       Object.entries(u.specimens).every(([k,v])=>Object.prototype.hasOwnProperty.call(materialNames,k)&&int(v,1)))&&

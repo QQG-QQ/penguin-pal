@@ -3,9 +3,9 @@ import {normalizeTechnology,researchShift,stepTechnology} from './worldTechnolog
 import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
-import {foundRefugeeSettlement} from './worldDevelopment'
-import {adjust,contract,firm,office,record,stock,transfer} from './worldLedger'
-import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMap'
+import {defenseBonds} from './worldFinance'
+import {adjust,firm,office,record,stock,transfer} from './worldLedger'
+import {cols,distance,noise,passable,regionOf,regions,rows,sites,terrain,wet,xOf,yOf} from './worldMap'
 import {applyWarCasualties,migrate,personName} from './worldPopulation'
 import type {Society} from './worldSociety'
 import {
@@ -353,6 +353,10 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
           :clamp(site.p+Math.round((rng(seed,g.id,day+17)-0.5)*20)+Math.round((rng(seed,g.id,day+19)-0.5)*20)*cols,cols*4,cols*(rows-4))
         const tx=clamp(xOf(targetTile),6,cols-7),ty=clamp(yOf(targetTile),6,rows-7)
         const nextP=ty*cols+tx
+        if(toSurface){
+          const ground=terrain(seed,nextP)
+          if(wet(ground)||!passable(ground,[])||map.layout.land.has(nextP))continue
+        }
         const area=regionOf(nextP)
         const newDepth=toSurface?0:clamp(site.depth+(rng(seed,g.id,day+23)<0.72?-1:1),1,5)
         const existingNear=a.sites.find(s=>s.id!==site.id&&s.surface===toSurface&&Math.abs(s.depth-newDepth)<=1&&distance(s.p,nextP)<=24)
@@ -592,13 +596,6 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
       td.warTax=clamp(Math.floor(td.alert/18),1,5)
       const tax=Math.min(b.cash[firm(i,2)]??0,td.warTax*3)
       if(tax>0)transfer(b,firm(i,2),office(i),tax,'战时税')
-      if(td.underSiege&&b.cash[office(i)]<120&&td.warBonds<6){
-        const bond=contract(b,{a:office(i),b:firm(i,4),sum:80,due:b.day+180,town:i,kind:'债券',rate:4})
-        if(bond&&transfer(b,firm(i,4),office(i),Math.min(80,b.cash[firm(i,4)]??0),'战争债券')){
-          td.warBonds++
-          record(b,i,'发行战争债券筹措防务经费')
-        }
-      }
       if(td.underSiege&&r.price<6&&a.day%3===0)r.price=clamp(r.price+1,2,6)
       td.hoarding=clamp(td.hoarding+(td.roles.merchant>0&&td.alert>=55?2:-1),0,30)
       td.relief=clamp(td.relief+(td.roles.medic+td.roles.hauler>0?2:0),0,40)
@@ -607,6 +604,7 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
       td.hoarding=Math.max(0,td.hoarding-2)
     }
 
+    td.warBonds=defenseBonds(b,i,td.alert>=38&&td.underSiege)
     const matCraft=Number(td.materials.chitin+td.materials.core>0)
     if(td.roles.artisan>0&&td.arsenal<Math.max(8,c.people)&&(stock(s,i,'钢材')>=5||stock(s,i,'木材')>=10||matCraft>0)){
       if(stock(s,i,'钢材')>=5)adjust(s,i,{钢材:-1})
@@ -639,12 +637,6 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
       const otd=a.towns[other]
       if(!otd||otd.fallen||s.counts[other].people<=0)continue
       if(td.scoutNet>=35&&otd.intelShared<10)otd.intelShared++
-      if(otd.underSiege&&!td.underSiege&&c.stores>75&&td.roles.hauler>0&&a.day%3===0){
-        if(adjust(s,i,{粮食:-6})&&adjust(s,other,{粮食:6})){
-          otd.supplies=clamp(otd.supplies+10,0,300)
-          addLog(a,a.day,`${map.towns[i].name}向遭围攻的${map.towns[other].name}运送援粮与军需。`,false,map.towns[other].p)
-        }
-      }
     }
   }
 }
@@ -692,15 +684,29 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
     }
     stepWarEconomyAndDefenses(a,s,map,td,i,threat)
 
-    if(td.fallen&&s.counts[i].people===0){
+    if(td.fallen){
+      const occupier=a.groups.find(g=>g.id===td.occupiedBy)
+      if(occupier&&occupier.pop>=10){
+        td.recoveryDays=0
+        if(s.civic&&s.counts[i].people){
+          const safe=roadNeighbors(map,i).find(j=>!a.towns[j].fallen&&!a.towns[j].underSiege&&s.counts[j].people>0&&s.counts[j].people<map.towns[j].capacity)
+          if(safe!==undefined)migrate(s,i,safe,s.counts[i].people)
+        }
+        continue
+      }
+      td.recoveryDays=s.counts[i].people>0&&!hostiles.length?(td.recoveryDays??0)+1:0
+      if(td.recoveryDays>=30){
+        td.fallen=false;td.occupiedBy=0;td.recoveryDays=0;td.wall=Math.max(10,td.wall)
+        addLog(a,day,map.towns[i].name+'的留守居民在占领者撤离后恢复自治。',true,townPos)
+        continue
+      }
       const linked=roadNeighbors(map,i)
       const rescuer=linked.map(idx=>a.towns[idx]).find(o=>o&&!o.fallen&&s.counts[o.town].people>=35&&townDefensePower(o,s.counts[o.town].people)>180)
-      if(rescuer&&rng(seed,i+211,day)<0.025){
-        const group=a.groups.find(g=>g.id===td.occupiedBy)
-        if(!group||group.pop<10){
-          td.fallen=false;td.occupiedBy=0;td.wall=20
-          const moved=migrate(s,rescuer.town,i,8)
-          if(moved>0)addLog(a,day,`${map.towns[rescuer.town].name}派队光复并重建了沦陷的${map.towns[i].name}（迁入 ${moved} 人）。`,true,townPos)
+      if(rescuer&&!s.counts[i].people&&rng(seed,i+211,day)<0.025){
+        const moved=migrate(s,rescuer.town,i,8)
+        if(moved>0){
+          td.fallen=false;td.occupiedBy=0;td.recoveryDays=0;td.wall=20
+          addLog(a,day,`${map.towns[rescuer.town].name}派队光复并重建了沦陷的${map.towns[i].name}（迁入 ${moved} 人）。`,true,townPos)
         }
       }
       continue
@@ -792,12 +798,6 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
         addLog(a,day,`${map.towns[i].name}防线崩毁，被${activeRaidTarget.name}攻陷！`,true,townPos)
         if(s.civic){
           record(s.civic,i,'防线失守，城镇陷落')
-          const avoid=a.sites.filter(st=>st.surface).map(st=>st.p)
-          const year=new Date(day*86400000).getUTCFullYear()
-          const camp=foundRefugeeSettlement(map,s,i,year,Math.max(8,td.refugees||10),avoid)
-          if(camp){
-            addLog(a,day,`${map.towns[i].name}幸存居民迁往安全地带，建立新聚落「${camp.name}」。`,true,camp.p)
-          }
         }
       }
     }else{
@@ -1023,7 +1023,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       const town=threatActive?a.towns.find((t,idx)=>!t.fallen&&s.counts[idx].people>0):undefined
       if(town){
         town.arsenal=clamp(town.arsenal+3,0,500)
-        town.supplies=clamp(town.supplies+4,0,300)
+        if(town.supplies<300)town.supplies=Math.min(300,town.supplies+4)
         pet.missions++
       }
       break

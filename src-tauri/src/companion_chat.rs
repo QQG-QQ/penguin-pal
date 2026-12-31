@@ -1295,11 +1295,11 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             text.push_str(&format!(" 眼前动向:{}。", scene.join("，")));
         }
         if let Some(shops) = data.get("shopOptions").and_then(Value::as_array) {
-            let items: Vec<String> = shops.iter().take(2).filter_map(|o| {
-                let kind = o.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "gear" | "vehicle"))?;
+            let items: Vec<String> = shops.iter().take(3).filter_map(|o| {
+                let kind = o.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "gear" | "vehicle" | "refill"))?;
                 let label = o.get("label").and_then(Value::as_str).filter(|s| safe_short_token(s, 40))?;
                 let cost = o.get("cost").and_then(Value::as_u64).filter(|n| *n <= 100000)?;
-                let kind_cn = if kind == "gear" { "武装" } else { "载具" };
+                let kind_cn = match kind { "gear" => "武装", "refill" => "补给", _ => "载具" };
                 Some(format!("civBuy={kind}({kind_cn}:{label}·{cost}贝币)"))
             }).collect();
             if !items.is_empty() {
@@ -1352,7 +1352,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             text.push_str(&format!(" 当前心愿:{wish}。"));
         }
     }
-    text.push_str(" 请亲自决定下一步具体做什么，顺着刚才的经历、心里记挂的小目标、眼前物资、天气时辰与兴致自然往下过日子；背景经历仅作心里有数，不要每次都挂在嘴边反复复述旧事（例如别反复念叨救援了几次或以前建过什么）。返回严格 JSON：act(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/tame/livestock/visit/trade/rest/sleep/decorate/event)；reply 选心愿(garden/angler/builder/wander/friends/ranch)；region 选已知地区编号0~11、12探索未知方向或-1留在原地（建造时选要把建筑修在哪个已知地区）；balloon 布尔(是否乘热气球)；buildOp(none/new/upgrade/repair/repurpose/demolish)；buildTarget 填建造候选中的 target 或 none；buildTo 改建目标建筑名或 none；buildPlace 建造选址偏好(home家门口/water临水/woods林边/town近镇/outpost外围前哨/here就地)；civBuy 顺道购置升级(none/gear换武装/vehicle买载具)；animalKind 选驯兽或添养动物英文代号或 none；mountId 填已驯坐骑id、0步行或-1不变；eventId 填待回应见闻id或0；eventResponse(none/观察/帮忙/调查/记录/社交/避险)；abyssPath(auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat，未感知威胁选auto)；goal 用24字以内写下当前记挂的跨步小目标（可沿用或更新，达成或不想做时填none）；thought 用12~30字自然口语的第一人称自言自语写出眼前念头，像真人平时心里想的那样随性自然，不要写工作汇报，换个说法别和上次重复，不夹杂英文术语，不自称AI或桌宠。");
+    text.push_str(" 请亲自决定下一步具体做什么，顺着刚才的经历、心里记挂的小目标、眼前物资、天气时辰与兴致自然往下过日子；背景经历仅作心里有数，不要每次都挂在嘴边反复复述旧事（例如别反复念叨救援了几次或以前建过什么）。返回严格 JSON：act(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/tame/livestock/visit/trade/rest/sleep/decorate/event)；reply 选心愿(garden/angler/builder/wander/friends/ranch)；region 选已知地区编号0~11、12探索未知方向或-1留在原地（建造时选要把建筑修在哪个已知地区）；balloon 布尔(是否乘热气球)；buildOp(none/new/upgrade/repair/repurpose/demolish)；buildTarget 填建造候选中的 target 或 none；buildTo 改建目标建筑名或 none；buildPlace 建造选址偏好(home家门口/water临水/woods林边/town近镇/outpost外围前哨/here就地)；civBuy 顺道购置升级(none/gear换武装/vehicle买载具/refill给现有载具补给)；animalKind 选驯兽或添养动物英文代号或 none；mountId 填已驯坐骑id、0步行或-1不变；eventId 填待回应见闻id或0；eventResponse(none/观察/帮忙/调查/记录/社交/避险)；abyssPath(auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat，未感知威胁选auto)；goal 用24字以内写下当前记挂的跨步小目标（可沿用或更新，达成或不想做时填none）；thought 用12~30字自然口语的第一人称自言自语写出眼前念头，像真人平时心里想的那样随性自然，不要写工作汇报，换个说法别和上次重复，不夹杂英文术语，不自称AI或桌宠。");
     Ok(text)
 }
 
@@ -1455,7 +1455,7 @@ fn parse_world_plan(result: &Value) -> Result<Value, String> {
         }
     }
     if let Some(cb) = result.get("civBuy").and_then(Value::as_str).map(str::trim) {
-        if matches!(cb, "gear" | "vehicle") {
+        if matches!(cb, "gear" | "vehicle" | "refill") {
             out.insert("civBuy".into(), json!(cb));
         }
     }
@@ -1949,6 +1949,8 @@ mod tests {
         assert!(parsed.get("buildTo").is_none());
         assert_eq!(parsed["buildPlace"], "water");
         assert_eq!(parsed["civBuy"], "gear");
+        let refill = parse_world_plan(&json!({"act":"trade","civBuy":"refill"})).unwrap();
+        assert_eq!(refill["civBuy"], "refill");
         assert_eq!(parsed["animalKind"], "horse");
         assert_eq!(parsed["mountId"], 1);
         assert_eq!(parsed["eventId"], 7);

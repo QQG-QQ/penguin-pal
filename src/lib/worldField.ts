@@ -107,6 +107,10 @@ export function fieldPose(map:Network,u:FieldUnit,time:number,w:FieldWorld){
 }
 
 export function advanceField(map:Network,w:FieldWorld,u:FieldUnit,now:number,dt:number,sky:number){
+  if(u.state==='returning'&&u.p===u.toP){
+    u.route=[u.p];u.progress=1;u.pace=0;u.stepAt=now
+    return
+  }
   if(!u.route){
     if(u.stepAt!==undefined&&now<u.stepAt+1800000)return
     if(u.stepAt===undefined&&!openTile(map,w,u.p)&&!blocked(w.events,u.p)){
