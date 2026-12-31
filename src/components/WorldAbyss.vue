@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import {civilization} from '../lib/worldCivilization'
 import {settlementTier} from '../lib/worldLedger'
-import {effectiveTownPopulation} from '../lib/worldCivSim'
+import {researchStatus} from '../lib/worldTechnology'
 import {regions} from '../lib/worldMap'
 import {
   abyssStages,clades,habitatNames,materialNames,outcomeMeta,petPathNames,relationNames,
@@ -28,6 +28,24 @@ const vMonster={
 
 const abyss=computed(()=>props.world.abyss)
 const net=computed(()=>civilization(props.world.seed))
+const townRows=computed(()=>{
+  const {society,civ}=props.world
+  const history=society.civic?.history.slice().reverse()??[]
+  return abyss.value?.towns.map((td,i)=>{
+    const research=researchStatus(net.value,society,td)
+    const milestone=history.find(([,town,text])=>town===i&&/试制|技术提升|技术经验|科技退回/.test(text))
+    const macro=civ?.towns[i]?.demo.total
+    if(!research)return {td,macro,milestone,plan:undefined}
+    const [points,...others]=research.checks
+    const checks=others.filter(check=>check.need>0)
+    const gaps=checks.filter(check=>check.value<check.need)
+    const pending=research.projects.filter(project=>!project.done)
+    const first=gaps[0],missing=pending[0]?.missing
+    const more=gaps.length>1?'，另有 '+(gaps.length-1)+' 项未达标':''
+    const obstacle=research.hold||(first?`${first.name} ${first.value}/${first.need}${more}`:missing?'试制需要'+missing:'')
+    return {td,macro,milestone,plan:{...research,points,checks,obstacle,completed:research.projects.length-pending.length}}
+  })??[]
+})
 const dynamicSettlements=computed(()=>props.world.society.civic?.settlements??[])
 const totalTownCount=computed(()=>(abyss.value?.towns.length??0)+dynamicSettlements.value.length)
 const stageMeta=computed(()=>abyssStages.find(s=>s.id===abyss.value?.stage)??abyssStages[0])
@@ -87,29 +105,55 @@ function canLocateLog(p?:number){
 
     <details class="card" open>
       <summary>地上文明防线与科技 · {{totalTownCount}} 城<template v-if="dynamicSettlements.length">（含新垦 {{dynamicSettlements.length}} 处）</template></summary>
-      <div v-for="(td,i) in abyss.towns" :key="td.town" class="town-box">
+      <div v-for="({td,macro,milestone,plan},i) in townRows" :key="td.town" class="town-box">
         <div class="row">
           <button class="link" @click="emit('look',net.towns[i].p)">
-            {{net.towns[i].name}}（{{effectiveTownPopulation(world,i)}}人<template v-if="world.society.counts[i]?.city?.extra?.length"> · 外扩{{world.society.counts[i].city!.extra!.length}}区</template>）↗
+            {{net.towns[i].name}}（登记 {{world.society.counts[i].people}} 人<template v-if="world.society.counts[i].city?.extra?.length"> · 外扩{{world.society.counts[i].city!.extra!.length}}区</template>）↗
           </button>
           <span class="tag" :class="{danger:td.fallen||td.underSiege,ok:td.truceWith>0}">
             {{td.fallen?'已陷落':td.underSiege?'围城中':td.truceWith>0?'有限共存':td.alert>=45?'高警戒':'正常'}}
           </span>
         </div>
         <small>
-          科技：<b>{{techEras[td.techEra].name}}</b>（{{techEras[td.techEra].arsenal}}）
+          <b>{{techEras[td.techEra].name}}</b>
+          <template v-if="plan"> → {{plan.next.name}}</template>
+          <template v-else-if="!techEras[td.techEra+1]"> · 已达最高时代</template>
           <template v-if="td.techPeak>td.techEra"> · 曾达{{techEras[td.techPeak].name}}</template>
-          <template v-if="td.techEra<6"> · 进度 {{td.techProgress}}/{{techEras[td.techEra+1].needPoints}}</template>
         </small>
+        <small v-if="td.development?.decline" class="warn">科技衰退压力已累积 {{td.development.decline}} 天</small>
+        <details class="research">
+          <summary>
+            <template v-if="plan">
+              科研点 {{plan.points.value}}/{{plan.points.need}}
+              <span v-if="plan.points.value>=plan.points.need" class="tag ok">达标</span>
+              · 试制 {{plan.completed}}/{{plan.projects.length}}
+              <small v-if="plan.obstacle" class="warn">{{plan.hold?'暂停':'未满足'}} · {{plan.obstacle}}</small>
+              <small v-else-if="plan.ready">条件齐备，等待投产</small>
+            </template>
+            <template v-else>科技详情</template>
+          </summary>
+          <small>现役装备 · {{techEras[td.techEra].arsenal}}</small>
+          <small v-if="macro!==undefined">宏观人口 {{macro}} 人 · 研发按登记人口计算</small>
+          <template v-if="plan">
+            <div class="checks">
+              <small v-for="check in plan.checks" :key="check.name" :class="{warn:check.value<check.need}">
+                {{check.name}} {{check.value}}/{{check.need}}
+              </small>
+            </div>
+            <small v-for="project in plan.projects" :key="project.name">
+              <b>{{project.done?'已完成':'待试制'}}</b> · {{project.name}}
+              <span v-if="!project.done&&project.missing" class="warn">（需要{{project.missing}}）</span>
+            </small>
+          </template>
+          <small>可选加速材料 · {{Object.entries(td.materials).filter(([,v])=>v>0).map(([k,v])=>materialNames[k as keyof typeof materialNames]+v).join(' / ')||'暂无'}}</small>
+          <small v-if="milestone">第 {{milestone[0]}} 天 · {{milestone[2]}}</small>
+        </details>
         <small>城墙 {{td.wall}} · 瞭望塔 {{td.tower}} · 堡垒 {{td.fort}} · 避难所 {{td.shelter}} · 军备 {{td.arsenal}} · 击退 {{td.raidsRepelled}}</small>
         <small v-if="td.curfew||td.conscription||td.warTax||td.warBonds||td.refugees||td.casualties">
           战时：{{[td.curfew?'宵禁':'',td.conscription?'征召':'',td.warTax?'战税'+td.warTax:'',td.warBonds?'战债'+td.warBonds:'',td.refugees?'难民'+td.refugees:'',td.casualties?'阵亡'+td.casualties:''].filter(Boolean).join(' · ')}}
         </small>
         <small>
           职业：{{warRoleOrder.filter(r=>td.roles[r]>0).map(r=>warRoleNames[r]+td.roles[r]).join(' / ')||'和平编制'}}
-        </small>
-        <small v-if="td.materials.chitin+td.materials.core+td.materials.spore+td.materials.ectoplasm>0">
-          战利材料：{{Object.entries(td.materials).filter(([,v])=>v>0).map(([k,v])=>materialNames[k as keyof typeof materialNames]+v).join(' · ')}}
         </small>
       </div>
       <div v-for="st in dynamicSettlements" :key="'st-'+(st.id??st.p)" class="town-box">
@@ -189,6 +233,10 @@ function canLocateLog(p?:number){
 .stats div{display:flex;justify-content:space-between;background:#f4e4bc;border-radius:5px;padding:4px 8px;font-size:12px}
 .card{border-bottom:1px solid #e7d4af;padding-bottom:6px}
 .card summary{font-weight:600;color:#6f3e24;cursor:pointer;margin:4px 0}
+.research{background:#f4e4bc;border-radius:5px;padding:4px 6px;font-size:11px}
+.research summary{margin:0;line-height:1.6}
+.research small{display:block;margin-top:2px}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(98px,1fr));gap:0 6px;margin:4px 0;padding:3px 0;border-block:1px solid #dec394;font-variant-numeric:tabular-nums}
 .town-box,.item,.log{border-top:1px dashed #e2cca2;padding:5px 0;display:grid;gap:2px}
 button{border:0;font:inherit;color:inherit;cursor:pointer;background:transparent}
 .link{padding:2px 0;background:transparent;color:#35596e;text-align:left;justify-content:flex-start;font-size:12px;font-weight:600;line-height:1.45}

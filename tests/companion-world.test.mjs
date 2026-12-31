@@ -15,7 +15,7 @@ const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
-  'worldAbyssData','worldAbyss','worldAbyssSave','worldField','worldCivSim','worldCivSave',
+  'worldAbyssData','worldTechnology','worldAbyss','worldAbyssSave','worldField','worldCivSim','worldCivSave',
   'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
@@ -791,6 +791,201 @@ test('职业演化采用近期订单，离岗与停业取消岗位收益，熟�
   assert.ok(staffed(s,i,'采购员'))
   b.workers[key][0]=1
   assert.equal(staffed(s,i,'采购员'),false)
+})
+function eraFixture(){
+  const w=createWorld(42,now,mind),s=w.society,b=s.civic,net=civ.civilization(w.seed)
+  const abyss=deps['./worldAbyss'].ensureAbyss(w),sim=deps['./worldCivSim'],c=sim.ensureCiv(w)
+  const t=abyss.towns[1],r=b.regions[1],tech=deps['./worldTechnology'],lab=deps['./worldTrades'].industry(r)
+  const members=s.registry.rows.filter(a=>a[3]===1&&b.workers[a[0]]).map(a=>a[0]).slice(0,3)
+  lab.faculty={day:s.day,members,education:55}
+  for(const j of [0,2,5])r.companies[j].staff=0
+  return {w,s,b,net,abyss,sim,c,t,r,tech,lab}
+}
+test('时代研发：旧档溢出、单人团队和未采矿藏不能越过实物试制，投产只扣一次',()=>{
+  const {w,s,b,net,t,r,tech,lab}=eraFixture(),{api}=setup()
+  t.techProgress=120;t.techPeak=0
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  deps['./worldAbyss'].ensureAbyss(w)
+  assert.equal(t.techProgress,95)
+  assert.equal(t.techPeak,1)
+  r.tech=1;r.orders=2
+  const team=lab.faculty.members
+  lab.faculty.members=team.slice(0,1)
+  const blocked=tech.researchStatus(net,s,t)
+  assert.equal(blocked.canInvest,false)
+  assert.equal(tech.changeResearch(t,100),0)
+  tech.stepTechnology(net,s,t)
+  assert.equal(t.development.ore,0)
+  lab.faculty.members=team;r.ore=200
+  Object.assign(r.stock,{矿砂:0,钢材:0,燃料:10,电力:0})
+  tech.stepTechnology(net,s,t)
+  assert.equal(t.development.ore,0)
+  r.stock.矿砂=15
+  const {office,firm}=deps['./worldLedger'],fund=office(1),factory=firm(1,1)
+  const before=b.cash[factory]
+  b.cash[fund]=29
+  for(let day=0;day<7;day++){
+    s.day++;lab.faculty.day=s.day
+    tech.stepTechnology(net,s,t)
+  }
+  assert.equal(r.stock.矿砂,1)
+  assert.equal(r.stock.燃料,2)
+  assert.equal(t.development.projects.length,2)
+  assert.equal(t.techEra,1)
+  assert.equal(tech.researchStatus(net,s,t).ready,false)
+  b.cash[fund]=30
+  assert.match(tech.stepTechnology(net,s,t),/火器时代/)
+  assert.deepEqual([t.techEra,t.techPeak,t.techProgress,b.cash[factory]-before,b.cash[fund]],[2,2,0,30,0])
+  assert.equal(t.development,undefined)
+  assert.equal(tech.stepTechnology(net,s,t),undefined)
+  assert.equal(b.entries.filter(e=>e.at(-1)==='科研投入').length,1)
+})
+test('时代研发：财政不足时本地企业出资，工资和周转金、银行存款不能挪用',()=>{
+  const {s,b,net,t,r,tech}=eraFixture(),{firm,office,bank}=deps['./worldLedger']
+  t.techProgress=95;r.tech=1;r.orders=3
+  t.development={ore:14,energy:8,decline:0,projects:['教育 · 工匠传习','军事 · 火药配制']}
+  b.cash[office(1)]=0
+  const company=firm(1,2),factory=firm(1,1),before=b.cash[factory],deposits=b.cash[bank(1)]
+  Object.assign(r.companies[2],{staff:2,wage:3})
+  b.cash[company]=119
+  assert.equal(tech.stepTechnology(net,s,t),undefined)
+  b.cash[company]++
+  r.companies[2].closed=true
+  assert.equal(tech.stepTechnology(net,s,t),undefined)
+  r.companies[2].closed=false
+  assert.equal(tech.researchStatus(net,s,t).funding.payer,company)
+  assert.match(tech.stepTechnology(net,s,t),/商行出资 30/)
+  assert.deepEqual([b.cash[company],b.cash[factory]-before,b.cash[bank(1)]],[90,30,deposits])
+})
+test('时代研发：最后一点可由钢材电力补足，停工不耗材，连续失序才退级',()=>{
+  const {w,s,b,net,t,r,tech,lab}=eraFixture(),{api}=setup()
+  r.tech=1;t.techProgress=95
+  t.development={ore:13,energy:7,decline:0,projects:[]}
+  Object.assign(r.stock,{矿砂:0,燃料:0,钢材:2,电力:3})
+  const save=api.parseWorld(JSON.stringify(w))
+  assert.ok(save)
+  assert.deepEqual(save.abyss.towns[1].development,t.development)
+  t.development.projects=['军事 · 火药配制']
+  assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+  t.development.projects=[]
+  lab.faculty.day--
+  tech.stepTechnology(net,s,t)
+  assert.equal(r.stock.钢材,2)
+  lab.faculty.day=b.day
+  tech.stepTechnology(net,s,t)
+  assert.deepEqual([r.stock.钢材,r.stock.电力,t.development.ore,t.development.energy],[1,2,14,8])
+  r.outages=3
+  for(let i=0;i<11;i++)tech.stepTechnology(net,s,t)
+  assert.equal(t.techEra,1)
+  assert.match(tech.stepTechnology(net,s,t),/退回/)
+  assert.deepEqual([t.techEra,t.techPeak,t.techProgress,t.development],[0,1,0,undefined])
+})
+test('时代研发：住宅翻新后仍可到岗，教育按本地出勤统计，具名测绘员到达才入账',()=>{
+  const {w,s,b,net,r,lab}=eraFixture(),{researchTeam,trades,industry}=deps['./worldTrades']
+  const city=s.counts[1].city,plan=net.layout.districts[1]
+  city.kinds??={}
+  for(const lot of town.cityLots(plan,city))if(lot.kind==='民居'&&lot.primary)city.kinds[lot.index]='砖木民居'
+  const key=s.registry.rows.slice(engine.neighbors.length).find(a=>a[3]===1&&b.workers[a[0]])[0]
+  assert.ok(Number.isInteger(society.residentHome(w,1,key)))
+  b.workers[key]=[1,3,2]
+  researchTeam(net,s,1,new Set([key]),false)
+  assert.deepEqual(lab.faculty.members,[key])
+  assert.equal(lab.faculty.education,53+r.tech*5)
+  const id=0,home=s.homes[id],a=industry(b.regions[home])
+  a.staff[trades.findIndex(t=>t.name==='测绘员')]=id
+  society.attendanceHour(w)
+  b.attendance.trails=[id]
+  assert.equal(a.surveys,0)
+  for(let hour=8;hour<=15;hour++){
+    w.time=new Date(now).setHours(hour)
+    const person=society.attendanceHour(w)[id]
+    if(a.surveys){assert.equal(person.p,a.sites[0]);break}
+  }
+  assert.equal(a.surveys,1)
+})
+test('时代研发：技术随班次抵达，冷却期间不重复，旧班次不追补',()=>{
+  const {w,s,b,net,t,r,lab}=eraFixture(),{transportHour,modes}=deps['./worldTransit'],hour=3600000
+  const {a:from,b:to}=net.links[0]
+  assert.equal(to,t.town)
+  r.tech=1;t.techProgress=94
+  const line={id:++b.serial,link:0,from,to,mode:0,depart:now,duration:hour,elapsed:0,
+    seats:modes[0].seats,capacity:modes[0].capacity,cargo:{},mail:[],riders:[],letters:1,delay:0,held:false,knowledge:[3,2]}
+  b.lines=[line]
+  assert.ok(setup().api.parseWorld(JSON.stringify(w)))
+  transportHour(w,net)
+  assert.equal(lab.study,0)
+  w.time+=hour
+  transportHour(w,net)
+  assert.deepEqual([lab.study,t.techProgress,t.techEra],[1,95,1])
+  t.techProgress=80
+  b.lines=[{...line,id:++b.serial}]
+  transportHour(w,net)
+  assert.equal(t.techProgress,80)
+  b.day+=31
+  b.lines=[{...line,id:++b.serial,knowledge:undefined}]
+  transportHour(w,net)
+  assert.equal(t.techProgress,80)
+  assert.equal(s.civic.regions[to].industry.study,1)
+})
+test('时代研发：远征合战仅一队携带，回城入库一次，旧战利品不重入',()=>{
+  const {w,net,abyss,sim,c,t}=eraFixture(),{validCiv}=deps['./worldCivSave']
+  const {clades,materialNames}=deps['./worldAbyssData'],g=abyss.groups[0],p=net.towns[1].p
+  abyss.groups=[g];g.pop=1;g.dormantUntil=0
+  const id=c.nextId++,drop=clades[g.clade].drop,good=materialNames[drop],loss=g.losses
+  c.battles=[{id,kind:'nest_purge',status:'active',p,town:1,era:1,targetId:g.siteId,damageType:'melee',
+    attackerName:'远征队',defenderName:'巢穴',attHp:1000,attMax:1000,defHp:1,defMax:1,rounds:1,startedAt:now-600000,lastAt:now-600000}]
+  const group={name:'远征队',kind:'army',faction:'civil',town:1,era:1,state:'fighting',battleId:id,mission:'purge_nest',
+    fromP:p,toP:p,p,progress:1,speed:.1,strength:100,maxStrength:100,morale:100,armed:4,vehicles:0,supplies:80,fuel:0,bornAt:now-600000}
+  c.units=[{...group,id:c.nextId++},{...group,id:c.nextId++}]
+  sim.stepCivRealtime(w,net,600000)
+  assert.equal(g.losses-loss,1)
+  assert.equal(c.units.filter(u=>u.specimens).length,1)
+  assert.equal(t.materials[drop],0)
+  assert.ok(validCiv(w))
+  const courier=c.units.find(u=>u.specimens)
+  courier.specimens[drop]=-1
+  assert.equal(validCiv(w),false)
+  courier.specimens[drop]=1
+  c.units.find(u=>!u.specimens).cargo={[good]:5}
+  for(let i=1;i<4;i++)sim.stepCivRealtime(w,net,600000,now+i*600000)
+  assert.equal(t.materials[drop],1)
+  assert.equal(c.towns[1].stock[good],1)
+})
+test('时代研发：六次晋升循序投产，所缺设施须付费建成，最高时代封顶',()=>{
+  const {w,s,b,net,t,r,tech,lab}=eraFixture(),{office}=deps['./worldLedger']
+  const {expandSuburb}=deps['./worldDevelopment']
+  t.techEra=0;t.techPeak=0;t.techProgress=0
+  r.tech=10;r.orders=20;r.water=10;lab.surveys=10
+  r.upkeep.power=true;r.upkeep.signal=true
+  Object.assign(r.stock,{钢材:200,电力:200,木材:100,工具:30})
+  lab.faculty.members=s.registry.rows.filter(a=>a[3]===1&&b.workers[a[0]]).map(a=>a[0]).slice(0,10)
+  lab.faculty.education=90
+  s.counts[1].stores=200
+  b.cash[office(1)]=3000
+  const built=[]
+  for(let day=0;day<400&&t.techEra<6;day++){
+    b.day=++s.day;lab.faculty.day=s.day
+    const before=t.techEra,state=tech.researchStatus(net,s,t)
+    const project=state.projects.find(p=>p.build)?.build
+    if(project){
+      const funds=b.cash[office(1)]
+      b.cash[office(1)]=0
+      assert.equal(expandSuburb(net,s,1,before,project),false)
+      b.cash[office(1)]=funds
+      assert.ok(expandSuburb(net,s,1,before,project))
+      assert.equal(b.cash[office(1)],funds-12)
+      assert.ok(town.service(net.layout.districts[1],s.counts[1],project))
+      built.push(project)
+    }
+    tech.stepTechnology(net,s,t)
+    assert.ok(t.techEra===before||t.techEra===before+1)
+    assert.ok(deps['./worldAbyssSave'].validAbyss(w))
+  }
+  assert.equal(t.techEra,6,JSON.stringify(tech.researchStatus(net,s,t)))
+  assert.ok(built.includes('科研站'))
+  assert.equal(b.entries.filter(e=>e.at(-1)==='科研投入').length,6)
+  assert.equal(tech.changeResearch(t,10000),0)
+  assert.equal(tech.researchStatus(net,s,t),undefined)
 })
 test('科技进步受设施和实地成果限制，联网银行由在岗人员评估新贷款',()=>{
   const w=createWorld(23,now,mind),s=w.society,b=s.civic,i=2,r=b.regions[i],net=civ.civilization(23)

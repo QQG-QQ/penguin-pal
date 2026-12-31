@@ -2,7 +2,7 @@ import type {Society} from './worldSociety'
 import {openLand,type Network} from './worldCivilization'
 import {connected,distance,passable,regionOf,terrain,xOf,yOf,wet,path,cols,rows} from './worldMap'
 import {environment} from './worldNature'
-import {adjust,contract,districtTitles,firm,office,outpostKinds,outpostLots,settlementName,type Civic,type Settlement,person,record,registerWorker,title,transfer,fits} from './worldLedger'
+import {adjust,contract,districtTitles,firm,office,outpostKinds,outpostLots,projectFunding,settlementName,type Civic,type Settlement,person,record,registerWorker,title,transfer,fits} from './worldLedger'
 import {produceDay} from './worldProduction'
 import {financeDay,financeMonth} from './worldFinance'
 import {governance} from './worldLaw'
@@ -123,11 +123,13 @@ function occupiedExtra(s:Society,p:number){
   }
   return false
 }
-export function expandSuburb(map:Network,s:Society,i:number,era?:number){
+export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?:string){
   const b=s.civic!,c=s.counts[i],plan=map.layout.districts[i],city=c.city
-  if(!city||city.levels.length<plan.parcels.length||c.stores<55)return false
+  if(!city||!project&&city.levels.length<plan.parcels.length||c.stores<55)return false
   const extra=city.extra??[]
-  if(era===undefined&&c.people<=(city.levels.length+extra.length)*4.2)return false
+  if(!project&&era===undefined&&c.people<=(city.levels.length+extra.length)*4.2)return false
+  const materials={木材:-4,工具:-1,钢材:-1}
+  if(project&&(extra.some(e=>e.kind===project)||!fits(s,i,materials)))return false
   const center=map.towns[i].p,cx=xOf(center),cy=yOf(center)
   const tech=Math.max(0,Math.min(6,era??Math.floor((b.regions[i]?.tech??1)/2)))
   const pool=eraSuburbPools[tech]
@@ -138,8 +140,13 @@ export function expandSuburb(map:Network,s:Society,i:number,era?:number){
       if(x<4||x>=cols-4||y<5||y>=rows-4)continue
       const p=y*cols+x
       if(occupiedExtra(s,p)||!yard(map,p,[]))continue
-      const kind=pool[(extra.length+i+s.day)%pool.length]
+      const kind=project??pool[(extra.length+i+s.day)%pool.length]
       if(!townBlueprints.includes(kind as typeof townBlueprints[number]))continue
+      if(project){
+        const {payer,need}=projectFunding(b,i,12)
+        if(!transfer(b,payer,firm(i,1),need,'工程'))return false
+        adjust(s,i,materials)
+      }
       city.extra=[...extra,{p,kind,level:1}]
       c.stores=Math.max(0,c.stores-6)
       record(b,i,'城区向外扩建新街区「'+kind+'」')
@@ -182,6 +189,13 @@ export function expandOutpost(map:Network,s:Society,site:Settlement){
     const lot=outpostLots(site)[site.homes-1]
     s.civic!.titles[lot.id]=title(office(i))
     record(s.civic!,i,(site.name??'驿路新村')+'扩建'+lot.kind)
+    const level=site.techEra??0
+    if(level<6&&!site.empty&&!site.fallen&&!site.underSiege&&site.homes>=4*(level+1)&&
+      s.day-(site.trained??-30)>=30&&adjust(s,i,{工具:-1,矿砂:-2,燃料:-2})){
+      site.trained=s.day
+      site.techEra=level+1
+      record(s.civic!,i,(site.name??'驿路新村')+'在扩建中完成本地工艺试制')
+    }
     return true
   }
   return false

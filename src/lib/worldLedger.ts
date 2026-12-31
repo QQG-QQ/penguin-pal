@@ -31,6 +31,7 @@ export type Title={owner:string;user:string;tenant:string;manager:string;pledge?
 export type Docket={id:number;law:number;revision:number;town:number;filed:number;due:number;actor:string;claimant:string;
   stage:number;proof:string[];witness:number[];amount:number;review:boolean;result:string;contract?:number;officer?:number}
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
+  knowledge?:[civil:number,era:number]
   guests?:number[];boarding?:[key:number,origin:number,fee:number,payer:string][]
   supplies?:[meals:number,water:number];metres?:number;track?:number[]
   foot?:true
@@ -38,6 +39,7 @@ export type Run={id:number;link:number;from:number;to:number;mode:number;depart:
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
 export type Settlement={
+  trained?:number
   id?:number;p:number;town:number;year:number;homes:number;empty:number;spur:number[];yards?:number[]
   name?:string;people?:number;kinds?:string[];refugee?:boolean
   wall?:number;techEra?:number;alert?:number;underSiege?:boolean;fallen?:boolean;raidsRepelled?:number
@@ -88,6 +90,21 @@ export const person=(id:number)=>'r'+id
 export const firm=(town:number,sector:number)=>'f'+town+'_'+sector
 export const office=(town:number)=>firm(town,3)
 export const bank=(town:number)=>firm(town,4)
+export function projectFunding(b:Civic,i:number,need:number){
+  const treasury=office(i)
+  const local={payer:treasury,label:sectors[3],available:b.cash[treasury]??0,need}
+  if(local.available>=need)return local
+  for(const j of [2,5,0]){
+    const co=b.regions[i].companies[j]
+    if(co.closed||!co.staff)continue
+    const payer=firm(i,j),reserve=60+5*co.staff*Math.max(3,co.wage)
+    const available=b.cash[payer]-reserve
+    if(available<need)continue
+    const debt=b.contracts.reduce((n,c)=>n+(c.state==='有效'&&c.kind==='借贷'&&c.b===payer?c.sum:0),0)
+    if(available-debt>=need)return {payer,label:sectors[j],available:available-debt,need}
+  }
+  return local
+}
 export const pet='pet'
 export function title(owner:string,manager=owner):Title{return {owner,user:owner,tenant:'',manager}}
 export function record(b:Civic,town:number,text:string){
@@ -132,7 +149,7 @@ export function transfer(b:Civic,from:string,to:string,n:number,why:string){
   b.entries.push([b.day,from,to,n,why])
   if(b.entries.length>96)b.entries.shift()
   b.turnover+=n
-  if(['工资','采购','零售','运费','纳税','加工','服务','维修','货款','工程','售票','保险费','赔付','利息'].includes(why)){
+  if(['工资','采购','零售','运费','纳税','加工','服务','维修','货款','工程','售票','保险费','赔付','利息','科研投入','培训'].includes(why)){
     const a=account(b,from),c=account(b,to)
     if(a)a.expense+=n
     if(c)c.revenue+=n

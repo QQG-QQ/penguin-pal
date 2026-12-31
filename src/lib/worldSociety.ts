@@ -12,7 +12,7 @@ import {environment} from './worldNature'
 import {cols,distance,noise,path,rows,sightAt,sites,terrain,xOf,yOf} from './worldMap'
 import {neighbors} from './worldRegions'
 import {designFor} from './worldInteriors'
-import {cityLots,companyKind,develop,facility,initialCity,service,validCity} from './worldTown'
+import {cityLots,companyKind,develop,facility,initialCity,kindMatches,service,validCity} from './worldTown'
 import {migrate,profile,startRegistry,validRegistry,vitalDay,type Registry} from './worldPopulation'
 import {abyssDay,ensureAbyss} from './worldAbyss'
 import {ensureCiv,stepCivDay} from './worldCivSim'
@@ -363,7 +363,9 @@ function homesAt(s:Society,map:Network,town:number){
   const c=s.counts[town]
   if(!c?.city)return []
   const occupied=c.city.levels.length-(c.vacant??0)
-  return cityLots(map.layout.districts[town],c.city).filter(a=>a.kind==='民居'&&a.index<occupied).map(a=>a.p)
+  const plan=map.layout.districts[town]
+  return cityLots(plan,c.city).filter(a=>!a.removed&&a.hp>0&&(a.index<occupied||a.index>=plan.parcels.length)&&
+    kindMatches(a.kind,'民居')).map(a=>a.p)
 }
 function localHome(homes:number[],who:ReturnType<typeof profile>){
   const family=who.age<18&&who.parent>=0?who.parent:who.key
@@ -652,8 +654,10 @@ function measureField(w:SocietyWorld,f:Frame){
   const s=w.society
   for(const key of s.civic!.attendance!.trails){
     const id=s.registry!.rows.findIndex(a=>a[0]===key)
-    if(id<neighbors.length)continue
-    const who=profile(s,id),town=s.registry!.rows[id][3],home=residentHome(w,town,key)
+    if(id<0)continue
+    const town=s.registry!.rows[id][3]
+    if(id<neighbors.length&&specialist(s.civic!.regions[town],'测绘员')!==key)continue
+    const who=profile(s,id),home=residentHome(w,town,key)
     if(home===undefined)continue
     const p=localDayTrip(w,f,who,town,home)
     if('survey' in p&&p.survey===p.p)discovery(s,town,p.p,key)

@@ -1,9 +1,10 @@
 import type {Network} from './worldCivilization'
 import type {Society} from './worldSociety'
-import {adjust,firm,office,person,record,stock,transfer,type Region} from './worldLedger'
+import {adjust,firm,fits,office,person,record,stock,transfer,type Region} from './worldLedger'
 import {service} from './worldTown'
 
 export type Industry={
+  faculty?:{day:number;members:number[];education:number}
   demand:number[];staff:number[];last:string[];sites:number[]
   study:number;surveys:number;lastField:number;lastReport:number;tools:number;bought:number
   previousOrders:number;previousImports:number
@@ -95,6 +96,31 @@ export function discovery(s:Society,i:number,p:number,key:number){
   a.study=Math.min(24,a.study+3)
   bulletin(s,i,'居民 '+key+' 完成野外测绘，带回样本')
   return true
+}
+export function researchTeam(map:Network,s:Society,i:number,onDuty:Set<number>,monthly:boolean){
+  const b=s.civic!,r=b.regions[i],a=industry(r),plan=map.layout.districts[i],c=s.counts[i]
+  const school=service(plan,c,'学校')||service(plan,c,'图书馆')||service(plan,c,'科研站')
+  const lead=specialist(r,'研究员'),members:number[]=[]
+  let education=0,apprentice=-1
+  for(const key of onDuty){
+    const [sector,skill,level]=b.workers[key]
+    education+=level
+    const practical=sector===1||sector===0&&c.farms>0
+    const qualified=key===lead||practical&&skill+level>=3||school&&(sector===3||level>=3)&&skill+level>=4
+    if(qualified)members.push(key)
+    else if(level<3&&apprentice<0)apprentice=key
+  }
+  const score=(key:number)=>key===lead?100:b.workers[key][1]+b.workers[key][2]
+  members.sort((a,b)=>score(b)-score(a))
+  if(members.length>12)members.length=12
+  if(monthly&&apprentice>=0&&members.length&&(school||members.some(k=>b.workers[k][0]===1))&&
+    b.cash[office(i)]>=6&&fits(s,i,{废料:-1})&&transfer(b,office(i),person(members[0]),3,'培训')){
+    adjust(s,i,{废料:-1})
+    b.workers[apprentice][2]++
+    bulletin(s,i,'居民 '+apprentice+' 完成师徒实训，导师 '+members[0])
+  }
+  const base=Math.round(education*25/Math.max(1,onDuty.size))
+  a.faculty={day:s.day,members,education:Math.min(100,base+members.length*3+r.tech*5)}
 }
 export function research(map:Network,s:Society,i:number,onDuty:Set<number>){
   const b=s.civic!,r=b.regions[i],a=industry(r),c=s.counts[i],plan=map.layout.districts[i]

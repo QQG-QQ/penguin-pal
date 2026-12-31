@@ -83,6 +83,7 @@ function transit(b:Civic,w:World,map:Network){
   for(const l of b.lines){
     if(!l||!link(l.link)||!int(l.mode)||!modes[l.mode]||ids.has(l.id)||!inventory(l.cargo))return false
     const edge=map.links[l.link]
+    if(l.knowledge!==undefined&&(!numbers(l.knowledge,2)||l.knowledge.length!==2||l.knowledge[0]>10||l.knowledge[1]>6))return false
     if(l.foot!==undefined&&(l.foot!==true||l.mode!==0||edge.sea||w.job.ride===l.id||l.letters||l.contract!==undefined))return false
     if(l.fresh!==undefined&&(!l.cargo.果蔬||!numbers(l.fresh,2)||l.fresh.length!==2||
       l.fresh[0]>=15||l.fresh[1]>=b.regions.length))return false
@@ -120,6 +121,9 @@ function transit(b:Civic,w:World,map:Network){
 }
 function facilities(r:Region,count:number){
   const aWork=r.industry
+  const team=aWork?.faculty
+  if(team!==undefined&&(!team||!int(team.day)||!int(team.education)||team.education>100||
+    !numbers(team.members,12)||new Set(team.members).size!==team.members.length))return false
   if(aWork!==undefined&&(!aWork||!numbers(aWork.demand,trades.length)||aWork.demand.length!==trades.length||
     !aWork.demand.every(n=>n<=4)||!list(aWork.staff,trades.length)||aWork.staff.length!==trades.length||
     !aWork.staff.every(n=>n===-1||int(n))||!list(aWork.last,6)||!aWork.last.every(text)||
@@ -170,6 +174,7 @@ export function validCivic(w:World,map:Network){
     (v.refugee===undefined||typeof v.refugee==='boolean')&&
     (v.wall===undefined||int(v.wall))&&
     (v.techEra===undefined||int(v.techEra)&&v.techEra<=6)&&
+    (v.trained===undefined||int(v.trained))&&
     (v.alert===undefined||int(v.alert)&&v.alert<=100)&&
     (v.underSiege===undefined||typeof v.underSiege==='boolean')&&
     (v.fallen===undefined||typeof v.fallen==='boolean')&&

@@ -1,4 +1,5 @@
 import type {World} from './companionWorld'
+import {validDevelopment} from './worldTechnology'
 import {cols,regions,rows} from './worldMap'
 import {
   abyssStages,cladeOrder,habitatNames,outcomeMeta,petPathNames,relationNames,traitNames,warRoleOrder,
@@ -65,7 +66,7 @@ export function validAbyss(w:Pick<World,'abyss'|'society'>):boolean{
   for(const [idx,t] of state.towns.entries()){
     if(!t||t.town!==idx||!int(t.wall)||!int(t.tower)||!int(t.fort)||!int(t.shelter))return false
     if(!int(t.alert,0,100)||!int(t.evacuated)||!int(t.patrol,0,100)||!int(t.scoutNet,0,100))return false
-    if(!int(t.techEra,0,6)||!int(t.techProgress,-1000)||!int(t.techPeak,0,6))return false
+    if(!int(t.techEra,0,6)||!int(t.techProgress,-1000)||!int(t.techPeak,0,6)||!validDevelopment(t))return false
     if(!t.roles||typeof t.roles!=='object'||!warRoleOrder.every(r=>int(t.roles[r])))return false
     if(!int(t.arsenal)||!int(t.supplies)||!validMaterials(t.materials))return false
     if(!int(t.warTax)||!int(t.warBonds)||typeof t.curfew!=='boolean'||typeof t.conscription!=='boolean')return false

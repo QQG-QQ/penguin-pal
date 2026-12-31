@@ -8,7 +8,7 @@ import {environment} from './worldNature'
 import {basinAt,basins} from './worldBiosphere'
 import {file} from './worldLaw'
 import {service} from './worldTown'
-import {employment,industry,research,specialist,toolmaking,trades} from './worldTrades'
+import {employment,industry,research,researchTeam,specialist,toolmaking,trades} from './worldTrades'
 import {profile} from './worldPopulation'
 import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
 
@@ -393,6 +393,7 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
   }
   const crew=workforce(map,s,i,monthly),{labor,onDuty,candidates}=crew
   const storage=services(map,s,i,crew)
+  researchTeam(map,s,i,onDuty,monthly)
   if(monthly)research(map,s,i,onDuty)
   if(onDuty.has(specialist(s.civic!.regions[i],'农艺师')))labor[0]+=3
   agriculture(map,s,i,labor[0],season)

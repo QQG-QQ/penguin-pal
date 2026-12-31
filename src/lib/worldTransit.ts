@@ -2,7 +2,8 @@ import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
 import type {Society} from './worldSociety'
 import {calendar,oceanClock} from './worldCalendar'
-import {closures,dutyAt,hourMs} from './worldEventData'
+import {blocked,closures,dutyAt,hourMs} from './worldEventData'
+import {changeResearch} from './worldTechnology'
 import {rules} from './worldClimate'
 import {distance,noise,tile,xOf,yOf} from './worldMap'
 import {file} from './worldLaw'
@@ -269,6 +270,7 @@ function schedule(w:Departure,link:number,from:number,mode:number,traffic:number
   const time=metres*3600/speed*(b.bridges.includes(link)?.85:1)*drift*(1+damage/250)*weather
   const duration=Math.ceil(time)+(dispatch?0:traffic*300000)
   const line:Run={id:b.serial+1,link,from,to,mode,depart,duration,metres,track,elapsed:0,
+    knowledge:w.abyss?.towns[from]?.fallen?undefined:[b.regions[from].tech,eraA],
     seats:type.seats,capacity:type.capacity,cargo:{},mail:[],riders:[],letters:0,delay:0,held:false}
   return {line,duration,onFoot:Math.ceil(profile.effort*3600/2.5*weather)}
 }
@@ -362,20 +364,42 @@ function arrivals(w:World,map:Network,line:Run){
     }
   }
 }
+function shareKnowledge(w:World,map:Network,line:Run){
+  const s=w.society,b=s.civic!,{from,to,knowledge}=line
+  if(!knowledge)return
+  const [civil,era]=knowledge,r=b.regions[to],dest=w.abyss?.towns[to]
+  const aboard=passengers(line),skilled=aboard.some(k=>(b.workers[k]?.[2]??0)>=2)
+  if(line.foot?!skilled:!line.contract&&!aboard.length&&!line.letters&&!line.mail.length)return
+  const school=industry(r)
+  if(s.counts[to].people&&!dest?.fallen&&b.day-school.lastReport>=30){
+    const study=civil>r.tech&&school.study<24
+    const points=dest&&era>dest.techEra&&changeResearch(dest,skilled?5:2)
+    if(study)school.study++
+    if(study||points){
+      school.lastReport=b.day
+      record(b,to,'随班次收到'+map.towns[from].name+'的技术经验')
+    }
+  }
+  if(!era||line.foot||line.mode===3||map.links[line.link].sea||w.abyss?.towns[from]?.fallen)return
+  const road=line.track??map.links[line.link].route
+  for(const st of b.settlements){
+    const level=st.techEra??0
+    if(st.town!==from||st.empty||st.fallen||st.underSiege||level>=era||st.homes<level+1||
+      b.day-(st.trained??-30)<30||st.spur.length<2||!road.includes(st.spur[0])||st.spur.some(p=>blocked(w.events,p)))continue
+    if(!fits(s,from,{工具:-1,木材:-2})||!transfer(b,office(from),firm(from,1),6,'培训'))continue
+    adjust(s,from,{工具:-1,木材:-2})
+    st.trained=b.day;st.techEra=level+1
+    record(b,from,'沿商路向'+(st.name??'新聚落')+'传授工艺，完成设备改造')
+  }
+}
+
 function deliver(w:World,map:Network,line:Run){
   const s=w.society,b=s.civic!,{to,from}=line
   const order=b.contracts.find(c=>c.id===line.contract)
   if(line.contract&&(!order||order.state!=='有效'||b.cash.escrow<order.sum))return false
   arrivals(w,map,line)
   b.delivered[to]+=line.letters
-  const destination=b.regions[to]
-  if(!line.foot&&(order||passengers(line).length||line.letters)&&b.regions[from].tech>destination.tech){
-    const school=industry(destination)
-    if(b.day-school.lastReport>=30){
-      school.lastReport=b.day;school.study=Math.min(24,school.study+1)
-      record(b,to,'随班次收到'+map.towns[from].name+'的技术经验')
-    }
-  }
+  shareKnowledge(w,map,line)
   if(w.events){
     for(const message of line.mail)w.events.reports.push({...message,at:w.time})
     w.events.reports=w.events.reports.slice(-120)

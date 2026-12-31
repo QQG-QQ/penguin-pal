@@ -1,4 +1,5 @@
 import type {World} from './companionWorld'
+import {normalizeTechnology,researchShift,stepTechnology} from './worldTechnology'
 import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
@@ -8,7 +9,7 @@ import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMa
 import {applyWarCasualties,migrate,personName} from './worldPopulation'
 import type {Society} from './worldSociety'
 import {
-  abyssStages,cladeOrder,clades,materialNames,outcomeMeta,petPathNames,
+  abyssStages,cladeOrder,clades,outcomeMeta,petPathNames,
   stageIndex,techEras,traitNames,warRoleOrder,
   type AbyssStage,type AbyssState,type EvolutionTrait,type MonsterClade,
   type MonsterGroup,type MonsterMaterial,type PetAbyssState,type PetPath,type SiteHabitat,
@@ -193,6 +194,7 @@ export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'|'chroni
       const i=w.abyss.towns.length
       w.abyss.towns.push(initialTownDefense(i,w.society.counts[i]?.people??0,w.society.civic?.regions[i]?.tech??0))
     }
+    for(const t of w.abyss.towns)normalizeTechnology(t)
     if(!abyssKnownToSurface(w.abyss)){
       w.abyss.pet.path='ranch'
       w.abyss.pet.missions=0
@@ -232,10 +234,6 @@ function townDefensePower(td:TownDefense,people:number){
   const fortBonus=1+td.wall/90+td.tower*0.09+td.fort*0.16
   const militia=Math.sqrt(Math.max(0,people))*0.35
   return (fighters*10+militia*6)*eraBonus*gear*fortBonus
-}
-
-function totalMaterials(m:Record<MonsterMaterial,number>){
-  return m.chitin+m.core+m.spore+m.ectoplasm
 }
 
 function findNearestTown(map:Network,p:number){
@@ -545,16 +543,16 @@ function resolveSpeciesRelation(a:AbyssState,seed:number,site:UndergroundSite,x:
   }
 }
 
-function assignTownRoles(td:TownDefense,people:number,alert:number,conscription:boolean){
+function assignTownRoles(td:TownDefense,people:number,alert:number,conscription:boolean,staff:number){
   if(people<=0){td.roles=zeroRoles();return}
-  const workforce=Math.max(1,Math.floor(people*0.62))
+  const workforce=Math.max(0,Math.floor(people*0.62)-staff)
   const warShare=conscription?0.48:alert>=45?0.34:alert>=20?0.22:0.12
-  const totalWar=Math.max(1,Math.round(workforce*warShare))
+  const totalWar=Math.min(workforce,Math.max(1,Math.round(workforce*warShare)))
   const weights:Record<WarRole,number>={
     soldier:alert>=30||conscription?30:14,
     adventurer:12,
     artisan:14,
-    researcher:td.techEra>=1?11:8,
+    researcher:0,
     medic:alert>=40?10:7,
     engineer:11,
     hauler:8,
@@ -569,76 +567,15 @@ function assignTownRoles(td:TownDefense,people:number,alert:number,conscription:
     assigned+=count
   }
   if(assigned<totalWar)td.roles.soldier+=totalWar-assigned
+  td.roles.researcher=staff
   td.patrol=Math.min(100,td.roles.soldier*5+td.roles.scout*7)
   td.scoutNet=Math.min(100,10+td.roles.scout*9+td.tower*12+td.intelShared*4)
-}
-
-function stepTownTech(a:AbyssState,s:Society,map:Network,td:TownDefense,i:number){
-  const people=s.counts[i].people
-  const r=s.civic?.regions[i]
-  const era=td.techEra
-  const nextSpec=techEras[era+1]
-  const curSpec=techEras[era]
-  const researchers=td.roles.researcher
-  const workers=s.civic?Object.values(s.civic.workers):[]
-  const avgEdu=workers.length?Math.round((workers.reduce((n,w)=>n+w[2],0)/workers.length)*25):30
-  const eduLevel=clamp(avgEdu+researchers*4+(r?.tech??0)*6,0,100)
-  const orePool=(r?.stock.矿砂??0)+(r?.stock.钢材??0)*2+Math.floor((r?.ore??0)/60)
-  const energyPool=(r?.stock.燃料??0)+(r?.stock.电力??0)*2
-  const budget=s.civic?Math.floor((s.civic.cash[office(i)]??0)*0.25):people*3
-  const mats=totalMaterials(td.materials)
-
-  const collapseRisk=td.fallen||people<Math.floor(curSpec.minPopulation*0.45)||researchers<Math.floor(curSpec.minResearchers*0.4)||(r?.outages??0)>=4
-  if(era>0&&collapseRisk){
-    td.techProgress-=Math.max(2,era*2)
-    if(td.techProgress<=-25){
-      td.techEra=(era-1) as TechEra
-      td.techProgress=0
-      addLog(a,a.day,`${map.towns[i].name}因战乱与科研人员流失发生科技倒退，退回「${techEras[td.techEra].name}」。`,true,map.towns[i].p)
-      if(s.civic)record(s.civic,i,`科技倒退至${techEras[td.techEra].name}`)
-    }
-    return
-  }
-
-  if(!nextSpec||people<=0)return
-  const matBonus=1+Math.min(1.5,mats/Math.max(8,nextSpec.needMaterials+4))
-  const gain=Math.max(0,Math.round(
-    researchers*0.9*(0.4+eduLevel/100)*matBonus*(orePool>=nextSpec.minOre*0.5?1:0.4)*(energyPool>=nextSpec.minEnergy*0.5?1:0.45)
-  ))
-  td.techProgress=clamp(td.techProgress+gain,0,nextSpec.needPoints+40)
-
-  const ready=
-    td.techProgress>=nextSpec.needPoints&&
-    researchers>=nextSpec.minResearchers&&
-    eduLevel>=nextSpec.minEducation&&
-    people>=nextSpec.minPopulation&&
-    orePool>=nextSpec.minOre&&
-    energyPool>=nextSpec.minEnergy&&
-    budget>=nextSpec.minBudget&&
-    mats>=nextSpec.needMaterials
-
-  if(ready){
-    td.techEra=nextSpec.era
-    td.techPeak=Math.max(td.techPeak,nextSpec.era) as TechEra
-    td.techProgress=0
-    if(s.civic){
-      adjust(s,i,{矿砂:-Math.min(stock(s,i,'矿砂'),Math.floor(nextSpec.minOre/4)),钢材:-Math.min(stock(s,i,'钢材'),Math.floor(nextSpec.minOre/6))})
-      transfer(s.civic,office(i),firm(i,1),Math.min(s.civic.cash[office(i)]??0,Math.floor(nextSpec.minBudget/3)),'科研投入')
-      record(s.civic,i,`军工科技迈入「${nextSpec.name}」（${nextSpec.arsenal}）`)
-    }
-    const consume=Math.floor(nextSpec.needMaterials/2)
-    let rem=consume
-    for(const k of ['core','chitin','spore','ectoplasm'] as MonsterMaterial[]){
-      const take=Math.min(td.materials[k],rem)
-      td.materials[k]-=take;rem-=take
-    }
-    addLog(a,a.day,`${map.towns[i].name}突破技术瓶颈，迈入「${nextSpec.name}」：列装${nextSpec.arsenal}。`,true,map.towns[i].p)
-  }
 }
 
 function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDefense,i:number,nearbyThreat:number){
   const c=s.counts[i],r=s.civic?.regions[i],b=s.civic
   if(c.people<=0){
+    td.roles=zeroRoles()
     td.underSiege=false
     if(!td.fallen&&nearbyThreat>0){td.fallen=true}
     return
@@ -648,7 +585,7 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
   td.curfew=td.alert>=48||td.underSiege
   td.conscription=td.alert>=62||td.underSiege
   td.evacuated=td.underSiege?Math.min(c.people,td.shelter):Math.floor(td.evacuated*0.5)
-  assignTownRoles(td,c.people,td.alert,td.conscription)
+  assignTownRoles(td,c.people,td.alert,td.conscription,researchShift(s,i)?.members.length??0)
 
   if(b&&r){
     if(td.alert>=38){
@@ -670,8 +607,8 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
       td.hoarding=Math.max(0,td.hoarding-2)
     }
 
-    const matCraft=Math.min(td.materials.chitin+td.materials.core,2)
-    if(td.roles.artisan>0&&(stock(s,i,'钢材')>=5||stock(s,i,'木材')>=10||matCraft>0)){
+    const matCraft=Number(td.materials.chitin+td.materials.core>0)
+    if(td.roles.artisan>0&&td.arsenal<Math.max(8,c.people)&&(stock(s,i,'钢材')>=5||stock(s,i,'木材')>=10||matCraft>0)){
       if(stock(s,i,'钢材')>=5)adjust(s,i,{钢材:-1})
       else if(stock(s,i,'木材')>=10)adjust(s,i,{木材:-2})
       if(matCraft>0){
@@ -748,8 +685,12 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       addLog(a,day,`${map.towns[i].name}与智慧族群${diplomatic.name}达成脆弱停火与有限共存协定。`,true,townPos)
     }
 
+    const milestone=stepTechnology(map,s,td)
+    if(milestone){
+      addLog(a,a.day,map.towns[i].name+milestone,true,townPos)
+      if(s.civic)record(s.civic,i,milestone)
+    }
     stepWarEconomyAndDefenses(a,s,map,td,i,threat)
-    stepTownTech(a,s,map,td,i)
 
     if(td.fallen&&s.counts[i].people===0){
       const linked=roadNeighbors(map,i)
@@ -898,42 +839,13 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
           }
         }
       }
-      if(!td.fallen&&day-td.lastExpedition>=7&&td.roles.adventurer+td.roles.soldier>=3&&td.arsenal>=8){
-        const targetSite=a.sites.find(st=>st.discovered&&distance(st.p,townPos)<=95&&a.groups.some(g=>g.siteId===st.id&&g.pop>0&&td.truceWith!==g.faction))
-        if(targetSite){
-          td.lastExpedition=day
-          const foe=a.groups.find(g=>g.siteId===targetSite.id&&g.pop>0&&td.truceWith!==g.faction)!
-          const squadPow=(td.roles.adventurer*16+td.roles.soldier*12)*techEras[td.techEra].powerBonus
-          const foePow=groupPower(foe)
-          const winRatio=squadPow/Math.max(1,foePow)
-          const slain=Math.min(foe.pop,Math.max(1,Math.round(foe.pop*clamp(winRatio*0.45,0.1,0.85))))
-          foe.pop-=slain;foe.losses+=slain;a.totalMonsterLosses+=slain
-          foe.weaponAdapt=clamp(foe.weaponAdapt+1,0,100)
-          const drop=clades[foe.clade].drop
-          td.materials[drop]+=Math.max(1,Math.floor(slain/2))
-          if(winRatio<0.75&&s.counts[i].people>4&&rng(seed,i+307,day)<0.45){
-            const fallen=applyWarCasualties(s,i,1,friends)
-            td.casualties+=fallen.length;a.totalCasualties+=fallen.length
-            for(const f of fallen)if(f.wasFriend)fallenFriendKeys.push(f.key)
-          }
-          if(foe.pop<=0){
-            targetSite.clearedDay=day
-            td.raidsRepelled++
-            addLog(a,day,`${map.towns[i].name}远征队清除了${targetSite.name}的${foe.name}，缴获${materialNames[drop]}。`,false,targetSite.p)
-          }
-        }
-      }
     }
   }
 
   const surfaceSiteMap=new Map(a.sites.filter(st=>st.surface).map(st=>[st.id,st]))
   if(s.civic?.settlements.length){
-    const maxEra=a.towns.reduce((m,t)=>Math.max(m,t.techEra),0)
     for(const st of s.civic.settlements){
       if(st.empty)continue
-      const parentEra=a.towns[st.town]?.techEra??0
-      const targetEra=Math.min(6,Math.max(st.techEra??0,st.homes>=6?Math.max(parentEra,maxEra-1):parentEra))
-      if((st.techEra??0)<targetEra&&rng(seed,st.p,day+611)<0.04)st.techEra=(st.techEra??0)+1
       const threat=a.groups.find(g=>{
         if(g.pop<=0||g.dormantUntil>day)return false
         const gs=surfaceSiteMap.get(g.siteId)

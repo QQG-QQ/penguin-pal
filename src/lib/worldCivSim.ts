@@ -1,10 +1,11 @@
 import type {World} from './companionWorld'
+import {changeResearch,researchStatus} from './worldTechnology'
 import {calendar} from './worldCalendar'
 import {advanceField,fieldPace,patrolLeg,patrolPost,reverseUnit,shiftMs} from './worldField'
 import {civilization,type Network} from './worldCivilization'
 import type {Society} from './worldSociety'
 import type {AbyssState,MonsterMaterial,TechEra} from './worldAbyssData'
-import {clades,techEras} from './worldAbyssData'
+import {clades,materialNames,techEras} from './worldAbyssData'
 import {cols,distance,noise,passable,regionOf,rows,terrain,wet,xOf,yOf} from './worldMap'
 import {firm,office,petPay,record,transfer} from './worldLedger'
 import {service} from './worldTown'
@@ -781,10 +782,13 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
         },nowMs)
       }
 
-      const activeNest=abyss.sites.find(site=>(site.surface||site.discovered)&&abyss.groups.some(g=>g.siteId===site.id&&g.pop>0)&&distance(site.p,t.p)<140)
-      if(activeNest&&!civ.units.some(u=>u.town===i&&u.targetId===activeNest.id&&(u.mission==='purge_nest'||u.mission==='explore_nest'))){
+      const activeNest=td&&!td.fallen&&!td.underSiege&&abyss.day-td.lastExpedition>=7&&
+        td.roles.adventurer+td.roles.soldier>=3&&td.arsenal>=8&&
+        abyss.sites.find(site=>(site.surface||site.discovered)&&distance(site.p,t.p)<140&&
+          hostileGroups(abyss,site.id,i).length)
+      if(activeNest&&!civ.units.some(u=>u.town===i&&(u.mission==='purge_nest'||u.mission==='explore_nest'))){
         const isArmy=activeNest.surface||era>=2
-        spawnUnit(civ,{
+        const squad=spawnUnit(civ,{
           kind:isArmy?'army':'adventurer',name:isArmy?`${t.name}清剿远征军`:`${t.name}冒险者小队`,
           faction:'civil',town:i,targetId:activeNest.id,mission:isArmy?'purge_nest':'explore_nest',era,
           fromP:t.p,toP:activeNest.p,speed:0.09+era*0.028,
@@ -792,6 +796,7 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
           morale:80,armed:tc.forces.adventurer+(isArmy?tc.forces.army:0),vehicles:isArmy?availableVehicles(civ,i):0,
           supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
         },nowMs)
+        if(squad)td.lastExpedition=abyss.day
       }
     }
 
@@ -938,11 +943,8 @@ function applyChaosHop(
   if(domain==='tech'){
     if(td){
       const delta=lucky||nx>0.38?(22+intensity*12):-(10+intensity*5)
-      td.techProgress=Math.max(0,td.techProgress+delta)
-      if(td.techProgress>=100&&td.techEra<6){
-        td.techEra=(td.techEra+1) as TechEra;td.techProgress=0
-        return {day:civ.day,town:ti,domain,p:t.p,title:'歪打正着催生时代跃迁',effect:`${t.name}工匠顺着意外试样反复攻关，竟提前跨入「${techEras[td.techEra].name}」！`}
-      }
+      const change=td.fallen||!s.counts[ti].people?0:changeResearch(td,delta)
+      if(!change)return {day:civ.day,town:ti,domain,p:t.p,title:'试验线索留待复核',effect:`${t.name}本次未改变研发进度。`}
       return {day:civ.day,town:ti,domain,p:t.p,title:delta>0?'工坊偶得意外工艺突破':'试验失误拖慢科研步伐',effect:delta>0?`${t.name}从那次小意外里摸出新工艺，科研积累大幅跃进。`:`${t.name}盲目跟风改动产线导致返工，本轮研发进度小幅受挫。`}
     }
     addStock(tc.stock,'机械零件',8*intensity)
@@ -1103,7 +1105,11 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
     stepEnergyAndMaterials(map,s,abyss,civ,tc,i,season,monthly)
     if(monthly)renovateTownBuildings(map,s,abyss,civ,tc,i)
     stepForcesAndGovernance(map,s,abyss,civ,tc,i,monthly)
-    if(monthly&&tc.demo.total>tc.demo.capacity*0.85&&s.civic)expandSuburb(map,s,i)
+    if(monthly&&s.civic){
+      const td=abyss?.towns[i],state=td&&researchStatus(map,s,td)
+      const project=state?.canInvest&&!state.hold?state.projects.find(p=>p.build)?.build:undefined
+      if(project||tc.demo.total>tc.demo.capacity*0.85)expandSuburb(map,s,i,project?td?.techEra:undefined,project)
+    }
   }
   stepEnergyLinks(map,abyss,civ,monthly)
   spawnDailyFieldUnits(map,s,abyss,civ,nowMs)
@@ -1114,13 +1120,19 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
   return civ
 }
 
+function hostileGroups(abyss:AbyssState,site:number|undefined,town:number){
+  const truce=abyss.towns[town]?.truceWith
+  return abyss.groups.filter(g=>g.siteId===site&&g.pop>0&&g.dormantUntil<=abyss.day&&(!truce||truce!==g.faction))
+}
+
 function startBattle(
   civ:CivState,kind:BattleKind,p:number,town:number,era:TechEra,
   attackerName:string,defenderName:string,
   attackerKind:LiveBattle['attackerKind'],defenderKind:LiveBattle['defenderKind'],
   attHp:number,defHp:number,nowMs:number,targetId?:number
 ){
-  const existing=civ.battles.find(b=>b.status==='active'&&b.kind===kind&&distance(b.p,p)<8)
+  const existing=civ.battles.find(b=>b.status==='active'&&b.kind===kind&&distance(b.p,p)<8&&
+    (kind!=='nest_purge'||b.targetId===targetId&&b.town===town))
   if(existing)return existing
   const b:LiveBattle={
     id:civ.nextId++,kind,p,town,era,damageType:damageTypeForEra(era),
@@ -1271,7 +1283,15 @@ export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.ti
           homeTown.gov.prison.inmates+=u.prisoners
           addCivLog(civ,civ.day,`${u.name}押解 ${u.prisoners} 名罪犯返回${map.towns[u.town].name}监狱。`,'law',homeTown.gov.prison.p)
         }
-        if(u.cargo){
+        const home=w.abyss?.towns[u.town]
+        if(u.specimens&&home){
+          for(const key of Object.keys(u.specimens) as MonsterMaterial[]){
+            home.materials[key]+=u.specimens[key]!
+            homeTown.stock[materialNames[key]]=home.materials[key]
+          }
+          addCivLog(civ,civ.day,`${u.name}返回${map.towns[u.town].name}，远征材料入库。`,'battle',u.p)
+        }
+        if(u.cargo&&u.mission!=='purge_nest'&&u.mission!=='explore_nest'){
           for(const [g,qty] of Object.entries(u.cargo))if(qty)addStock(homeTown.stock,g,qty)
         }
       }
@@ -1307,7 +1327,7 @@ export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.ti
       }
     }else if(u.mission==='purge_nest'||u.mission==='explore_nest'){
       const site=w.abyss?.sites.find(st=>st.id===u.targetId)
-      const groups=w.abyss?.groups.filter(g=>g.siteId===u.targetId&&g.pop>0)??[]
+      const groups=w.abyss?hostileGroups(w.abyss,u.targetId,u.town):[]
       if(site&&groups.length){
         const defPow=groups.reduce((n,g)=>n+g.pop*2.5+g.tier*14,0)
         const b=startBattle(civ,'nest_purge',site.p,u.town,u.era,u.name,site.name,u.kind,'monster_nest',u.strength,defPow,nowMs,site.id)
@@ -1415,24 +1435,23 @@ function resolveBattleOutcome(w:Pick<World,'society'|'abyss'>,map:Network,civ:Ci
       return
     }
   }else if(b.kind==='nest_purge'&&w.abyss){
-    const groups=w.abyss.groups.filter(g=>g.siteId===b.targetId&&g.pop>0)
+    const groups=hostileGroups(w.abyss,b.targetId,b.town)
     if(b.status==='att_win'){
       let killed=0
-      const loot:Partial<Record<string,number>>={}
+      const loot:Partial<Record<MonsterMaterial,number>>={}
       for(const g of groups){
-        const k=Math.max(2,Math.ceil(g.pop*0.65))
+        const k=Math.min(g.pop,Math.max(2,Math.ceil(g.pop*0.65)))
         g.pop=Math.max(0,g.pop-k);g.losses+=k;killed+=k;w.abyss.totalMonsterLosses+=k
         const dropKey=clades[g.clade].drop as MonsterMaterial
-        const dropMap:Record<MonsterMaterial,string>={chitin:'甲壳',core:'晶核',spore:'孢子',ectoplasm:'灵质'}
-        loot[dropMap[dropKey]]=(loot[dropMap[dropKey]]??0)+Math.max(1,Math.floor(k/3))
-        const td=w.abyss.towns[b.town]
-        if(td)td.materials[dropKey]+=Math.max(1,Math.floor(k/3))
+        loot[dropKey]=(loot[dropKey]??0)+Math.max(1,Math.floor(k/3))
       }
-      for(const u of participants){
-        reverseUnit(u)
-        u.cargo=loot
+      for(const u of participants)reverseUnit(u)
+      if(killed&&participants.length){
+        participants[0].specimens=loot
+        const site=w.abyss.sites.find(st=>st.id===b.targetId)
+        if(site&&!w.abyss.groups.some(g=>g.siteId===site.id&&g.pop>0))site.clearedDay=w.abyss.day
       }
-      addCivLog(civ,civ.day,`${b.attackerName}激战 ${b.rounds} 轮，歼敌 ${killed} 只并满载深渊材料凯旋！`,'battle',b.p)
+      addCivLog(civ,civ.day,`${b.attackerName}激战 ${b.rounds} 轮，歼敌 ${killed} 只，队伍开始返程。`,'battle',b.p)
       return
     }
   }else if(b.kind==='siege'&&w.abyss){

@@ -1,4 +1,4 @@
-import type {TechEra} from './worldAbyssData'
+import type {MonsterMaterial,TechEra} from './worldAbyssData'
 
 export type CivGoodGroup='energy'|'mineral'|'agro'|'processed'|'industrial'|'abyss'
 
@@ -373,6 +373,7 @@ export interface FieldUnit {
   supplies:number
   fuel:number
   cargo?:Partial<Record<string,number>>
+  specimens?:Partial<Record<MonsterMaterial,number>>
   prisoners?:number
   clade?:string
   state:'moving'|'fighting'|'returning'

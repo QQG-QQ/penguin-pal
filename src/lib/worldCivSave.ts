@@ -1,4 +1,5 @@
 import type {World} from './companionWorld'
+import {materialNames} from './worldAbyssData'
 import {cols,distance,rows} from './worldMap'
 import {
   battleKindNames,chaosDomainNames,damageTypes,energySpecMap,fieldUnitNames,gangKindNames,
@@ -61,6 +62,9 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     num(u.supplies,0,100)&&num(u.fuel,0,100)&&['moving','fighting','returning'].includes(u.state)&&int(u.bornAt)&&
     (u.stepAt===undefined||int(u.stepAt))&&(u.pace===undefined||num(u.pace,0,80))&&
     (u.stop===undefined||int(u.stop))&&(u.drone===undefined||typeof u.drone==='boolean')&&
+    (u.specimens===undefined||u.state==='returning'&&(u.mission==='purge_nest'||u.mission==='explore_nest')&&
+      u.specimens&&typeof u.specimens==='object'&&!Array.isArray(u.specimens)&&
+      Object.entries(u.specimens).every(([k,v])=>Object.prototype.hasOwnProperty.call(materialNames,k)&&int(v,1)))&&
     (u.route===undefined||Array.isArray(u.route)&&u.route.length>0&&u.route.length<=2048&&u.route[u.route.length-1]===u.toP&&
       u.route.includes(u.p)&&u.route.every((p,i)=>int(p,0,maxTile)&&(!i||distance(p,u.route![i-1])===1)))))return false
 

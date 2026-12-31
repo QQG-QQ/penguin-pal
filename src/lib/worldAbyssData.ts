@@ -126,17 +126,17 @@ export interface EraSpec {
   minBudget: number
   needPoints: number
   powerBonus: number
-  needMaterials: number
+  minCivil: number
 }
 
 export const techEras: readonly EraSpec[] = [
-  {era:0,name:'原始时代',arsenal:'石斧、木矛、陷阱',minResearchers:0,minEducation:0,minPopulation:0,minOre:0,minEnergy:0,minBudget:0,needPoints:0,powerBonus:1.0,needMaterials:0},
-  {era:1,name:'冷兵器时代',arsenal:'刀剑、长枪、弓弩、铠甲',minResearchers:1,minEducation:15,minPopulation:22,minOre:6,minEnergy:0,minBudget:40,needPoints:40,powerBonus:1.35,needMaterials:0},
-  {era:2,name:'火器时代',arsenal:'火枪、火炮、防御堡垒',minResearchers:2,minEducation:28,minPopulation:36,minOre:14,minEnergy:8,minBudget:90,needPoints:95,powerBonus:1.85,needMaterials:4},
-  {era:3,name:'工业时代',arsenal:'现代枪械、装甲车辆、机械化生产',minResearchers:3,minEducation:42,minPopulation:54,minOre:26,minEnergy:18,minBudget:180,needPoints:170,powerBonus:2.55,needMaterials:12},
-  {era:4,name:'信息时代',arsenal:'无人机、雷达、智能防御系统',minResearchers:5,minEducation:58,minPopulation:72,minOre:38,minEnergy:34,minBudget:320,needPoints:280,powerBonus:3.45,needMaterials:26},
-  {era:5,name:'未来时代',arsenal:'能量武器、战斗机器人、动力装甲',minResearchers:7,minEducation:72,minPopulation:92,minOre:54,minEnergy:54,minBudget:520,needPoints:420,powerBonus:4.6,needMaterials:48},
-  {era:6,name:'星际科技时代',arsenal:'能量护盾、轨道设施、自主机械军团',minResearchers:9,minEducation:85,minPopulation:112,minOre:74,minEnergy:78,minBudget:800,needPoints:620,powerBonus:6.2,needMaterials:80}
+  {era:0,name:'原始时代',arsenal:'石斧、木矛、陷阱',minResearchers:0,minEducation:0,minPopulation:0,minOre:0,minEnergy:0,minBudget:0,needPoints:0,powerBonus:1.0,minCivil:0},
+  {era:1,name:'冷兵器时代',arsenal:'刀剑、长枪、弓弩、铠甲',minResearchers:1,minEducation:15,minPopulation:22,minOre:6,minEnergy:0,minBudget:40,needPoints:40,powerBonus:1.35,minCivil:0},
+  {era:2,name:'火器时代',arsenal:'火枪、火炮、防御堡垒',minResearchers:2,minEducation:28,minPopulation:36,minOre:14,minEnergy:8,minBudget:90,needPoints:95,powerBonus:1.85,minCivil:1},
+  {era:3,name:'工业时代',arsenal:'现代枪械、装甲车辆、机械化生产',minResearchers:3,minEducation:42,minPopulation:54,minOre:26,minEnergy:18,minBudget:180,needPoints:170,powerBonus:2.55,minCivil:3},
+  {era:4,name:'信息时代',arsenal:'无人机、雷达、智能防御系统',minResearchers:5,minEducation:58,minPopulation:72,minOre:38,minEnergy:34,minBudget:320,needPoints:280,powerBonus:3.45,minCivil:5},
+  {era:5,name:'未来时代',arsenal:'能量武器、战斗机器人、动力装甲',minResearchers:7,minEducation:72,minPopulation:92,minOre:54,minEnergy:54,minBudget:520,needPoints:420,powerBonus:4.6,minCivil:7},
+  {era:6,name:'星际科技时代',arsenal:'能量护盾、轨道设施、自主机械军团',minResearchers:9,minEducation:85,minPopulation:112,minOre:74,minEnergy:78,minBudget:800,needPoints:620,powerBonus:6.2,minCivil:9}
 ] as const
 
 export const warRoleNames: Record<WarRole, string> = {
@@ -233,6 +233,7 @@ export interface TownDefense {
   techEra: TechEra
   techProgress: number
   techPeak: TechEra
+  development?: {ore:number;energy:number;projects:string[];decline:number}
   roles: Record<WarRole, number>
   arsenal: number
   supplies: number

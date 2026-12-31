@@ -487,7 +487,7 @@ export function validCity(city:City,plan:District){
   return city.site===-1?city.progress===0:Number.isInteger(city.site)&&city.site>=0&&city.site<plan.parcels.length&&
     city.site<=city.levels.length
 }
-function kindMatches(actual:string,target:string){
+export function kindMatches(actual:string,target:string){
   if(actual===target)return true
   for(const ladder of renovationLadders){
     const ti=ladder.indexOf(target)
