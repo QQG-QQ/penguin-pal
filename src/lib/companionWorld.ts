@@ -3,6 +3,7 @@ import {attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
 import type {CivState} from './worldCivData'
+import {fieldStep as civStep} from './worldField'
 import {buyPetCivUpgrade,ensureCiv,petPersonalVehicle,stepCivRealtime} from './worldCivSim'
 import {buildDisplayName,customBlueprints,customPlotMature,defaultProjectLocation,demolishCustomBuild,demolishLandmark,findBuildTileForPlace,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
@@ -1378,6 +1379,7 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
   ensureCiv(w)
   w.events??=eventBook(w.stamp)
   if(!offline)finishTravel(w,now,m)
+  const startBucket=Math.floor(w.time/civStep)
   const resting=(w.job.act==='sleep'||!!w.job.march||!!w.job.ride)&&now<=w.job.end+offlineLimit
   if(now<w.time||!resting&&now-w.time>Math.max(offlineLimit,30000*(w.clock?.rate??1))){
     const riding=!!w.job.ride,from=location(w).from
@@ -1437,9 +1439,8 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
     }else if(time===now)break
   }
   w.time=now
-  const civStep=300000
-  const startBucket=Math.floor(previousTime/civStep),endBucket=Math.floor(now/civStep)
-  const civTicks=Math.min(12,Math.max(0,endBucket-startBucket))
+  const endBucket=Math.floor(now/civStep)
+  const civTicks=Math.min(Math.ceil(offlineLimit/civStep),Math.max(0,endBucket-startBucket))
   for(let k=0;k<civTicks;k++){
     stepCivRealtime(w,civilization(w.seed),civStep,(endBucket-civTicks+k+1)*civStep)
   }

@@ -3,6 +3,18 @@ import {elevation,regionOf,terrain,xOf,yOf} from './worldMap'
 import {rules,smooth} from './worldClimate'
 
 const {travel}=rules
+const streets=new WeakMap<number[],WeakMap<number[],number[]>>()
+export function street(a:number[],b:number[]){
+  let cache=streets.get(a)
+  if(!cache)streets.set(a,cache=new WeakMap())
+  const saved=cache.get(b)
+  if(saved)return saved
+  let i=0
+  while(i+1<a.length&&i+1<b.length&&a[i+1]===b[i+1])i++
+  const route=a.slice(i+1).reverse().concat(b.slice(i))
+  cache.set(b,route)
+  return route
+}
 export function walkingSpeed(age:number,sick=false,sky=7){
   const pace=age<12?3:age>=70?2.6:age>=60?3.4:travel.adultKph
   const weather=sky===5?.55:sky===3?.7:sky===1||sky===4?.85:1

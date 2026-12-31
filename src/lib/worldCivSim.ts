@@ -1,9 +1,11 @@
 import type {World} from './companionWorld'
+import {calendar} from './worldCalendar'
+import {advanceField,fieldPace,patrolLeg,patrolPost,reverseUnit,shiftMs} from './worldField'
 import {civilization,type Network} from './worldCivilization'
 import type {Society} from './worldSociety'
 import type {AbyssState,MonsterMaterial,TechEra} from './worldAbyssData'
 import {clades,techEras} from './worldAbyssData'
-import {cols,distance,noise,passable,regionOf,rows,terrain,tile,wet,xOf,yOf} from './worldMap'
+import {cols,distance,noise,passable,regionOf,rows,terrain,wet,xOf,yOf} from './worldMap'
 import {firm,office,petPay,record,transfer} from './worldLedger'
 import {service} from './worldTown'
 import {expandSuburb,foundRefugeeSettlement} from './worldDevelopment'
@@ -578,6 +580,8 @@ function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,
   }
 }
 
+const vehicleFuel=(era:TechEra)=>era<=2?'饲料':era===3?'燃油':era===4?'电力':'高能晶胞'
+
 function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,monthly:boolean){
   const era=townEra(abyss,i),td=abyss?.towns[i],gov=tc.gov,f=tc.forces,st=tc.stock,t=map.towns[i]
   const popScale=Math.max(1,Math.round(Math.sqrt(tc.demo.total)))
@@ -623,11 +627,10 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   if(f.vehicles<vehNeed&&takeStock(st,{[vehGood]:2}))f.vehicles++
 
   const ammoGood=era<=1?'冷兵器甲胄':era<=4?'热兵器弹药':'高能军备'
-  const fuelGood=era<=2?'饲料':era===3?'燃油':era===4?'电力':'高能晶胞'
   if(warActive){
     f.ammoSupply=takeStock(st,{[ammoGood]:2})?Math.min(100,f.ammoSupply+8):Math.max(10,f.ammoSupply-12)
     f.rationSupply=takeStock(st,{耐储食品:2})||takeStock(st,{粮食:3})?Math.min(100,f.rationSupply+8):Math.max(10,f.rationSupply-14)
-    f.fuelSupply=takeStock(st,{[fuelGood]:2})?Math.min(100,f.fuelSupply+8):Math.max(10,f.fuelSupply-14)
+    f.fuelSupply=takeStock(st,{[vehicleFuel(era)]:2})?Math.min(100,f.fuelSupply+8):Math.max(10,f.fuelSupply-14)
   }else{
     f.ammoSupply=Math.min(100,f.ammoSupply+4);f.rationSupply=Math.min(100,f.rationSupply+4);f.fuelSupply=Math.min(100,f.fuelSupply+4)
   }
@@ -691,6 +694,36 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   }
 }
 
+type FieldWorld=Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'|'job'|'aiOrder'|'aiPlan'|'built'|'events'|'weather'|'clock'|'stamp'>
+
+function availableVehicles(civ:CivState,i:number){
+  const used=civ.units.reduce((n,u)=>n+(u.town===i&&(u.kind==='army'||u.kind==='patrol')?u.vehicles:0),0)
+  return Math.max(0,civ.towns[i].forces.vehicles-used)
+}
+
+function dispatchPatrol(w:FieldWorld,map:Network,civ:CivState,i:number,now:number){
+  const tc=civ.towns[i],{gov,stock}=tc
+  const staff=Math.min(gov.police,tc.demo.adult,w.society.counts[i].people)
+  if(staff<2||civ.units.length>=36||civ.units.some(u=>u.kind==='patrol'&&u.town===i))return
+  const armed=Math.min(3,Math.ceil(staff/3)),era=townEra(w.abyss,i)
+  const meal=stock.耐储食品?'耐储食品':'粮食'
+  if(!stock[meal]||!stock.水)return
+  const fromP=patrolPost(map,w,i),strength=24+armed*4+era*12
+  const u:FieldUnit={
+    id:civ.nextId,kind:'patrol',name:`${map.towns[i].name}巡防警队`,faction:'civil',town:i,mission:'patrol',era,
+    fromP,toP:fromP,p:fromP,progress:0,speed:.09,strength,maxStrength:strength,morale:82,armed,
+    vehicles:0,supplies:100,fuel:0,state:'moving',bornAt:now,stepAt:now
+  }
+  if(!patrolLeg(map,w,u)||!takeStock(stock,{[meal]:1,水:1}))return
+  if(era>=2&&availableVehicles(civ,i)>0&&takeStock(stock,{[vehicleFuel(era)]:1})){
+    u.vehicles=1;u.fuel=100
+    u.drone=era>=4&&gov.drones>0
+  }
+  u.pace=fieldPace(u,calendar(w).sky)
+  civ.nextId++
+  civ.units.push(u)
+}
+
 function spawnUnit(civ:CivState,spec:Omit<FieldUnit,'id'|'p'|'progress'|'bornAt'|'state'> & {state?:FieldUnit['state']},nowMs:number){
   if(civ.units.length>=36)return undefined
   const u:FieldUnit={
@@ -706,25 +739,14 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
     const tc=civ.towns[i],t=map.towns[i],era=townEra(abyss,i),td=abyss?.towns[i]
     if(!s.counts[i].people)continue
 
-    const hasPatrol=civ.units.some(u=>u.town===i&&u.kind==='patrol')
-    if(!hasPatrol&&tc.gov.police>=2){
-      const fac=civ.facilities.find(fc=>fc.town===i)??civ.zones.find(z=>z.town===i)
-      const dest=fac?.p??tc.gov.prison.p
-      spawnUnit(civ,{
-        kind:'patrol',name:`${t.name}巡防警队`,faction:'civil',town:i,mission:'patrol',era,
-        fromP:t.p,toP:dest,speed:0.09+era*0.025,strength:24+tc.gov.police*4+era*12,maxStrength:24+tc.gov.police*4+era*12,
-        morale:82,armed:tc.gov.police,vehicles:era>=3?1:0,supplies:100,fuel:100
-      },nowMs)
-    }
-
     const hasCaravan=civ.units.some(u=>u.town===i&&u.kind==='caravan')
     if(!hasCaravan&&map.links.length&&rng(map.seed+301,i,civ.day)<0.45){
-      const link=map.links.find(l=>l.a===i||l.b===i)
+      const link=map.links.find(l=>!l.sea&&(l.a===i||l.b===i))
       if(link){
         const to=link.a===i?link.b:link.a
         const good=civGoods[Math.abs(map.seed+i*7+civ.day)%24]
         const qty=Math.min(18,Math.floor((tc.stock[good]??0)/3))
-        if(qty>=2){
+        if(qty>=2&&civ.units.length<36){
           addStock(tc.stock,good,-qty)
           spawnUnit(civ,{
             kind:'caravan',name:`${t.name}武装商队`,faction:'civil',town:i,targetTown:to,mission:'trade',era,
@@ -742,7 +764,7 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
         kind:'army',name:`${t.name}扫黑缉捕军`,faction:'civil',town:i,targetId:discoveredGang.id,mission:'raid_gang',era,
         fromP:t.p,toP:discoveredGang.p,speed:0.095+era*0.025,
         strength:48+tc.forces.army*4+era*24,maxStrength:48+tc.forces.army*4+era*24,
-        morale:tc.forces.morale,armed:tc.forces.army,vehicles:tc.forces.vehicles,
+        morale:tc.forces.morale,armed:tc.forces.army,vehicles:availableVehicles(civ,i),
         supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
       },nowMs)
     }
@@ -754,7 +776,7 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
           kind:'army',name:`${t.name}援城远征军`,faction:'civil',town:i,targetTown:besiegedIdx,mission:'reinforce',era,
           fromP:t.p,toP:map.towns[besiegedIdx].p,speed:0.1+era*0.03,
           strength:70+tc.forces.army*6+era*34,maxStrength:70+tc.forces.army*6+era*34,
-          morale:tc.forces.morale,armed:tc.forces.army+tc.forces.coalition,vehicles:Math.max(1,tc.forces.vehicles),
+          morale:tc.forces.morale,armed:tc.forces.army+tc.forces.coalition,vehicles:availableVehicles(civ,i),
           supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
         },nowMs)
       }
@@ -767,7 +789,7 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
           faction:'civil',town:i,targetId:activeNest.id,mission:isArmy?'purge_nest':'explore_nest',era,
           fromP:t.p,toP:activeNest.p,speed:0.09+era*0.028,
           strength:(isArmy?64:38)+tc.forces.adventurer*5+era*26,maxStrength:(isArmy?64:38)+tc.forces.adventurer*5+era*26,
-          morale:80,armed:tc.forces.adventurer+(isArmy?tc.forces.army:0),vehicles:isArmy?tc.forces.vehicles:0,
+          morale:80,armed:tc.forces.adventurer+(isArmy?tc.forces.army:0),vehicles:isArmy?availableVehicles(civ,i):0,
           supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
         },nowMs)
       }
@@ -1092,13 +1114,6 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
   return civ
 }
 
-function interpTile(fromP:number,toP:number,t:number){
-  const u=clamp(t,0,1)
-  const x=clamp(Math.round(xOf(fromP)+(xOf(toP)-xOf(fromP))*u),1,cols-2)
-  const y=clamp(Math.round(yOf(fromP)+(yOf(toP)-yOf(fromP))*u),1,rows-2)
-  return tile(x,y)
-}
-
 function startBattle(
   civ:CivState,kind:BattleKind,p:number,town:number,era:TechEra,
   attackerName:string,defenderName:string,
@@ -1120,15 +1135,6 @@ function startBattle(
     if(doneIdx>=0)civ.battles.splice(doneIdx,1)
   }
   return b
-}
-
-function reverseUnit(u:FieldUnit){
-  u.state='returning'
-  u.battleId=undefined
-  const tmp=u.fromP
-  u.fromP=u.toP
-  u.toP=tmp
-  u.progress=0
 }
 
 export interface PetShopOption {
@@ -1190,11 +1196,11 @@ export function buyPetCivUpgrade(
   return {ok:true,msg,cost:opt.cost}
 }
 
-export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'|'job'|'aiOrder'|'aiPlan'>,map:Network,dtMs:number,tickAt=w.time){
+export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.time){
   const civ=ensureCiv(w)
   const clampedMs=Math.min(Math.max(0,dtMs),3600000)
   if(clampedMs<=0)return
-  const stepFrac=clampedMs/3600000
+  const sky=calendar(w).sky
   const nowMs=tickAt
 
   const petP=w.job.route[w.job.route.length-1]??w.home
@@ -1222,11 +1228,20 @@ export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'tim
       continue
     }
 
-    const supplyMult=(u.supplies>20&&u.fuel>20)?1:0.55
-    u.progress=Math.min(1,u.progress+u.speed*stepFrac*supplyMult*2.4)
-    u.p=interpTile(u.fromP,u.toP,u.progress)
-    u.supplies=Math.max(0,u.supplies-stepFrac*2)
-    if(u.vehicles>0)u.fuel=Math.max(0,u.fuel-stepFrac*2.5)
+    if(nowMs<u.bornAt)continue
+    advanceField(map,w,u,nowMs,clampedMs,sky)
+    if(u.kind==='patrol'&&u.state==='moving'){
+      const tc=civ.towns[u.town]
+      if(nowMs-u.bornAt>=shiftMs||u.supplies<=15||tc.gov.police<2||!w.society.counts[u.town].people){
+        reverseUnit(u)
+      }else if(u.progress===1){
+        const threat=civ.units.find(o=>o.faction!=='civil'&&o.state==='moving'&&distance(u.p,o.p)<=18)
+        const rescue=w.events?.active.find(e=>e.town===u.town&&e.kind==='rescue'&&e.phase>=1&&e.phase<=3)
+        if(patrolLeg(map,w,u,threat?.p??rescue?.p))u.pace=0
+        else reverseUnit(u)
+      }
+      continue
+    }
 
     if(u.faction==='gang'&&u.state==='moving'){
       const prey=civ.units.find(o=>o.faction==='civil'&&(o.kind==='caravan'||o.kind==='patrol'||o.kind==='refugee')&&o.state==='moving'&&distance(o.p,u.p)<=10)
@@ -1271,11 +1286,9 @@ export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'tim
         u.cargo=undefined
       }
       reverseUnit(u)
-    }else if(u.mission==='patrol'||u.mission==='smuggle'){
-      if(u.mission==='smuggle'){
-        const gang=civ.gangs.find(g=>g.id===u.targetId)
-        if(gang)gang.funds+=35
-      }
+    }else if(u.mission==='smuggle'){
+      const gang=civ.gangs.find(g=>g.id===u.targetId)
+      if(gang)gang.funds+=35
       reverseUnit(u)
     }else if(u.mission==='migrate'){
       if(w.society.civic){
@@ -1333,6 +1346,8 @@ export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'tim
     }
   }
 
+  for(let i=0;i<civ.towns.length;i++)dispatchPatrol(w,map,civ,i,nowMs)
+
   for(const b of civ.battles){
     if(b.status!=='active')continue
     const roundsToRun=Math.max(1,Math.min(4,Math.floor((nowMs-b.lastAt)/240000)+Number(clampedMs>=120000)))
@@ -1376,6 +1391,9 @@ export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'tim
     }
   }
 
+  for(const u of civ.units){
+    if(u.state==='returning'&&u.stepAt===undefined)advanceField(map,w,u,nowMs,0,sky)
+  }
   civ.battles=civ.battles.filter(b=>b.status==='active'||(b.resolvedAt!==undefined&&nowMs-b.resolvedAt<12*3600000))
 }
 

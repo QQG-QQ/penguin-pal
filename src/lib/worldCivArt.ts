@@ -1,7 +1,9 @@
 import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
 import {X,Y,type Brush} from './worldScenery'
-import type {TechEra} from './worldAbyssData'
+import {cladeOrder,type TechEra} from './worldAbyssData'
+import {drawMonster} from './worldAbyssArt'
+import {fieldPose} from './worldField'
 import type {AgroZone,CivState,EnergyFacility,FieldUnit,GangHideout,LiveBattle,PrisonState} from './worldCivData'
 
 type Ctx=CanvasRenderingContext2D
@@ -265,68 +267,181 @@ function drawEnergyLinks(ctx:Ctx,r:Brush,civ:CivState,map:Network,visible:(p:num
   }
 }
 
-function drawFieldUnit(ctx:Ctx,r:Brush,u:FieldUnit,t:number){
-  const x=X(u.p),y=Y(u.p),bob=Math.sin(t/150+u.id)*1.5
-  const banner=u.faction==='monster'?'#8a2be2':u.faction==='gang'?crimson:u.kind==='patrol'?'#2b7fff':u.kind==='caravan'?'#e5a93b':u.kind==='refugee'?'#58b878':'#3298db'
-  r(x-10,y+3,20,5,'#1d152244')
+type Facing='side'|'front'|'back'
+type MarchArt={kind:FieldUnit['kind'];face:Facing;step:number;era:TechEra}
+const coats={
+  patrol:['#225399','#5598e4'],army:['#475543','#97ac64'],adventurer:['#26675c','#4eb590'],
+  caravan:['#9b502d','#eca34a'],refugee:['#764468','#bc81a2'],bandit:['#652838','#d64635']
+}
 
-  if(u.kind==='monster_raid'){
-    r(x-8,y-7+bob,16,9,'#582148');r(x-5,y-10+bob,10,5,'#873568')
-    r(x+4,y-7+bob,3,3,'#ff7744');r(x-9,y-4+bob,5,4,'#3f1733')
-  }else if(u.kind==='army'){
-    if(u.era<=2){
-      for(const dx of [-6,0,6]){
-        r(x+dx-2,y-8+bob,4,9,'#3c5678');r(x+dx-1,y-11+bob,3,3,'#d9c5a0')
-        r(x+dx+2,y-13+bob,1,11,steel)
-      }
-      if(u.era===2){r(x-11,y-4,7,5,'#3d4550');r(x-13,y-5,5,2,ink)}
-    }else if(u.era===3){
-      r(x-11,y-8+bob,22,9,'#4b5c47');r(x-6,y-13+bob,11,6,'#5d7357');r(x+4,y-11+bob,9,2,'#2d382c')
-      r(x-10,y+1,20,3,ink)
-    }else if(u.era===4){
-      r(x-10,y-7+bob,20,8,'#4e6478');r(x-5,y-11+bob,10,4,steel)
-      const dy=Math.sin(t/120)*3
-      r(x-9,y-20+dy,6,3,cyan);r(x+5,y-22-dy,6,3,cyan)
-    }else{
-      r(x-7,y-15+bob,14,11,'#d4e4f2');r(x-5,y-13+bob,10,3,cyan)
-      r(x-7,y-4,4,7,'#5c728a');r(x+3,y-4,4,7,'#5c728a')
-      r(x+7,y-12+bob,6,3,'#ff77d9')
+function marcher(r:Brush,x:number,y:number,art:MarchArt,riding=false){
+  const {kind,face,step}=art
+  if(kind==='monster_raid')return
+  const [coat,trim]=coats[kind],side=face==='side',back=face==='back'
+  const swing=riding?0:Math.round(step*2),skin='#ffc997'
+  if(!riding){
+    r(x-5,y,10,2,'#20182d55')
+    for(const d of [-1,1]){
+      const foot=x+2*d-1+(side?swing*d:0)
+      const lift=step*d>.3?1:0
+      r(foot,y-4-lift,2,4,ink);r(foot,y-1-lift,3,2,ink)
+      r(foot,y-4-lift,2,2,coat)
     }
-  }else if(u.kind==='caravan'){
-    if(u.era<=2){
-      r(x-11,y-9+bob,18,10,'#d4b483');r(x-9,y-12+bob,14,4,cream);r(x+8,y-7+bob,5,6,'#8d5b37')
-      r(x-9,y+1,4,4,ink);r(x+2,y+1,4,4,ink)
-    }else if(u.era<=4){
-      r(x-12,y-9+bob,24,10,u.era===4?'#d4eef7':'#c97b38');r(x+6,y-7+bob,5,5,'#7ccbe0')
-      r(x-9,y+1,4,4,ink);r(x+5,y+1,4,4,ink)
-    }else{
-      r(x-12,y-12+bob,24,8,'#e2f0fa');r(x-9,y-6+bob,18,2,cyan)
-    }
-  }else if(u.kind==='patrol'){
-    if(u.era>=3){
-      r(x-9,y-7+bob,18,8,'#2b4c7e');r(x-5,y-10+bob,10,4,cream)
-      r(x-2,y-12+bob,4,2,Math.floor(t/180)%2?crimson:'#3da9ff')
-    }else{
-      r(x-5,y-10+bob,5,10,'#2e548a');r(x+1,y-10+bob,5,10,'#2e548a');r(x+6,y-9+bob,3,3,gold)
-    }
-  }else if(u.kind==='bandit'){
-    if(u.era>=3&&u.vehicles>0){
-      r(x-10,y-7+bob,20,8,'#423539');r(x+4,y-10+bob,5,4,crimson)
-    }else{
-      r(x-6,y-9+bob,5,9,'#3a252d');r(x+1,y-9+bob,5,9,'#4f2832');r(x-5,y-12+bob,10,3,crimson)
-    }
-  }else if(u.kind==='refugee'){
-    r(x-10,y-7+bob,12,8,'#c8a678');r(x+3,y-9+bob,4,9,'#639165');r(x+8,y-8+bob,4,8,'#8574a8')
-  }else{
-    r(x-6,y-10+bob,5,10,'#7b4d32');r(x+1,y-10+bob,5,10,'#466f56');r(x+6,y-12+bob,2,9,gold)
   }
+  y-=Math.round(Math.abs(step))
+  r(x-4,y-11,9,8,ink);r(x-3,y-10,7,5,coat);r(x-3,y-10,7,2,trim)
+  if(!back){
+    r(x,y-10,1,5,ink);r(x+1,y-5,2,1,gold)
+    if(kind==='patrol'){r(x+2,y-9,2,2,gold);r(x+2,y-7,1,1,cream)}
+  }
+  const arm=x-4+swing
+  r(arm-1,y-9,4,5,ink);r(arm,y-9,2,3,coat);r(arm,y-6,2,1,trim);r(arm,y-5,2,1,skin)
+  r(x+4-swing,y-9,2,4,coat);r(x+4-swing,y-6,2,2,skin)
+  r(x-4,y-17,9,6,ink);r(x-3,y-16,7,5,'#743d2f')
+  if(!back){
+    const cheek=x+(side?-1:-3)
+    r(cheek,y-15,side?6:7,4,skin);r(x+3,y-14,1,2,ink)
+    if(!side)r(x-2,y-14,1,2,ink)
+    r(x+(side?1:-2),y-12,2,1,'#e99478')
+  }
+  headwear(r,x,y,art)
+}
 
-  r(x-1,y-22,2,10,ink);r(x+1,y-22,7,4,banner)
-  if(u.prisoners&&u.prisoners>0)r(x+9,y-22,4,4,'#f0c446')
-  drawBar(r,x,y-25,18,u.strength/Math.max(1,u.maxStrength),banner)
-  if(u.state==='fighting'){
-    ctx.save();ctx.strokeStyle='#ffcf5c';ctx.lineWidth=1.2
-    ctx.beginPath();ctx.arc(x,y-6,13+Math.sin(t/120)*2,0,Math.PI*2);ctx.stroke();ctx.restore()
+function headwear(r:Brush,x:number,y:number,art:MarchArt){
+  const {kind,face,era}=art,side=face==='side',back=face==='back'
+  if(kind==='monster_raid')return
+  const [coat,trim]=coats[kind]
+  if(kind==='patrol'||kind==='army'){
+    const cap=kind==='patrol'
+    r(x-4,y-19,9,4,ink);r(x-5,y-18,11,3,ink)
+    r(x-4,y-18,9,2,coat);r(x-3,y-19,7,2,trim)
+    if(cap){
+      r(x-4,y-16,9,1,era<2?gold:'#b2dcff')
+      if(!back){r(x+(side?1:-3),y-15,6,1,ink);r(x+(side?2:0),y-18,2,2,gold)}
+      r(x-5,y-7,2,5,ink);r(x-5,y-8,1,1,steel)
+    }else{
+      r(x-5,y-16,11,1,'#677346');r(x-5,y-10,2,9,'#6b4126')
+      r(x-5,y-14,2,6,steel)
+    }
+  }else if(kind==='bandit'){
+    r(x-5,y-18,10,3,coat);r(x-4,y-18,8,1,trim);r(x-7,y-16,3,2,trim)
+    r(x-3,y-12,8,3,ink);r(x-2,y-11,6,1,trim)
+  }else if(kind==='adventurer'||kind==='caravan'){
+    r(x-3,y-19,7,4,'#986136');r(x-2,y-19,5,2,'#e5aa52')
+    r(x-6,y-16,13,2,ink);r(x-5,y-16,11,1,kind==='caravan'?gold:'#df9241')
+    if(kind==='adventurer'){r(x-4,y-20,1,4,cream);r(x-5,y-21,2,2,crimson);r(x+5,y-11,1,12,'#723724')}
+  }else{
+    r(x-4,y-18,9,3,trim);r(x-5,y-17,2,7,coat);r(x-4,y-11,9,2,'#f4c884')
+  }
+  if((side||back)&&(kind==='refugee'||kind==='caravan'||kind==='adventurer')){
+    const pack=x-(side?7:3)
+    r(pack,y-10,6,7,ink);r(pack+1,y-9,4,5,'#bb6c39')
+    r(pack,y-11,6,2,'#f4d491');r(pack+2,y-11,1,5,'#80533a')
+  }
+}
+
+function mounted(r:Brush,art:MarchArt){
+  const {face,step,kind}=art,side=face==='side',swing=Math.round(step*2)
+  const chestnut='#af6039',mane='#492937'
+  r(-10,0,21,3,'#20182d55')
+  for(const d of [-1,1]){
+    const leg=d*(side?6:3)-1,hoof=leg+(side?d*swing:0),lift=step*d>.3?2:0
+    r(leg,-7,3,4,chestnut);r(hoof,-5-lift,3,5,mane);r(hoof,-3-lift,3,2,cream);r(hoof,-1-lift,3,2,ink)
+  }
+  const width=side?8:6
+  r(-width,-12,2*width+1,7,mane);r(1-width,-13,2*width-1,7,chestnut)
+  r(-width+1,-12,2*width-2,2,'#df9356')
+  if(side){r(-10,-12,3,7,mane);r(-11,-8+swing,2,6,mane)}
+  if(face==='back')r(-1,-10,3,9,mane)
+  r(-5,-14,10,7,ink);r(-4,-13,8,5,kind==='patrol'?'#2561ad':'#b44735');r(-3,-9,6,1,gold)
+  marcher(r,-1,-9,art,true)
+  if(face==='back')return
+  const head=side?8:0,top=side?-19:-15
+  r(head-3,top+3,6,9,mane);r(head-2,top+3,5,8,chestnut)
+  r(head-2,top-2,2,4,mane);r(head+2,top-2,2,4,mane)
+  r(head-3,top,8,6,mane);r(head-2,top+1,6,5,chestnut)
+  r(head+2,top+2,1,2,ink);r(head,top+1,1,5,cream)
+  if(!side)r(head-2,top+2,1,2,ink)
+  const nose=head+(side?2:-2)
+  r(nose,top+4,6,4,mane);r(nose+1,top+5,4,2,'#e4b185');r(nose+4,top+5,1,1,ink)
+  r(nose,top+4,6,1,crimson)
+}
+
+function vehicle(r:Brush,u:FieldUnit,art:MarchArt,t:number){
+  const {face,step}=art,side=face==='side',back=face==='back'
+  const police=u.kind==='patrol',army=u.kind==='army',van=u.kind==='caravan'||u.kind==='refugee'
+  const paint=police?'#24559d':army?'#536542':u.kind==='bandit'?'#83343a':van?'#ad602e':'#317166'
+  const roof=police?'#edf7ff':army?'#93a572':van?'#f6c270':'#545369'
+  const a=side?12:8
+  r(-a-1,0,2*a+2,3,'#20182d55')
+  r(-a,-9,2*a+1,9,ink);r(1-a,-10,2*a-1,9,paint)
+  r(-a+1,-6,2*a-1,2,police?cream:roof)
+  const cab=side&&van?3:-6,span=side&&van?7:13
+  r(cab-1,-14,span+2,6,ink);r(cab,-15,span,2,roof)
+  r(cab,-13,span,4,'#37617c');r(cab,-13,span-1,2,'#9ad9ec');r(cab+1,-12,2,2,cream)
+  if(side){
+    r(cab+Math.floor(span/2),-13,1,5,ink)
+    r(-a,-7,2,2,crimson);r(a-2,-8,3,2,cream)
+    if(police){r(-1,-8,3,3,gold);r(0,-5,1,1,gold)}
+    if(van){
+      r(-11,-16,13,9,ink);r(-10,-15,11,7,roof)
+      for(const x of [-8,-3])r(x,-15,1,7,paint)
+    }
+  }else{
+    r(-6,-9,13,3,back&&van?roof:paint);r(-3,-5,7,2,ink)
+    for(const d of [-1,1])r(d*6-1,-5,3,2,back?crimson:cream)
+    r(-6,-2,13,1,steel)
+  }
+  for(const d of [-1,1]){
+    const wheel=d*(a-4)
+    r(wheel-2,-3,5,5,ink);r(wheel-3,-2,7,3,ink);r(wheel-1,-2,3,3,steel)
+    r(wheel+Math.round(step),-1,1,1,cream)
+  }
+  if(police){
+    const flash=Math.floor(t/230)%2
+    r(-4,-18,9,3,ink);r(-3,-17,3,2,flash?crimson:'#ff987a');r(1,-17,3,2,flash?cyan:'#3463cc')
+  }else if(army){
+    r(-4,-18,8,5,paint);r(-3,-19,6,2,roof);r(3,-17,side?11:3,2,ink)
+  }
+}
+
+function scout(r:Brush,t:number,riding:boolean){
+  const h=Math.round(Math.sin(t/290)*2)-(riding?36:28),flap=Math.floor(t/70)%2
+  r(-6,h,13,2,ink);r(-3,h-1,7,5,ink);r(-2,h,5,2,cream);r(0,h+2,1,1,cyan)
+  for(const d of [-1,1]){
+    r(d*6-1,h-2,3,4,steel);r(d*6-3+flap,h-3,7-flap*2,1,ink)
+  }
+}
+
+function drawFieldUnit(scene:{ctx:Ctx;r:Brush;w:World;t:number},u:FieldUnit,pose:ReturnType<typeof fieldPose>){
+  const {ctx,r,w,t}=scene,{a,b,f,moving}=pose
+  const ax=X(a),ay=Y(a),dx=X(b)-ax,dy=Y(b)-ay
+  const x=Math.round(ax+dx*f),y=Math.round(ay+dy*f)
+  if(u.kind==='monster_raid'){
+    const group=w.abyss?.groups.find(g=>g.id===u.targetId)
+    const clade=cladeOrder.find(c=>c===u.clade)??'behemoth'
+    drawMonster(ctx,r,group??{clade,tier:1,traits:[],pop:u.armed},x,y-4,moving?t:0)
+    return
+  }
+  const local:Brush=(px,py,width,height,color)=>r(x+(dx<0?1-px-width:px),y+py,width,height,color)
+  const step=moving&&t?Math.sin(t/110+u.id):0
+  const art:MarchArt={kind:u.kind,face:dx?'side':dy<0?'back':'front',step,era:u.era}
+  const transport=u.vehicles>0&&u.fuel>0
+  if(transport){
+    if(u.era<=2)mounted(local,art)
+    else vehicle(local,u,art,t)
+  }else{
+    const n=Math.max(1,Math.min(u.kind==='patrol'||u.kind==='army'?3:2,u.armed))
+    if(n>=2)marcher(local,n===3?-11:-6,-4,{...art,step:-step})
+    if(n===3)marcher(local,11,-4,art)
+    marcher(local,n===2?6:0,n>1?3:0,art)
+  }
+  if(u.drone&&transport)scout(local,t,u.era<=2)
+  if(u.prisoners){
+    local(12,-19,7,1,ink)
+    for(const at of [11,16]){
+      local(at,-20,4,4,ink);local(at+1,-19,2,2,gold)
+    }
   }
 }
 
@@ -467,7 +582,11 @@ export function drawCivLayer(ctx:Ctx,r:Brush,w:World,map:Network,visible:(p:numb
   for(const fac of civ.facilities)if(visible(fac.p))drawEnergyFacility(ctx,r,fac,t,night)
   for(const tc of civ.towns)if(visible(tc.gov.prison.p))drawPrison(ctx,r,tc.gov.prison,t,night)
   for(const g of civ.gangs)if(visible(g.p))drawGangHideout(r,g,t)
-  for(const u of civ.units)if(visible(u.p))drawFieldUnit(ctx,r,u,t)
+  const scene={ctx,r,w,t}
+  for(const u of civ.units){
+    const pose=fieldPose(map,u,w.time,w)
+    if(visible(pose.f<.5?pose.a:pose.b))drawFieldUnit(scene,u,pose)
+  }
   for(const b of civ.battles)if(b.status==='active'&&visible(b.p))drawLiveBattle(ctx,r,b,t)
   drawButterflyChains(ctx,r,civ,visible,t)
 }

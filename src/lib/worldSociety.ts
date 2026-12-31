@@ -3,7 +3,7 @@ import {discovery,specialist,trades} from './worldTrades'
 import {interests,localFestival} from './worldCommunity'
 import {availableFood,civilJobs,civilSites,firm,foodReserve,office,person,shopOpen,stock,transfer,type Civic} from './worldLedger'
 import {modes,pack,position} from './worldTransit'
-import {routeProfile,walkDuration,walkingSpeed,walkIndex} from './worldTravel'
+import {routeProfile,street,walkDuration,walkingSpeed,walkIndex} from './worldTravel'
 import {closures,disaster,dutyAt,hourMs,type EventBook} from './worldEventData'
 import {calendar,dayLength} from './worldCalendar'
 import {rules} from './worldClimate'
@@ -225,21 +225,6 @@ export function residence(map:Network,town:number,id:number){
   const t=map.towns[town],houses=map.layout.districts[town].homes
   if(!town&&id<2)return [sites.visit,sites.craft][id]
   return houses[id%Math.min(houses.length,2)]??t.lots[id%t.lots.length]
-}
-function sharedStreet(a:number[],b:number[]){
-  let i=0
-  while(i+1<a.length&&i+1<b.length&&a[i+1]===b[i+1])i++
-  return i
-}
-const streets=new WeakMap<number[],WeakMap<number[],number[]>>()
-function street(a:number[],b:number[]){
-  let cache=streets.get(a)
-  if(!cache)streets.set(a,cache=new WeakMap())
-  const saved=cache.get(b)
-  if(saved)return saved
-  const common=sharedStreet(a,b),route=a.slice(common+1).reverse().concat(b.slice(common))
-  cache.set(b,route)
-  return route
 }
 function walk(map:Network,from:number,to:number){
   for(const {paths} of map.layout.districts){

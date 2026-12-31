@@ -15,7 +15,7 @@ const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
-  'worldAbyssData','worldAbyss','worldAbyssSave','worldCivSim','worldCivSave',
+  'worldAbyssData','worldAbyss','worldAbyssSave','worldField','worldCivSim','worldCivSave',
   'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
@@ -2643,6 +2643,131 @@ test('大文明全系统：分时代建筑渐进翻新、企鹅时代家园、�
   assert.ok(restored)
   assert.equal(restored.civ.pet.vehicleId,'ev_pickup')
   assert.ok(restored.civ.totalMacroPop>2000)
+})
+
+function patrolWorld(){
+  const w=createWorld(42,now,mind),net=civ.civilization(w.seed),sim=deps['./worldCivSim']
+  engine.initializeCivic(w)
+  deps['./worldAbyss'].ensureAbyss(w)
+  const c=sim.ensureCiv(w),field=deps['./worldField']
+  function tick(){
+    w.time+=field.fieldStep
+    sim.stepCivRealtime(w,net,field.fieldStep)
+  }
+  return {w,net,c,field,tick,valid:deps['./worldCivSave'].validCiv}
+}
+
+test('巡防警队沿街经过多个驻点，连续换班，画面按真实路径插值，封路不得穿行',()=>{
+  const {w,net,c,field,tick,valid}=patrolWorld()
+  tick()
+  const team=c.units.find(u=>u.town===0)
+  assert.equal(team.fromP,field.patrolPost(net,w,0))
+  assert.ok(team.route.length>2)
+  const pose=field.fieldPose(net,team,w.time+10000,w)
+  assert.ok(pose.moving&&pose.f>0&&pose.f<1)
+  assert.equal(pose.a,team.p)
+  assert.equal(map.distance(pose.a,pose.b),1)
+  const events={active:[{kind:'closure',phase:1,p:pose.b}]}
+  const halted=structuredClone(team)
+  field.advanceField(net,{...w,events},halted,w.time+300000,300000,7)
+  assert.equal(halted.p,team.p)
+  assert.equal(halted.pace,0)
+  field.advanceField(net,w,halted,w.time+2100000,300000,7)
+  assert.notEqual(halted.p,team.p)
+  const stops=new Set(),shifts=new Set()
+  for(let i=0;i<288;i++){
+    const list=c.units.filter(u=>u.kind==='patrol'&&u.town===0)
+    assert.equal(list.length,1)
+    const u=list[0]
+    stops.add(u.toP);shifts.add(u.id)
+    assert.ok(valid(w))
+    assert.ok(u.route.every((p,j)=>map.passable(map.terrain(w.seed,p),w.built)&&
+      town.cityTile(net.layout,w.society.counts,p,w.built)?.street!==false&&(!j||map.distance(p,u.route[j-1])===1)))
+    tick()
+  }
+  assert.ok(stops.size>=3&&shifts.size>=3)
+})
+
+test('巡防警队按人力、口粮、饮水及车辆派遣，旧编队能从当前位置续走并从交战点返程',()=>{
+  const {w,net,c,field,tick,valid}=patrolWorld()
+  w.society.counts[0].people=0
+  c.towns[1].demo.adult=1
+  delete c.towns[2].stock.水
+  const tc=c.towns[3],before=tc.stock.耐储食品
+  w.abyss.towns[3].techEra=4
+  tc.gov.drones=1;tc.forces.vehicles=1;tc.stock.电力=1
+  tick()
+  assert.ok(c.units.every(u=>u.town>=3))
+  const u=c.units.find(v=>v.town===3)
+  assert.equal(u.vehicles,1)
+  assert.ok(u.drone&&!tc.stock.电力)
+  assert.equal(tc.stock.耐储食品,before-1)
+  const restored=JSON.parse(JSON.stringify(w))
+  assert.ok(valid(restored))
+  restored.civ.units[0].route=[0,u.toP]
+  assert.equal(valid(restored),false)
+  const old=u.route[1],post=u.fromP
+  u.p=old;delete u.route;delete u.stepAt;delete u.pace;delete u.stop
+  assert.ok(valid(w))
+  field.advanceField(net,w,u,w.time+1,1,7)
+  assert.equal(u.p,old)
+  u.state='fighting'
+  assert.equal(field.fieldPose(net,u,w.time+60000,w).moving,false)
+  field.reverseUnit(u)
+  field.advanceField(net,w,u,w.time+2,1,7)
+  assert.equal(u.route[0],old)
+  assert.equal(u.toP,post)
+  assert.equal(tc.stock.耐储食品,before-1)
+})
+
+test('巡防警队接到本镇救援后沿路赶赴，缺油时步巡，旧档误落水的队伍能恢复',()=>{
+  const {w,net,c,field,tick}=patrolWorld()
+  const tc=c.towns[0]
+  w.abyss.towns[0].techEra=3
+  tc.forces.vehicles=1
+  delete tc.stock.燃油
+  tick()
+  const u=c.units.find(o=>o.town===0)
+  assert.ok(!u.vehicles&&u.pace>0)
+  const dest=u.toP,target=u.route[1]
+  assert.notEqual(target,dest)
+  const old={...u,route:undefined,pace:undefined,stepAt:undefined,p:0}
+  field.advanceField(net,w,old,w.time,0,7)
+  assert.ok(old.route.includes(old.p)&&map.passable(map.terrain(w.seed,old.p),w.built))
+  w.events={active:[{kind:'rescue',town:0,phase:2,p:target}]}
+  for(let i=0;i<12&&u.toP===dest;i++)tick()
+  assert.equal(u.toP,target)
+  assert.equal(u.route[0],dest)
+  assert.equal(u.p,dest)
+})
+
+test('巡防警队有独立步态，驻点停步，坐骑、警车和无人机只在实际配备时绘制',()=>{
+  const {w,net,c,tick}=patrolWorld()
+  tick()
+  const u=c.units[0]
+  w.civ={units:[u],energyLinks:[],towns:[],zones:[],facilities:[],gangs:[],battles:[]}
+  function frame(t){
+    const pixels=[]
+    deps['./worldCivArt'].drawCivLayer({},(...args)=>pixels.push(args),w,net,()=>true,t,false,0)
+    return pixels
+  }
+  const steps=frame(100)
+  assert.ok(steps.length>30)
+  assert.notDeepEqual(steps,frame(260))
+  u.pace=0
+  assert.deepEqual(frame(100),frame(260))
+  u.vehicles=1;u.fuel=100;u.era=2
+  const horse=frame(100)
+  assert.notDeepEqual(horse,steps)
+  u.era=4
+  const car=frame(100)
+  assert.notDeepEqual(car,horse)
+  u.drone=true
+  assert.ok(frame(100).length>car.length)
+  u.fuel=0
+  const foot=frame(100)
+  u.drone=false;u.vehicles=0
+  assert.deepEqual(frame(100),foot)
 })
 
 test('混沌蝴蝶效应：初值敏感分岔、真实跨系统多步因果链、潜伏期零剧透与存档校验',()=>{

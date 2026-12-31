@@ -357,6 +357,11 @@ export interface FieldUnit {
   era:TechEra
   fromP:number
   toP:number
+  route?:number[]
+  stepAt?:number
+  pace?:number
+  stop?:number
+  drone?:boolean
   p:number
   progress:number
   speed:number

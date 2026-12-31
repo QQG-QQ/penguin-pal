@@ -1,5 +1,5 @@
 import type {World} from './companionWorld'
-import {cols,rows} from './worldMap'
+import {cols,distance,rows} from './worldMap'
 import {
   battleKindNames,chaosDomainNames,damageTypes,energySpecMap,fieldUnitNames,gangKindNames,
   penaltyOrder,regimeNames,zoneNames,type ButterflyChain,type CivState
@@ -58,7 +58,11 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     ['civil','gang','monster'].includes(u.faction)&&int(u.town,0,s.towns.length-1)&&int(u.era,0,6)&&
     int(u.fromP,0,maxTile)&&int(u.toP,0,maxTile)&&int(u.p,0,maxTile)&&num(u.progress,0,1)&&num(u.speed,0,10)&&
     num(u.strength,0)&&num(u.maxStrength,1)&&num(u.morale,0,100)&&int(u.armed)&&int(u.vehicles)&&
-    num(u.supplies,0,100)&&num(u.fuel,0,100)&&['moving','fighting','returning'].includes(u.state)&&int(u.bornAt)))return false
+    num(u.supplies,0,100)&&num(u.fuel,0,100)&&['moving','fighting','returning'].includes(u.state)&&int(u.bornAt)&&
+    (u.stepAt===undefined||int(u.stepAt))&&(u.pace===undefined||num(u.pace,0,80))&&
+    (u.stop===undefined||int(u.stop))&&(u.drone===undefined||typeof u.drone==='boolean')&&
+    (u.route===undefined||Array.isArray(u.route)&&u.route.length>0&&u.route.length<=2048&&u.route[u.route.length-1]===u.toP&&
+      u.route.includes(u.p)&&u.route.every((p,i)=>int(p,0,maxTile)&&(!i||distance(p,u.route![i-1])===1)))))return false
 
   if(!Array.isArray(s.battles)||!s.battles.every(b=>b&&int(b.id,1)&&(b.kind in battleKindNames)&&int(b.p,0,maxTile)&&
     int(b.town,0,s.towns.length-1)&&int(b.era,0,6)&&damageTypes.includes(b.damageType)&&short(b.attackerName,64)&&

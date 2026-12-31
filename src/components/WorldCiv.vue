@@ -5,15 +5,29 @@ import {civilization} from '../lib/worldCivilization'
 import {techEras} from '../lib/worldAbyssData'
 import {
   battleKindNames,chaosDomainNames,civGoodGroups,damageNames,demoStageNames,energySpecMap,fieldUnitNames,
-  gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,regimeNames,zoneNames
+  gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,regimeNames,zoneNames,type FieldUnit
 } from '../lib/worldCivData'
 import {totalWorldPopulation} from '../lib/worldCivSim'
+import {fieldPose} from '../lib/worldField'
 
 const props=defineProps<{world:World}>()
 const emit=defineEmits<{look:[number]}>()
 
 const civ=computed(()=>props.world.civ)
 const net=computed(()=>civilization(props.world.seed))
+function locateUnit(u:FieldUnit){
+  const pose=fieldPose(net.value,u,props.world.time,props.world)
+  emit('look',pose.f<.5?pose.a:pose.b)
+}
+function unitStatus(u:FieldUnit){
+  if(u.state==='fighting')return '交火中'
+  if(!u.route&&u.stepAt!==undefined)return '等待道路恢复'
+  if(u.state==='returning')return '返程'
+  if(u.kind!=='patrol')return '行进 '+Math.round(u.progress*100)+'%'
+  const mode=!u.vehicles||!u.fuel?'步巡':u.era<=2?'骑巡':'车巡'
+  const stopped=u.pace===0||u.route&&!fieldPose(net.value,u,props.world.time,props.world).moving
+  return u.armed+' 人'+(stopped?'驻点查看':mode)+(u.drone&&u.fuel?' · 无人机伴飞':'')
+}
 const selectedTown=ref(0)
 const activeTown=computed(()=>civ.value?.towns[selectedTown.value]??civ.value?.towns[0])
 const activeBattles=computed(()=>civ.value?.battles.filter(b=>b.status==='active')??[])
@@ -103,13 +117,13 @@ function fmtPop(n:number){
 
     <details class="card" open>
       <summary>地图实时移动编队 · {{civ.units.length}} 支</summary>
-      <small v-if="!civ.units.length">暂无在途编队，城镇将在跨天调度商队、巡逻队与军队。</small>
-      <div v-for="u in civ.units.slice(0,24)" :key="u.id" class="row item">
-        <button class="link" @click="emit('look',u.p)">
+      <small v-if="!civ.units.length">暂无在途编队。警力和补给充足时，城镇会派队巡逻。</small>
+      <div v-for="u in civ.units" :key="u.id" class="row item">
+        <button class="link" @click="locateUnit(u)">
           {{u.name}}（{{fieldUnitNames[u.kind]}}）↗
         </button>
         <small>
-          {{u.state==='fighting'?'交火中':u.state==='returning'?'返程':'行进 '+Math.round(u.progress*100)+'%'}}
+          {{unitStatus(u)}} · 补给 {{Math.round(u.supplies)}}%
           · 战力 {{Math.round(u.strength)}}/{{Math.round(u.maxStrength)}}
           <template v-if="u.vehicles"> · 载具{{u.vehicles}}</template>
           <template v-if="u.prisoners"> · 押犯{{u.prisoners}}</template>
