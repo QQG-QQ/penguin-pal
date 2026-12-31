@@ -948,6 +948,15 @@ def validate_spaces(data):
                                                 for k, n in values.items())
 
     job = data["job"]
+    if "visitKey" in job and (job.get("act") != "visit" or not number(job["visitKey"])):
+        raise ValueError("invalid visit target")
+    if "replan" in job and (job["replan"] is not True or job.get("act") != "rest"
+                            or not isinstance(job.get("route"), list) or len(job["route"]) != 1
+                            or {"stay", "march", "ride", "eventId"} & job.keys()):
+        raise ValueError("invalid visit retry")
+    if not isinstance(data.get("journal"), list) or any(isinstance(e, dict) and "visitKey" in e
+                                                       and not number(e["visitKey"]) for e in data["journal"]):
+        raise ValueError("invalid visit history")
     if "stay" in job:
         stay = job["stay"]
         if (not isinstance(stay, dict) or not key(stay.get("id"))
@@ -1282,6 +1291,7 @@ def validate_world(data, previous):
                 or "civBuy" in o and o["civBuy"] not in ("none", "gear", "vehicle", "refill")
                 or "animalKind" in o and not short_ok(o["animalKind"], 48)
                 or "mountId" in o and (type(o["mountId"]) is not int or o["mountId"] < 0)
+                or "visitKey" in o and (o.get("act") != "visit" or type(o["visitKey"]) is not int or not 0 <= o["visitKey"] < 2**53)
                 or "eventId" in o and (type(o["eventId"]) is not int or o["eventId"] < 1)
                 or "eventResponse" in o and o["eventResponse"] not in ("观察", "帮忙", "调查", "记录", "社交", "避险")
                 or "wish" in o and o["wish"] not in ("garden", "angler", "builder", "wander", "friends", "ranch")

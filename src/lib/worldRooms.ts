@@ -1,7 +1,7 @@
 import {arrivalTime} from './worldJourney'
 import type {World} from './companionWorld'
 import {accessReason,activeStay,roomVisitors,placeById} from './worldPlaces'
-import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,stride,type Furniture,type Interior,type Place} from './worldInteriors'
+import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,side,stride,type Furniture,type Interior,type Place} from './worldInteriors'
 import {noise,yOf} from './worldMap'
 import {uniform} from './worldScenery'
 import {serviceDisplay} from './worldExchange'
@@ -33,15 +33,23 @@ export function roomView(w:World,camera?:RoomCamera){
   const state=w.spaces?.places[place.id],map=interior(place,state)
   const start=arrivalTime(w.job)
   const seconds=Math.min(w.time-start,w.job.end-w.time)/(1000*(w.job.march?1:w.clock?.rate??1))
-  const pet=active?.place.id===place.id?move(map,active.item.at,active.stay.entry,seconds):undefined
+  const talking=w.job.act==='visit'
+  const people=talking&&active?.place.id===place.id?visitorPositions(w,place,map):undefined
+  let at=active?.item.at??entrance
+  if(people&&active){
+    const host=people.find(v=>v.a.key===w.job.visitKey)?.at??at
+    const free=(p:number)=>map.cells.has(p)&&roomAt(p)===active.item.room&&!people.some(v=>v.at===p)
+    at=[host+1,host-1,host-side,host+side,host-side+1,host-side-1,host+side+1,host+side-1].find(free)??at
+  }
+  const pet=active?.place.id===place.id?move(map,at,active.stay.entry,seconds):undefined
   const room=camera?.room??pet?.room??0,area=map.areas[room]
   if(!area||camera&&area.staff||camera&&habitats[place.kind]&&room>0&&!((state?.seen??0)&(1<<room)))return
   const here=pet?.room===room?pet:undefined
-  const activity=here&&active?(here.walking?'走动':objects[active.item.kind].verb):''
+  const activity=here&&active?(here.walking?'走动':talking?'交谈':objects[active.item.kind].verb):''
   const env=habitats[place.kind]
   const climate=env?Math.round(env.temperature+area.z*.7)+'℃ · 光照 '+Math.max(2,env.light+area.z*6)+'%':''
   const name=[place.name,area.floor,area.name,climate,activity].filter(Boolean).join(' · ')
-  return {place,state,map,room,name,pet:here,frame:here&&!here.walking&&active?objects[active.item.kind].animation:undefined}
+  return {place,state,map,room,name,pet:here,people,frame:here&&!here.walking&&active?(talking?'wave-0':objects[active.item.kind].animation):undefined}
 }
 export function roomName(w:World){return roomView(w)?.name??''}
 type View=NonNullable<ReturnType<typeof roomView>>
@@ -272,7 +280,7 @@ function visitorPositions(w:World,place:Place,map:Interior){
     const item=a.object===undefined?undefined:map.items[a.object]
     const at=item&&!taken.has(item.at)?item.at:free.get(item?.room??lobby)?.pop()??item?.at??entrance
     taken.add(at)
-    return {a,pos:move(map,at,0,a.elapsed===120?120:a.elapsed/(w.clock?.rate??1))}
+    return {a,at,pos:move(map,at,0,a.elapsed===120?120:a.elapsed/(w.clock?.rate??1))}
   })
 }
 export function occupiedRoom(w:World,place:Place,key?:number){
@@ -282,7 +290,7 @@ export function occupiedRoom(w:World,place:Place,key?:number){
 }
 function crowd(ctx:Ctx,v:View,w:World,t:number){
   const r=brush(ctx)
-  for(const {a,pos} of visitorPositions(w,v.place,v.map)){
+  for(const {a,pos} of v.people??visitorPositions(w,v.place,v.map)){
     if(pos.room!==v.room)continue
     const x=pos.x
     const y=pos.y+Math.sin(t/690+a.key)*1.6

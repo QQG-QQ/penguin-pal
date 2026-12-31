@@ -142,6 +142,7 @@ export interface WorldAiOrder {
   civBuy?:AiCivBuy
   animalKind?:string
   mountId?:number
+  visitKey?:number
   eventId?:number
   eventResponse?:AiEventResponse
   wish?:Wish
@@ -167,6 +168,7 @@ export function validAiOrder(value:unknown):value is WorldAiOrder{
   if(o.civBuy!==undefined&&(typeof o.civBuy!=='string'||!(aiCivBuys as readonly string[]).includes(o.civBuy)))return false
   if(o.animalKind!==undefined&&!shortStr(o.animalKind,24))return false
   if(o.mountId!==undefined&&!int(o.mountId,0))return false
+  if(o.visitKey!==undefined&&(o.act!=='visit'||!int(o.visitKey)))return false
   if(o.eventId!==undefined&&!int(o.eventId,1))return false
   if(o.eventResponse!==undefined&&(typeof o.eventResponse!=='string'||!(aiEventResponses as readonly string[]).includes(o.eventResponse)))return false
   if(o.wish!==undefined&&(typeof o.wish!=='string'||!(brainWishes as readonly string[]).includes(o.wish)))return false

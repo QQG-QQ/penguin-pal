@@ -451,6 +451,19 @@ class IncrementalSyncScenarios(unittest.TestCase):
         return {"token": "a1", "data": {"version": 2, "time": NOW, "stamp": NOW, "seed": 1,
                 "job": {}, "bag": {"fish": 3}, "beds": [], "journal": []}}
 
+    def test_visit_target_requires_a_visit_and_safe_number(self):
+        data = {"job": {"act": "rest", "replan": True, "route": [249]}, "journal": []}
+        server.validate_spaces(data)
+        data["job"]["visitKey"] = 0
+        with self.assertRaises(ValueError):
+            server.validate_spaces(data)
+        data["job"] = {"act": "visit", "visitKey": 0}
+        server.validate_spaces(data)
+        for key in (-1, True, 2**53):
+            data["journal"] = [{"visitKey": key}]
+            with self.assertRaises(ValueError):
+                server.validate_spaces(data)
+
     def test_relief_cargo_is_separate_from_paid_freight(self):
         line = {"aid": 0, "cargo": {"粮食": 6}}
         book = {"lines": [line], "contracts": [], "cash": {"escrow": 0}}

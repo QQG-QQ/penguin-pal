@@ -388,7 +388,7 @@ function interrupted(w:SocietyWorld,f:Frame,who:Passenger,town:number,home:numbe
   if(ride){
     const guest=ride.guests?.includes(key)
     const task=ride.foot?(guest?'结伴徒步返乡':'结伴徒步迁居'):guest?'乘车出行':'乘车迁居'
-    if(ride.depart<=f.now)return {...position({...w,stamp:w.stamp??w.time},f.map,ride),task,elapsed:0,inside:undefined}
+    if(ride.depart<=f.now)return {...position({...w,stamp:w.stamp??w.time},f.map,ride),task,elapsed:0,inside:undefined,aboard:!ride.foot}
     const origin=ride.boarding?.find(a=>a[0]===key)?.[1]??home
     const route=f.map.layout.districts[town].paths.get(origin)?.slice().reverse()??walk(f.map,origin,stop)
     if(!route.length)return atHome(origin)
@@ -681,10 +681,14 @@ export function attendanceHour(w:SocietyWorld){
   recordShifts(w,f,named)
   return named
 }
-export function encounter(w:SocietyWorld,p:number,trade=false){
+export function onVehicle(person:ReturnType<typeof resident>){
+  return 'aboard' in person&&person.aboard
+}
+export function encounter(w:SocietyWorld,p:number,trade=false,key?:number){
   const map=civilization(w.seed),town=nearTown(map,p),{hour}=calendar(w)
   if(hour<6||hour>=21||trade&&(town<0||map.towns[town].market!==p))return
-  const close=neighbors.map((_,i)=>resident(w,i)).filter(a=>a.inside===undefined&&a.alive&&!a.sick&&a.age>=6&&(!trade||a.age>=rules.population.adult)&&a.task!=='休息'&&distance(a.p,p)<=travel.encounterRadius)
+  const close=neighbors.map((_,i)=>resident(w,i)).filter(a=>a.inside===undefined&&!onVehicle(a)&&a.alive&&!a.sick&&a.age>=6&&(!trade||a.age>=rules.population.adult)&&a.task!=='休息'&&distance(a.p,p)<=travel.encounterRadius)
+  if(key!==undefined)return close.find(a=>a.key===key)
   if(close.length)return close[Math.floor(noise(w.seed+p,Math.floor(w.time/60000))*close.length)]
 }
 export function currentEvents(w:SocietyWorld){

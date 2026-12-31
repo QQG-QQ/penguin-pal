@@ -1256,6 +1256,251 @@ test('联动边界：电网抢修只接入实际备用电量，缺电状态同�
     assert.ok(setup().api.parseWorld(JSON.stringify(w)))
   }
 })
+function visitWorld(hour=13,seed=23,bond=5){
+  const w=createWorld(seed,new Date(2027,4,16,hour,19).getTime(),mind)
+  w.home=map.cottages[0]
+  w.built.push('house')
+  w.friends[1]=bond
+  if(bond)w.society.civic.knowledge.people.push(1)
+  w.job={act:'rest',route:[w.home],start:w.time,end:w.time+15000,thought:engine.aiThinkingThought}
+  return w
+}
+function orderVisit(w,opts={}){
+  w.aiOrder={day:w.society.day,at:w.time,act:'visit',thought:'想去阿松家坐坐。',...opts}
+  assert.ok(engine.applyPendingAiOrder(w,mind))
+}
+test('真实拜访：按旧指令的人名走到工坊，见到阿松才交谈，不使用家具或重复结算',()=>{
+  const {api}=setup()
+  const reload=w=>api.parseWorld(JSON.stringify(w))
+  let w=visitWorld(8)
+  orderVisit(w)
+  assert.equal(w.job.visitKey,1)
+  assert.equal(w.job.route.at(-1),society.resident(w,1).home)
+  assert.ok(w.job.route.length>1&&!w.job.stay)
+  w=reload(w)
+  advance(w,w.job.march.arrival+30000,mind,false,true)
+  w=reload(w)
+  assert.equal(w.job.stay.id,'forge')
+  const view=deps['./worldRooms'].roomView(w)
+  assert.match(view.name,/交谈/)
+  assert.equal(deps['./worldRooms'].occupiedRoom(w,view.place,1),view.room)
+  const host=view.people.find(v=>v.a.key===1).pos
+  assert.equal(Math.max(Math.abs(view.pet.x-host.x),Math.abs(view.pet.y-host.y)),24)
+  assert.equal(w.friends[1],5)
+  const energy=w.energy
+  w.aiOrder={day:w.society.day,at:w.time,act:'visit',thought:'想去阿松家坐坐。',visitKey:1}
+  advance(w,w.job.end,mind,false,true)
+  assert.equal(w.aiOrder,undefined)
+  assert.match(w.journal[0].text,/在工坊的.*和阿松聊/)
+  assert.equal(w.friends[1],6)
+  assert.ok(w.energy<energy)
+  w=reload(w)
+  orderVisit(w,{visitKey:1})
+  assert.ok(w.job.replan)
+  assert.equal(w.friends[1],6)
+})
+test('真实拜访：在门口就能进门，编号零有效，冲突和未结识的居民不能被替换',()=>{
+  const {api}=setup()
+  for(const id of [0,1]){
+    const w=visitWorld(18)
+    w.friends[0]=5
+    w.job.route=[society.resident(w,id).home]
+    orderVisit(w,{visitKey:id,thought:'去找'+engine.neighbors[id]+'。'})
+    assert.equal(w.job.route.length,1)
+    assert.equal(w.job.stay.host,id)
+    assert.ok(api.parseWorld(JSON.stringify(w)))
+    advance(w,w.job.end,mind,false,true)
+    assert.equal(w.friends[id],6)
+    assert.equal(w.friends[1-id],5)
+  }
+  for(const key of [0,999999]){
+    const w=visitWorld(18)
+    w.friends[0]=5
+    orderVisit(w,{visitKey:key})
+    assert.ok(w.job.replan)
+    assert.ok(!w.journal.some(e=>e.text.includes('阿松')))
+    assert.ok(api.parseWorld(JSON.stringify(w)))
+    w.job.visitKey=0
+    assert.equal(api.parseWorld(JSON.stringify(w)),undefined)
+  }
+})
+test('真实拜访：外出、中途离开和旧档独处均不算见面，街头见到本人才增加关系',()=>{
+  const {api}=setup()
+  for(const hour of [9,13]){
+    const w=visitWorld(hour)
+    orderVisit(w,{visitKey:1})
+    advance(w,w.job.march.arrival,mind,false,true)
+    assert.equal(!!w.job.stay,hour===9)
+    advance(w,w.job.end,mind,false,true)
+    assert.equal(w.friends[1],5)
+    assert.match(w.journal[0].text,/没见到/)
+    assert.equal(w.journal[0].visitKey,1)
+  }
+  const legacy=visitWorld()
+  legacy.job={...legacy.job,act:'visit',end:legacy.time+1815000,thought:'找朋友。',stay:{id:'home',entry:0,object:0}}
+  const old=api.parseWorld(JSON.stringify(legacy))
+  assert.ok(old&&!deps['./worldPlaces'].activeStay(old))
+  advance(old,old.job.end,mind,false,true)
+  assert.equal(old.friends[1],5)
+  assert.doesNotMatch(old.journal[0].text,/交谈/)
+  assert.ok(api.parseWorld(JSON.stringify(old)))
+  const street=visitWorld(13,42,0)
+  orderVisit(street,{visitKey:1})
+  advance(street,street.job.end,mind,false,true)
+  assert.equal(street.friends[1],1)
+  assert.match(street.journal[0].text,/阿松/)
+})
+test('真实拜访：等待见面结果再规划，连续一小时重复指令不能刷屏或原地空转',async()=>{
+  for(const rate of [24,60,360]){
+    const reply=rate===60?{reply:'friends'}:{act:'visit',visitKey:1,thought:'去找阿松。'}
+    const w=visitWorld()
+    w.clock={foreground:rate,background:rate,offline:rate,paused:false,rate,realAt:w.time,dayStart:calendar(w).day}
+    const {api,calls,localStorage}=setup(reply)
+    api.saveWorld('one',w,localStorage)
+    const life=api.worldLife()
+    for(let i=0;i<=3600/rate;i++){
+      life.tick({doc,native:true,allowModel:true,provider:'deepseek'},w.time+i*1000)
+      await Promise.resolve()
+    }
+    await life.flush()
+    life.close()
+    const saved=api.loadWorld('one',localStorage).saved
+    const orders=calls.filter(c=>c.args.action==='worldPlan').map(c=>c.args.payload)
+    assert.ok(orders.length>=2&&orders.length<=6)
+    assert.ok(orders[0].knownPeople.some(p=>p.key===1))
+    assert.ok(!orders[1].knownPeople.some(p=>p.key===1))
+    assert.ok(orders[1].recentLife.some(text=>text.includes('没见到阿松')))
+    assert.equal(saved.journal.filter(e=>e.visitKey===1).length,1)
+    assert.ok(!saved.journal.some(e=>e.text.includes('在家的客厅里交谈')))
+    assert.ok(saved.journal.some(e=>e.at>w.time+600000&&!e.text.includes('拜访')))
+  }
+})
+test('真实拜访：一倍速收到延迟回包后从当下退避，让日常决策接手',async()=>{
+  const w=visitWorld()
+  w.clock={foreground:1,background:1,offline:1,paused:false,rate:1,realAt:w.time,dayStart:calendar(w).day}
+  w.journal.unshift({at:w.time,text:'没见到阿松。',visitKey:1,important:false})
+  let answer
+  const {api,calls,localStorage}=setup(cmd=>cmd==='companion_chat'?new Promise(resolve=>answer=resolve):undefined)
+  api.saveWorld('one',w,localStorage)
+  const life=api.worldLife()
+  for(let i=0;i<45;i++){
+    life.tick({doc,native:true,allowModel:true,provider:'deepseek'},w.time+i*1000)
+    if(i===21)answer({act:'visit',visitKey:1,thought:'去找阿松。'})
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  await life.flush()
+  life.close()
+  assert.equal(calls.filter(c=>c.args.action==='worldPlan').length,1)
+  const saved=api.loadWorld('one',localStorage).saved
+  assert.notEqual(saved.job.thought,engine.aiThinkingThought)
+  assert.notEqual(saved.job.act,'visit')
+})
+test('真实拜访：原地入户跨过离线补算上限仍结算一次，记忆区分好友全名和扑空',()=>{
+  for(const hour of [8,13]){
+    const {api,bridge,localStorage}=setup(),w=visitWorld(hour,23,4)
+    w.job.route=[society.resident(w,1).home]
+    const prev=bridge.captureWorldSnapshot(w),state=bridge.loadBridgeState('one',now,localStorage)
+    orderVisit(w)
+    const at=w.job.end
+    advance(w,at+offlineLimit+60000,mind,false,true)
+    const saved=api.parseWorld(JSON.stringify(w))
+    advance(saved,saved.time+60000,mind,false,true)
+    assert.equal(saved.friends[1],hour===8?5:4)
+    assert.deepEqual(saved.journal.filter(e=>e.visitKey===1).map(e=>e.at),[at])
+    const [item]=bridge.collectWorldSyncItems(prev,saved,state,now+10000)
+    assert.match(item.memoryText,hour===8?/阿松成了好朋友/:/没见到阿松/)
+    assert.equal(item.tone,hour===8?'轻快':'波折')
+    assert.ok(state.pendingRoutine.every(t=>!t.includes('「思考」')))
+  }
+})
+test('真实拜访：不能隔着班车和乘客谈话，途中登车也不能结算',()=>{
+  const w=visitWorld(14),b=w.society.civic,net=civ.civilization(w.seed)
+  const link=net.links.findIndex(l=>l.a===0||l.b===0),edge=net.links[link]
+  const {seats,capacity,speed}=deps['./worldTransit'].modes[0]
+  const metres=deps['./worldTravel'].routeProfile(net,edge.route).metres
+  b.lines.push({id:++b.serial,link,from:0,to:edge.a||edge.b,mode:0,depart:w.time-19*60000,
+    duration:Math.ceil(metres*3600/speed),elapsed:0,delay:0,held:true,seats,capacity,metres,cargo:{},mail:[],riders:[1],letters:0})
+  const p=society.resident(w,1).p
+  w.job.route=[p]
+  orderVisit(w,{visitKey:1})
+  assert.ok(w.job.replan)
+  assert.equal(society.encounter(w,p,false,1),undefined)
+  w.job={act:'visit',route:[p],start:w.time,end:w.time+75000,thought:'找阿松。',visitKey:1}
+  advance(w,w.job.end,mind,false,true)
+  assert.equal(w.friends[1],5)
+  assert.match(w.journal[0].text,/没见到阿松/)
+})
+test('真实拜访：未点名的旧预读只绑定本次候选，补给不足后暂缓重试该居民',async()=>{
+  const input={doc,native:true,allowModel:true,provider:'deepseek'}
+  const w=visitWorld(8),{api,calls,localStorage}=setup({act:'visit',thought:'去拜访朋友。'})
+  w.friends.splice(0,5,3,3,5,5,5)
+  w.rng=2
+  w.job.thought='先坐一会儿。'
+  api.saveWorld('one',w,localStorage)
+  const life=api.worldLife()
+  life.tick(input,w.time)
+  await Promise.resolve()
+  const choices=calls.find(c=>c.args.action==='worldPlan').args.payload.knownPeople
+  const key=api.loadWorld('one',localStorage).saved.aiOrder.visitKey
+  assert.ok(choices.some(p=>p.key===key)&&key>=2)
+  life.close()
+  const tired=visitWorld(8)
+  tired.energy=12
+  tired.friends[2]=6
+  orderVisit(tired,{visitKey:2,thought:'去找铃铛。'})
+  assert.ok(tired.job.replan)
+  assert.equal(tired.journal[0].visitKey,2)
+  assert.ok(!engine.visitOptions(tired,tired.home).some(p=>p.available&&p.key===2))
+})
+test('真实拜访：关闭规划撤销预读但保留当前行程，全屏期间丢弃迟到的指令',async()=>{
+  const input={doc,native:true,allowModel:true,provider:'deepseek'}
+  const reply={act:'visit',visitKey:1,thought:'去找阿松。'}
+  for(const fullscreen of [true,false]){
+    let answer
+    const {api,localStorage}=setup(cmd=>cmd==='companion_chat'?new Promise(done=>answer=done):undefined)
+    const w=visitWorld(8)
+    if(!fullscreen)w.job.thought='休息一会儿。'
+    api.saveWorld('one',w,localStorage)
+    const life=api.worldLife()
+    life.tick(input,w.time)
+    if(fullscreen)life.tick({...input,allowModel:false,fullscreen},w.time+1000)
+    answer(reply)
+    await new Promise(resolve=>setImmediate(resolve))
+    if(!fullscreen){
+      assert.equal(api.loadWorld('one',localStorage).saved.aiOrder.visitKey,1)
+      api.setPlanner('one','off')
+      life.tick(input,w.time+100)
+    }
+    await life.flush()
+    const saved=api.loadWorld('one',localStorage).saved
+    assert.equal(saved.aiOrder,undefined)
+    assert.equal(saved.job.thought,w.job.thought)
+    assert.ok(saved.journal.every(e=>!e.text.includes('去找阿松')))
+    life.close()
+  }
+})
+test('真实拜访：节日遇到迁居队员可寒暄，只有在集会上见面才交换纪念章',()=>{
+  const start=new Date(2026,1,16,0).getTime(),w=createWorld(23,start,mind),s=w.society
+  s.counts[4].stores=s.counts[3].stores=180
+  population.migrate(s,4,3,8)
+  const meet=id=>{
+    const r=society.resident(w,id)
+    w.job={act:'visit',thought:'打个招呼。',start:w.time,end:w.time+75000,route:[r.p],visitKey:r.key}
+    advance(w,w.job.end,mind,false,true)
+    assert.equal(w.friends[id],1)
+  }
+  for(const h of [5,6,8])advance(w,start+h*3600000,mind,false,true)
+  assert.match(society.resident(w,5).task,/徒步迁居/)
+  meet(5)
+  assert.ok(!w.collection.includes('除夕纪念章'))
+  for(let h=9;h<=15;h++){
+    advance(w,start+h*3600000,mind,false,true)
+    const host=society.resident(w,1)
+    if(host.task.startsWith('参加')&&host.elapsed>0){meet(1);break}
+  }
+  assert.ok(w.collection.includes('除夕纪念章'))
+})
 test('时代研发：旧档溢出、单人团队和未采矿藏不能越过实物试制，投产只扣一次',()=>{
   const {w,s,b,net,t,r,tech,lab}=eraFixture(),{api}=setup()
   t.techProgress=120;t.techPeak=0
@@ -1848,6 +2093,7 @@ test('AI 深度大脑默认开启无冷却，可显式关闭、失败退避与�
   for(const reply of ['ranch','__proto__','make wood 999']){
     const {api,calls,localStorage}=setup(reply),life=api.worldLife()
     const input={doc,native:true,allowModel:true,provider:'ollama'}
+    api.saveWorld('one',createWorld(1,now,mind),localStorage)
     api.setPlanner('one','off')
     life.tick(input,now)
     assert.equal(calls.length,0)
@@ -1885,7 +2131,7 @@ test('模型规划仅传固定游戏提示，忽略聊天与记忆，多余输�
   const {run}=await import('../src-tauri/resources/companion/chat-engine.mjs')
   const input={action:'worldPlan',prompt:'小岛心愿',document:{brain:{config:{model:'chosen'}},memories:[{text:'PRIVATE'}]},
     sources:[{role:'user',text:'PRIVATE'}]}
-  const content=JSON.stringify({reply:'angler',command:'ignored'})
+  let content=JSON.stringify({reply:'angler',command:'ignored'})
   const rpc={listeners:new Set(),notify(){},close(){},async request(method,p){
     if(method==='config/read')return {config:{}}
     if(method==='thread/start'){
@@ -1897,6 +2143,7 @@ test('模型规划仅传固定游戏提示，忽略聊天与记忆，多余输�
     if(method==='turn/start'){
       assert.deepEqual(p.input,[{type:'text',text:input.prompt}])
       assert.deepEqual(p.outputSchema.properties.reply.enum,Object.keys(engine.wishes))
+      assert.equal(p.outputSchema.properties.visitKey.type,'integer')
       for(const cb of rpc.listeners){
         cb({method:'item/completed',params:{item:{type:'agentMessage',text:content}}})
         cb({method:'turn/completed',params:{turn:{status:'completed'}}})
@@ -1904,6 +2151,9 @@ test('模型规划仅传固定游戏提示，忽略聊天与记忆，多余输�
     }
   }}
   assert.deepEqual(await run(input,{factory:()=>rpc}),{reply:'angler'})
+  content=JSON.stringify({reply:'friends',act:'visit',visitKey:0})
+  assert.deepEqual(await run(input,{factory:()=>rpc}),{reply:'friends',act:'visit',visitKey:0})
+  content=JSON.stringify({reply:'angler',visitKey:0,command:'ignored'})
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     if(url.endsWith('/api/tags'))return Response.json({models:[{name:'small:1b'}]})
     assert.doesNotMatch(opts.body,/PRIVATE/)

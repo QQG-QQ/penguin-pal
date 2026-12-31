@@ -276,6 +276,16 @@ fn valid_map(data: &Value) -> bool {
 }
 
 fn valid_spaces(data: &Value) -> bool {
+    let number = |v: &Value| v.as_u64().is_some_and(|n| n < 1 << 53);
+    let job = &data["job"];
+    if job.get("visitKey").is_some_and(|k| job["act"] != "visit" || !number(k))
+        || job.get("replan").is_some_and(|v| v != true || job["act"] != "rest"
+            || job["route"].as_array().is_none_or(|a| a.len() != 1)
+            || ["stay", "march", "ride", "eventId"].iter().any(|k| job.get(*k).is_some()))
+        || data["journal"].as_array().is_some_and(|a| a.iter().any(|e| e.get("visitKey").is_some_and(|k| !number(k))))
+    {
+        return false;
+    }
     let valid_id = |s: &str| {
         (1..=24).contains(&s.len())
             && s.as_bytes()[0].is_ascii_lowercase()
@@ -293,7 +303,6 @@ fn valid_spaces(data: &Value) -> bool {
     let Some(book) = data.get("spaces") else {
         return true;
     };
-    let number = |v: &Value| v.as_u64().is_some_and(|n| n < 1 << 53);
     let counters = |v: &Value| {
         v.as_object().is_some_and(|map| {
             map.iter().all(|(k, n)| k.parse::<u8>().is_ok_and(|id| id < 64) && number(n))
@@ -789,6 +798,7 @@ fn valid_expansion(data: &Value) -> bool {
             || o.get("civBuy").is_some_and(|v| !matches!(v.as_str(), Some("none" | "gear" | "vehicle" | "refill")))
             || o.get("animalKind").is_some_and(|v| !short_ok(v, 24))
             || o.get("mountId").is_some_and(|v| !v.is_u64())
+            || o.get("visitKey").is_some_and(|v| o["act"] != "visit" || v.as_u64().is_none_or(|n| n >= 1 << 53))
             || o.get("eventId").is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
             || o.get("eventResponse").is_some_and(|v| !matches!(v.as_str(), Some("观察" | "帮忙" | "调查" | "记录" | "社交" | "避险")))
             || o.get("wish").is_some_and(|v| !matches!(v.as_str(), Some("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")))
@@ -1236,6 +1246,20 @@ mod tests {
             "bag":{"fish":2},"affinity":{},"friends":[0,0],"built":[],"decor":[],"collection":[],
             "beds":vec![json!({"kind":0,"watered":0,"planted":0});12],"journal":[],
             "job":{"act":"rest","thought":"歇一会儿","start":at,"end":at+30000,"route":[249]}})
+    }
+
+    #[test]
+    fn visit_state_distinguishes_a_guest_from_replanning() {
+        let mut data = snapshot(1000);
+        data["job"]["replan"] = json!(true);
+        assert!(valid_spaces(&data));
+        data["job"]["visitKey"] = json!(0);
+        assert!(!valid_spaces(&data));
+        data["job"] = json!({"act":"visit","visitKey":0,"route":[249]});
+        data["journal"] = json!([{"visitKey":1}]);
+        assert!(valid_spaces(&data));
+        data["journal"][0]["visitKey"] = json!(-1);
+        assert!(!valid_spaces(&data));
     }
 
     #[test]

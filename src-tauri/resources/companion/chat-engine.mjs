@@ -187,6 +187,7 @@ function worldInput(request){
       civBuy:{...string,enum:['none','gear','vehicle']},
       animalKind:string,
       mountId:{type:'integer'},
+      visitKey:{type:'integer'},
       eventId:{type:'integer'},
       eventResponse:{...string,enum:['none','观察','帮忙','调查','记录','社交','避险']},
       abyssPath:{...string,enum:['auto','ranch','adventurer','crafter','defender','tamer','refugee','diplomat']},
@@ -208,6 +209,7 @@ function worldOutput(output){
   if(typeof output?.civBuy==='string')out.civBuy=output.civBuy
   if(typeof output?.animalKind==='string')out.animalKind=output.animalKind
   if(Number.isInteger(output?.mountId))out.mountId=output.mountId
+  if(output?.act==='visit'&&Number.isSafeInteger(output.visitKey)&&output.visitKey>=0)out.visitKey=output.visitKey
   if(Number.isInteger(output?.eventId))out.eventId=output.eventId
   if(typeof output?.eventResponse==='string')out.eventResponse=output.eventResponse
   if(typeof output?.buildFocus==='string')out.buildFocus=output.buildFocus

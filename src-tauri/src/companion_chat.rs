@@ -1078,11 +1078,13 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 }
                 let bond = p.get("bond").and_then(Value::as_u64).filter(|n| *n <= 1000).unwrap_or(0);
                 let near = if p.get("nearby") == Some(&Value::Bool(true)) { "·在附近" } else { "" };
-                Some(format!("{name}({role}·好感{bond}{near})"))
+                let key = p.get("key").and_then(Value::as_u64).map(|k| format!("·编号{k}")).unwrap_or_default();
+                Some(format!("{name}({role}·好感{bond}{near}{key})"))
             }).collect();
             if !items.is_empty() {
                 text.push_str(&format!(" 熟识与身旁居民:[{}]。", items.join("，")));
             }
+            text.push_str(" 拜访时用 visitKey 指定上面一位居民的编号，其他行动填 -1。说要找谁就选谁。没有编号时请选择其他行动。刚拜访过或没见到的人先不重复拜访，根据最近的实际结果重新决定。拜访只能尝试找人交谈，不要虚构身体不适或约定对方会提供食物、饮品。");
         } else {
             let close_friends = opt_num("closeFriends", 100).unwrap_or(0);
             let nearby_friends = opt_num("nearbyFriends", 100).unwrap_or(0);
@@ -1467,6 +1469,11 @@ fn parse_world_plan(result: &Value) -> Result<Value, String> {
     if let Some(mid) = result.get("mountId").and_then(Value::as_i64) {
         if mid >= 0 {
             out.insert("mountId".into(), json!(mid));
+        }
+    }
+    if result["act"] == "visit" {
+        if let Some(key) = result.get("visitKey").and_then(Value::as_u64).filter(|k| *k < 1 << 53) {
+            out.insert("visitKey".into(), json!(key));
         }
     }
     if let Some(eid) = result.get("eventId").and_then(Value::as_u64) {
@@ -1876,7 +1883,7 @@ mod tests {
             ("nearbyEmpty", json!(1)),
             ("repeatAct", json!("wood")),
             ("repeatCount", json!(3)),
-            ("knownPeople", json!([{"name":"阿松","role":"木匠","bond":5,"nearby":true}])),
+            ("knownPeople", json!([{"name":"阿松","role":"木匠","bond":5,"nearby":true,"key":1}])),
             ("festival", json!("中秋节")),
             ("closeFriends", json!(2)),
             ("nearbyFriends", json!(1)),
@@ -1909,7 +1916,8 @@ mod tests {
         assert!(prompt.contains("此刻感受:有点想找人聊聊天。"));
         assert!(prompt.contains("今日是中秋节。"));
         assert!(prompt.contains("心里记挂的小目标:「凑够木材和石头盖座阁楼」。"));
-        assert!(prompt.contains("熟识与身旁居民:[阿松(木匠·好感5·在附近)]。"));
+        assert!(prompt.contains("熟识与身旁居民:[阿松(木匠·好感5·在附近·编号1)]。"));
+        assert!(prompt.contains("visitKey"));
         assert!(prompt.contains("成熟3/待浇水2/空地1"));
         assert!(prompt.contains("今日牧场已喂过，本区林木今日刚采过"));
         assert!(prompt.contains("已连续3次伐木"));
@@ -1954,6 +1962,11 @@ mod tests {
         assert_eq!(parsed["animalKind"], "horse");
         assert_eq!(parsed["mountId"], 1);
         assert_eq!(parsed["eventId"], 7);
+        let visit = parse_world_plan(&json!({"act":"visit","reply":"friends","visitKey":0})).unwrap();
+        assert_eq!(visit["visitKey"], 0);
+        for order in [json!({"act":"visit","reply":"friends","visitKey":-1}),json!({"act":"rest","reply":"friends","visitKey":1})] {
+            assert!(parse_world_plan(&order).unwrap().get("visitKey").is_none());
+        }
         assert_eq!(parsed["eventResponse"], "避险");
         assert_eq!(parsed["buildFocus"], "defense");
         assert!(parsed.get("thought").is_none());

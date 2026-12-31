@@ -140,7 +140,7 @@ function usable(w:World,p:Place,kind:ObjectKind){
 }
 const interests:Partial<Record<Action,ObjectKind[]>>={
   sleep:['床'],decorate:['衣柜'],mine:['岩层'],cook:['炉灶','餐桌','菜单','熏炉'],feed:['食槽'],
-  trade:['收银台','货架','鱼箱'],craft:['工具箱','工作台','熔炉','碎石斗','陶轮'],visit:['沙发','餐桌','柜台','邮筒','包裹架'],
+  trade:['收银台','货架','鱼箱'],craft:['工具箱','工作台','熔炉','碎石斗','陶轮'],
   rest:['椅子','长椅','浴池','诊台','药柜','前台','镜子','水井','水潭','餐桌','床'],
   explore:['望远镜','观察点','书架','课桌','资料柜','显微镜','栖木','舞台','站台','售票机','包裹架','镜子','育苗床'],
   forage:['粮箱','磨盘','储物柜','育苗床']
@@ -150,8 +150,6 @@ function candidates(w:World,act:Action,target:number,from:number){
   return list.filter(p=>{
     if(!known(w,p.p)&&distance(p.p,from)>10&&p.p!==target)return false
     if(p.p!==target&&(act==='sleep'||act==='decorate'||act==='mine'))return false
-    if(act==='visit'&&p.p!==target&&distance(p.p,target)>10)return false
-    if(act==='visit'&&p.kind==='民居'&&p.p!==target)return false
     if(p.p!==target&&distance(p.p,target)>22&&distance(p.p,from)>16)return false
     return reception(p.kind)&&preferred.includes('柜台')||designFor(p.kind).rooms.some(([, ...items])=>items.some(k=>preferred.includes(k)))
   }).sort((a,b)=>score(a)-score(b))
@@ -161,9 +159,6 @@ function candidates(w:World,act:Action,target:number,from:number){
       act==='rest'&&w.energy<18&&p.kind==='餐厅'?-12:act==='craft'&&needsRepair(w)&&designFor(p.kind).rooms.some(([, ...keys])=>keys.includes('工具箱'))?-8:0
     return dist+bias+noise(w.rng,p.p)*9
   }
-}
-function hostAt(w:World,p:Place){
-  return neighbors.findIndex((_,id)=>w.friends[id]>=2&&resident(w,id).home===p.p)
 }
 function stayThought(placeName:string,verb:string){
   if(placeName==='家'){
@@ -177,8 +172,7 @@ export function pickSpace(w:World,act:Action,target:number,from:number){
   const verbs=interests[act]
   if(!verbs||act==='explore'&&noise(w.rng,from)<.42&&!sightAt.has(target)||act==='forage'&&noise(w.rng,from)<.88)return
   for(const p of candidates(w,act,target,from)){
-    const host=p.kind==='民居'?hostAt(w,p):-1
-    if(accessReason(w,p,host<0?undefined:host))continue
+    if(accessReason(w,p))continue
     const map=interior(p,w.spaces?.places[p.id])
     const available=map.items.map(({kind},object)=>({kind,object})).filter(a=>{
       const area=map.areas[map.items[a.object].room]
@@ -190,13 +184,12 @@ export function pickSpace(w:World,act:Action,target:number,from:number){
     const free=available.filter(({kind,object})=>people.filter(a=>a.object===object).length<objects[kind].capacity)
     if(!free.length)continue
     const urgent=free.find(a=>a.kind==='工具箱'||
-      a.kind==='餐桌'&&w.energy<18||a.kind==='包裹架'||a.kind==='沙发'&&host>=0)
+      a.kind==='餐桌'&&w.energy<18||a.kind==='包裹架')
     const {kind,object}=urgent??free[Math.floor(noise(w.rng+13,p.p)*free.length)]
     const entry=p.doors.length>1&&distance(from,p.doors[1])<distance(from,p.p)?1:0
     const inside=indoorRoute(map,entry?backDoor:entrance,map.items[object].at)
     if(!inside.length)continue
     const stay:Stay={id:p.id,object,entry}
-    if(host>=0)stay.host=host
     return {stay,to:p.doors[entry],seconds:objects[kind].seconds+Math.ceil(inside.length*2/3.5),thought:stayThought(p.name,objects[kind].verb)}
   }
 }
@@ -209,7 +202,7 @@ function useBy(w:World,p:Place,person:LocalPerson){
   const {hour}=calendar(w)
   if(habitats[p.kind])return ['观察点','水潭']
   if(person.sick)return ['诊台','药柜','床']
-  if(p.kind==='民居'||p.id==='friend')return hour<6||hour>=21?['床']:Math.floor(hour)===12||hour>=17&&hour<19?['炉灶','沙发']:['沙发','椅子','镜子']
+  if(designFor(p.kind).gate==='私宅')return hour<6||hour>=21?['床']:Math.floor(hour)===12||hour>=17&&hour<19?['炉灶','沙发']:['沙发','椅子','镜子']
   return jobs[person.role]??['办公桌','柜台','仪表','工作台','资料柜','椅子']
 }
 export type Occupant={key:number;age:number;sick:boolean;role:string;object:number;elapsed:number}
@@ -233,10 +226,10 @@ function seats(w:World,p:Place,people:LocalPerson[]){
   const visitors:Occupant[]=[],inside=interior(p,w.spaces?.places[p.id])
   const usage=inside.items.map(()=>0)
   const {stay}=w.job
-  if(stay?.id===p.id&&w.time>=stayTime(w)&&usage[stay.object]!==undefined)usage[stay.object]++
+  if(w.job.act!=='visit'&&stay?.id===p.id&&w.time>=stayTime(w)&&usage[stay.object]!==undefined)usage[stay.object]++
   for(const a of people){
     const wishes=useBy(w,p,a)
-    const room=a.sick||p.kind==='民居'?undefined:serviceRooms[a.role]
+    const room=a.sick||designFor(p.kind).gate==='私宅'?undefined:serviceRooms[a.role]
     for(const kind of wishes){
       const object=inside.items.findIndex((o,i)=>o.kind===kind&&usage[i]<objects[o.kind].capacity&&
         (!room||inside.areas[o.room].name===room))
@@ -254,6 +247,24 @@ function visitors(w:World,p:Place){
 }
 export function occupants(w:World,p:Place){
   return seats(w,p,visitors(w,p))
+}
+function meetingSpot(w:World,place:Place,key:number){
+  const person=roomVisitors(w,place).find(a=>a.key===key)
+  if(!person)return
+  const map=interior(place,w.spaces?.places[place.id])
+  const lobby=map.areas.findIndex(a=>!a.staff)
+  const object=person.object??map.items.findIndex(o=>o.room===lobby)
+  const item=map.items[object]
+  if(item&&!map.areas[item.room].staff)return {item,object,map}
+}
+export function visitStay(w:World,host:number,to:number){
+  const person=resident(w,host)
+  if(person.inside!==to||!person.alive||person.sick||person.age<6)return
+  const place=spaces(w).find(p=>p.p===to&&p.id!=='home')
+  if(!place||accessReason(w,place,host))return
+  const seat=meetingSpot(w,place,person.key)
+  if(!seat||!indoorRoute(seat.map,entrance,seat.item.at).length)return
+  return {id:place.id,entry:0,host,object:seat.object}
 }
 export function roomVisitors(w:World,p:Place){
   const people=visitors(w,p),assigned=seats(w,p,people)
@@ -320,7 +331,14 @@ export function activeStay(w:World){
   const place=placeById(w,stay.id)
   if(!place||place.doors[stay.entry]!==w.job.route[w.job.route.length-1])return
   const state=w.spaces?.places[place.id],map=interior(place,state),item=map.items[stay.object]
-  if(!item||map.areas[item.room].staff||!interests[w.job.act]?.includes(item.kind)||accessReason(w,place,stay.host))return
+  if(!item||map.areas[item.room].staff||accessReason(w,place,stay.host))return
+  if(w.job.act==='visit'){
+    if(place.id==='home'||stay.host===undefined)return
+    const person=resident(w,stay.host)
+    if(!person.alive||person.sick||person.age<6||person.inside!==place.p||
+      w.job.visitKey!==undefined&&person.key!==w.job.visitKey)return
+    if(meetingSpot(w,place,person.key)?.item.room!==item.room)return
+  }else if(!interests[w.job.act]?.includes(item.kind))return
   return {place,map,item,stay,state}
 }
 function applyEffect(w:World,p:Place,s:RoomState,item:Furniture){
@@ -339,7 +357,6 @@ function applyEffect(w:World,p:Place,s:RoomState,item:Furniture){
     const j=interior(p,s).items.findIndex(o=>o.kind==='沙发')
     if(j>=0)(s.moved??={})[j]=s.moved?.[j]===145?154:145
   }
-  if(kind==='沙发'&&w.job.stay?.host!==undefined)w.friends[w.job.stay.host]++
   if(kind==='陶轮'&&!w.collection.includes('手制陶罐'))w.collection.push('手制陶罐')
   if(['观察点','栖木','显微镜','望远镜','书架','课桌'].includes(kind)){
     const name=habitats[p.kind]?.resource??p.name+'见闻'
@@ -348,15 +365,23 @@ function applyEffect(w:World,p:Place,s:RoomState,item:Furniture){
 }
 export function finishStay(w:World){
   const a=activeStay(w)
+  if(w.job.act==='visit'&&!a)return '这次没见到要拜访的人，先改天再来。'
   if(!a)return '入口暂时关闭了，留在门外休息。'
   const {place,item,stay}=a,cap=objects[item.kind]
   const route=indoorRoute(a.map,stay.entry?backDoor:entrance,item.at)
-  if(!route.length||!usable(w,place,item.kind)||w.time-stayTime(w)<(cap.seconds+route.length*2/3.5)*1000)return '这次没能用上'+item.kind+'。'
+  const visiting=w.job.act==='visit'
+  if(!route.length||!visiting&&!usable(w,place,item.kind)||w.time-stayTime(w)<((visiting?16:cap.seconds)+route.length*2/3.5)*1000)return '这次没能用上'+item.kind+'。'
   const s=stateFor(w,place)
   s.visits++;s.last=calendar(w).day
   for(const step of route)s.seen|=1<<roomAt(step)
-  s.used[stay.object]=(s.used[stay.object]??0)+1
   const room=a.map.areas[item.room]
+  if(visiting){
+    const person=resident(w,stay.host!)
+    w.friends[person.id]++
+    const directions=learn(w,place.p,'交谈',person.key)
+    return '在'+place.name+'的'+room.name+'里和'+person.name+'聊了一会儿。'+directions
+  }
+  s.used[stay.object]=(s.used[stay.object]??0)+1
   const layers=w.society.civic!.knowledge.layers
   const layer=habitats[place.kind]?place.kind+' · '+room.floor:room.floor
   if(!layers.includes(layer)&&layers.length<32)layers.push(layer)
@@ -371,7 +396,8 @@ export function validSpaces(w:World){
   const {spaces:book,job:{stay}}=w
   const id=(s:string)=>typeof s==='string'&&/^[a-z][a-z0-9_]{0,23}$/.test(s)
   const number=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0
-  if(stay!==undefined&&(!stay||!interests[w.job.act]||!id(stay.id)||!number(stay.object)||stay.object>=64||![0,1].includes(stay.entry)||
+  if(w.job.visitKey!==undefined&&(w.job.act!=='visit'||!number(w.job.visitKey)))return false
+  if(stay!==undefined&&(!stay||w.job.act!=='visit'&&!interests[w.job.act]||!id(stay.id)||!number(stay.object)||stay.object>=64||![0,1].includes(stay.entry)||
     stay.host!==undefined&&(!number(stay.host)||stay.host>=neighbors.length)))return false
   if(book===undefined)return true
   if(!book||!number(book.day)||!book.places||typeof book.places!=='object'||Array.isArray(book.places)||

@@ -15,14 +15,14 @@ import {eventBook,progressEvents} from './worldEvents'
 import {rules} from './worldClimate'
 import {reportText} from './worldNews'
 import {known,knowsRegion} from './worldKnowledge'
-import {foundSociety,initializeTowns,resident,validSociety,validAttendance} from './worldSociety'
+import {foundSociety,initializeTowns,validSociety,validAttendance} from './worldSociety'
 import {validSpaces} from './worldPlaces'
 import {civilization} from './worldCivilization'
 import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
+import {actions,advance,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,visitTarget,visitOptions,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
 import {fieldCount,unlocked} from './worldRegions'
@@ -123,7 +123,8 @@ export function parseWorld(raw:string|null){
     for(const bed of w.beds)if(bed.untilled&&(bed.planted||bed.watered))delete bed.untilled
     if(![w.decor,w.collection,w.built].every(a=>Array.isArray(a)&&a.every(s=>typeof s==='string'))||
       !w.built.every(p=>owns(projects,p))||w.friends.length!==(old?2:neighbors.length)||!w.friends.every(validNumber))return
-    if(!Array.isArray(w.journal)||w.journal.length>80||!w.journal.every(e=>validNumber(e.at)&&typeof e.text==='string'))return
+    if(!Array.isArray(w.journal)||w.journal.length>80||!w.journal.every(e=>validNumber(e.at)&&typeof e.text==='string'&&(e.visitKey===undefined||validNumber(e.visitKey))))return
+    if(j.replan!==undefined&&(j.replan!==true||j.act!=='rest'||j.route.length!==1||j.stay||j.march||j.ride||j.eventId))return
     if(!Object.keys(items).every(k=>validNumber(w.bag[k as keyof World['bag']]))||
       !Object.keys(actions).every(k=>Number.isFinite(w.affinity[k as keyof World['affinity']])))return
     delete w.weather
@@ -335,6 +336,7 @@ function brainSig(w:World){
   return `${criticalSig(w)}|${p.region}|${p.knownRegions.length}|${p.nearbyDamaged}|${p.seenNests}|${p.recentHeard[0]?.id??0}`
 }
 function needsAiOrder(w:World,lastSig:string){
+  if(w.job.act==='visit'&&!w.job.eventId||w.job.replan)return false
   return !w.aiOrder||brainSig(w)!==lastSig
 }
 function collectBuildOptions(w:World,region:number,pos:number,threat=0){
@@ -426,12 +428,11 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
   const activeEvents=w.events?.active??[]
   const recentLife=w.journal.filter(e=>!e.text.startsWith('「思考」')).slice(0,4).map(e=>e.text.replace(/[\r\n]/g,'').trim().slice(0,36)).filter(Boolean)
   const closeFriends=w.friends.filter(n=>n>=3).length
-  const living=w.society?.registry?neighbors.map((_,idx)=>({r:resident(w,idx),bond:w.friends[idx]??0})).filter(x=>x.r.alive&&x.r.age>=6):[]
-  const nearbyFriends=living.filter(x=>distance(x.r.p,p.pos)<=24).length
+  const living=visitOptions(w,p.pos)
+  const nearbyFriends=living.filter(x=>x.nearby).length
   const knownPeople=living
-    .map(x=>({name:x.r.name,role:x.r.role,bond:x.bond,nearby:distance(x.r.p,p.pos)<=28}))
-    .filter(x=>x.nearby||x.bond>=2)
-    .sort((x,y)=>(Number(y.nearby)-Number(x.nearby))||(y.bond-x.bond))
+    .map(({key,name,role,bond,nearby,available})=>({...(available?{key}:{}),name,role,bond,nearby,available}))
+    .sort((x,y)=>Number(y.available)-Number(x.available)||Number(y.nearby)-Number(x.nearby)||y.bond-x.bond)
     .slice(0,3)
   const fedToday=w.society?.civic?.garden?.fed===w.society.day
   const woodCutToday=w.time-(w.lands[p.region]?.cut??0)<dayLength
@@ -508,6 +509,7 @@ function normalizeAiDecision(raw:unknown,w:World):{plan:WorldBrainPlan;order:Wor
   const civBuy=typeof obj.civBuy==='string'&&obj.civBuy!=='none'&&(aiCivBuys as readonly string[]).includes(obj.civBuy)?obj.civBuy as AiCivBuy:undefined
   const animalKind=typeof obj.animalKind==='string'&&((validTamedKinds as Set<string>).has(obj.animalKind)||(validLivestockKinds as Set<string>).has(obj.animalKind))?obj.animalKind:undefined
   const mountId=typeof obj.mountId==='number'&&Number.isSafeInteger(obj.mountId)&&obj.mountId>=0?obj.mountId:undefined
+  const visitKey=act==='visit'&&typeof obj.visitKey==='number'&&Number.isSafeInteger(obj.visitKey)&&obj.visitKey>=0?obj.visitKey:undefined
   const eventId=typeof obj.eventId==='number'&&Number.isSafeInteger(obj.eventId)&&obj.eventId>=1?obj.eventId:undefined
   const eventResponse=typeof obj.eventResponse==='string'&&(aiEventResponses as readonly string[]).includes(obj.eventResponse)?obj.eventResponse as AiEventResponse:undefined
   const buildFocus=typeof obj.buildFocus==='string'&&(brainCategories as readonly string[]).includes(obj.buildFocus)?obj.buildFocus as BuildCategory:undefined
@@ -528,6 +530,7 @@ function normalizeAiDecision(raw:unknown,w:World):{plan:WorldBrainPlan;order:Wor
     ...(buildOp?{buildOp}:{}),...(buildTarget?{buildTarget}:{}),...(buildTo?{buildTo}:{}),
     ...(buildPlace?{buildPlace}:{}),...(civBuy?{civBuy}:{}),
     ...(animalKind?{animalKind}:{}),...(mountId!==undefined?{mountId}:{}),
+    ...(visitKey!==undefined?{visitKey}:{}),
     ...(eventId!==undefined?{eventId}:{}),...(eventResponse?{eventResponse}:{}),
     ...(abyssPath?{abyssPath}:{}),...(goal?{goal}:{})
   }
@@ -535,7 +538,8 @@ function normalizeAiDecision(raw:unknown,w:World):{plan:WorldBrainPlan;order:Wor
 }
 export function worldLife(receive?:(view:SyncView)=>void){
   const readWeather=weatherReader()
-  let id='',w:World|undefined,notice='',model='',pending=false,closed=false,news=''
+  let id='',w:World|undefined,notice='',model='',closed=false,news=''
+  let pending:{cancelled:boolean}|undefined
   let token='',mode='',dirty=false,queuedSync:WorldSyncItem[]=[],syncingMind:Promise<void>|undefined
   let saving:Promise<void>|undefined,view:SyncView|null|undefined,lastDoc:SyncDocument|undefined
   let latest:Snapshot|undefined,channel:ReturnType<typeof watchChannel>|undefined
@@ -636,21 +640,32 @@ export function worldLife(receive?:(view:SyncView)=>void){
     await syncingMind
   }
   async function plan(current:World,{doc,provider}:Input){
-    pending=true
+    const request={cancelled:false}
+    pending=request
     model='AI 深度思考中'
     const snapDay=calendar(current).day
     const snapCritical=criticalSig(current)
     lastBrainSig=brainSig(current)
     try{
-      const answer=await invoke<unknown>('companion_chat',{action:'worldPlan',payload:brainPayload(current,doc,provider,{act:repeatAct,count:repeatCount})})
+      const payload=brainPayload(current,doc,provider,{act:repeatAct,count:repeatCount})
+      const answer=await invoke<unknown>('companion_chat',{action:'worldPlan',payload})
       if(closed||current!==w||mode==='owner'&&role(view,Date.now())!=='owner')return
-      if(!planner(id)){model='';return}
+      if(request.cancelled||current.clock?.paused||!planner(id)){model='';return}
       if(criticalSig(current)!==snapCritical||Math.abs(calendar(current).day-snapDay)>2){
         lastBrainSig='';model='';return
       }
       const prevPlan=current.aiPlan
       const decision=normalizeAiDecision(answer,current)
       if(!decision)throw Error()
+      if(decision.order.act==='visit'){
+        const guest=visitTarget(current,location(current).from,decision.order,payload.knownPeople)
+        if(!guest){
+          retryAfter=(current.clock?.realAt??current.modelAt)+20000
+          model='这位居民暂时无法拜访，先按日常习惯活动。'
+          return
+        }
+        decision.order.visitKey=guest.key
+      }
       current.aiPlan=decision.plan
       current.aiOrder=decision.order
       current.wish=decision.plan.wish
@@ -658,7 +673,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
       if(currentMind&&current.job.thought===aiThinkingThought){
         applyPendingAiOrder(current,currentMind)
       }
-      if(decision.order.thought){
+      if(decision.order.thought&&decision.order.act!=='visit'){
         const lastThoughtLog=current.journal.find(e=>e.text.startsWith('「思考」'))
         const majorShift=!prevPlan||prevPlan.wish!==decision.plan.wish||prevPlan.region!==decision.plan.region||prevPlan.abyssPath!==decision.plan.abyssPath
         const entryText='「思考」'+decision.order.thought
@@ -672,10 +687,11 @@ export function worldLife(receive?:(view:SyncView)=>void){
       persist()
       channel?.send()
     }catch{
+      if(request.cancelled||closed||current!==w)return
       retryAfter=Date.now()+20000
-      if(current===w)model='AI 暂不可用，规则接管中'
+      model='AI 暂不可用，规则接管中'
     }
-    finally{pending=false}
+    finally{pending=undefined}
   }
   function announce(doc:SyncDocument,now=Date.now()){
     if(!queuedSync.length||syncingMind)return syncingMind??Promise.resolve()
@@ -702,6 +718,10 @@ export function worldLife(receive?:(view:SyncView)=>void){
   }
   function tick(input:Input,now=Date.now()){
     const {doc,provider}=input
+    if(pending&&(input.fullscreen||!input.allowModel||!input.native||!provider||!planner(id))){
+      pending.cancelled=true
+      model=''
+    }
     if(closed||!doc.petId||saving)return
     view=input.view;lastDoc=doc
     const mind=mindOf(doc)
@@ -734,6 +754,12 @@ export function worldLife(receive?:(view:SyncView)=>void){
         channel.send()
         return
       }
+      const enabled=!!(input.native&&provider&&planner(id))
+      if((!enabled||!input.allowModel)&&w.aiOrder){
+        delete w.aiOrder
+        w.planned=null
+        dirty=urgent=true
+      }
       const preCatchup=catchupBase??captureWorldSnapshot(w)
       const {remaining,target}=catchUp(w,now,mind)
       if(remaining){
@@ -746,15 +772,15 @@ export function worldLife(receive?:(view:SyncView)=>void){
       const snapBefore=catchupBase??captureWorldSnapshot(w)
       catchupBase=undefined
       if(!view?.worldPending&&!dirty)void announce(doc,now)
-      const enabled=!!(input.native&&provider&&planner(id))
       const aiControlled=!w.clock?.paused&&enabled&&input.allowModel&&now>=retryAfter
       lastAiControlled=aiControlled
       const previous=w.events?.heard[0]
       const changed=tickClock(w,now,mind,channel.viewing(),{first,target,aiControlled})
       if(w.job.start!==lastJobStart&&w.job.thought!==aiThinkingThought){
         lastJobStart=w.job.start
-        if(w.job.act===repeatAct)repeatCount=Math.min(12,repeatCount+1)
-        else{repeatAct=w.job.act;repeatCount=1}
+        const act=w.job.replan?'visit':w.job.act
+        if(act===repeatAct)repeatCount=Math.min(12,repeatCount+1)
+        else{repeatAct=act;repeatCount=1}
       }
       const report=w.events?.heard[0]
       if(!first&&report&&report!==previous&&report.via===0&&report.phase===1&&report.at>=w.time-60000&&now-lastReport>=3600000&&
@@ -763,7 +789,7 @@ export function worldLife(receive?:(view:SyncView)=>void){
         lastReport=now
       }
       if(w.aiOrder&&lastBrainSig&&brainSig(w)!==lastBrainSig)delete w.aiOrder
-      const due=aiControlled&&!pending&&needsAiOrder(w,lastBrainSig)
+      const due=aiControlled&&!pending&&(!retryAfter||w.job.thought===aiThinkingThought)&&needsAiOrder(w,lastBrainSig)
       const syncItems=input.native&&bridgeState
         ?collectWorldSyncItems(snapBefore,w,bridgeState,now,{first,afterCatchup,enabled:worldMindSyncEnabled(),doc,emit:!queuedSync.length&&!syncingMind})
         :[]

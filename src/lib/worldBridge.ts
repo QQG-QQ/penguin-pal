@@ -3,7 +3,7 @@ import {abyssStages,outcomeMeta} from './worldAbyssData'
 import type {SyncDocument} from './companionSync'
 import {catalog,eventRegion,phases,regionNames,risky} from './worldEventData'
 import {regions} from './worldMap'
-import {neighbors} from './worldRegions'
+import {personName} from './worldPopulation'
 
 export type WorldCategory='建造'|'远行'|'探索'|'田园'|'垂钓'|'社交'|'生活'|'见闻'
 export type WorldTone='舒缓'|'轻快'|'波折'
@@ -197,6 +197,8 @@ function cleanLine(text:string,limit=72){
 }
 
 function classifyJournal(text:string,act?:World['job']['act']):{category:WorldCategory;tone:WorldTone;delta:number}{
+  if(/没见到|没能去找|没有遇到熟人/.test(text))return {category:'社交',tone:'波折',delta:-0.3}
+  if(/聊了一会儿|聊了会儿天|集会上交换了纪念章/.test(text))return {category:'社交',tone:'轻快',delta:0.5}
   if(/退票|受阻|失败|落空|灾害|洪|火|风灾|塌方|缺|不够|疲惫|离世|摧毁|攻陷|倒退|负伤|流亡/.test(text))
     return {category:/退票|受阻/.test(text)?'远行':'见闻',tone:'波折',delta:-0.5}
   if(/建好|修好|翻新|装饰|布置/.test(text))
@@ -300,10 +302,11 @@ function collectHighlightCandidates(prev:WorldSnapshot,w:World):WorldSyncItem[]{
   for(let i=0;i<w.friends.length;i++){
     const tier=friendTier(w.friends[i])
     if(tier>(prev.friendTiers[i]??0)){
-      const neighbor=neighbors[i]?.[0]??`邻居${i+1}`
+      const key=w.society.registry?.rows[i]?.[0]??i
+      const neighbor=personName(key)
       const level=tier>=3?'成了挚友':tier===2?'越来越熟络':'成了好朋友'
       list.push(makeHighlight(
-        `friend:${i}:${tier}`,
+        `friend:${key}:${tier}`,
         '社交',
         '轻快',
         0.5,
@@ -489,7 +492,7 @@ export function collectWorldSyncItems(
 
   const out:WorldSyncItem[]=[]
   const journalCutoff=Math.max(prev.journalAt,state.lastJournalAt)
-  const freshEntries=w.journal.filter(e=>e.at>journalCutoff).reverse()
+  const freshEntries=w.journal.filter(e=>e.at>journalCutoff&&!e.text.startsWith('「思考」')).reverse()
   if(freshEntries.length)state.lastJournalAt=Math.max(state.lastJournalAt,freshEntries[freshEntries.length-1].at)
 
   if(options.afterCatchup){
