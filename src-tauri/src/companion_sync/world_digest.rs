@@ -98,7 +98,8 @@ fn active_mount_nick(data: &Value) -> Option<String> {
 
 fn abyss_summary(data: &Value) -> Option<String> {
     let a = data.get("abyss")?;
-    let stage = match a["stage"].as_str()? {
+    let stage_key = a["stage"].as_str()?;
+    let stage = match stage_key {
         "dormant" => "潜伏期",
         "gestation" => "孕育期",
         "emergence" => "涌现期",
@@ -108,6 +109,30 @@ fn abyss_summary(data: &Value) -> Option<String> {
         "endgame" => "最终演化期",
         _ => return None,
     };
+    let discovered_nests = a["sites"]
+        .as_array()
+        .map(|arr| arr.iter().filter(|s| s["discovered"] == true).count())
+        .unwrap_or(0);
+    let nests = a["surfaceNests"].as_u64().unwrap_or(0);
+    let sieges = a["towns"]
+        .as_array()
+        .map(|arr| arr.iter().filter(|t| t["underSiege"] == true || t["fallen"] == true).count())
+        .unwrap_or(0);
+    let injury = a["pet"]["injuryDays"].as_u64().unwrap_or(0);
+    let exiled = a["pet"]["exiled"] == true || a["pet"]["ranchDestroyed"] == true;
+    let fallen = a["pet"]["fallenFriends"].as_array().map(|v| v.len()).unwrap_or(0);
+    let tamed = a["pet"]["tamed"].as_array().map(|v| v.len()).unwrap_or(0);
+    let known = stage_key != "dormant"
+        || discovered_nests > 0
+        || nests > 0
+        || sieges > 0
+        || injury > 0
+        || exiled
+        || fallen > 0
+        || tamed > 0;
+    if !known {
+        return None;
+    }
     let path = match a["pet"]["path"].as_str().unwrap_or("ranch") {
         "adventurer" => "冒险探渊",
         "crafter" => "军需工匠",
@@ -118,19 +143,16 @@ fn abyss_summary(data: &Value) -> Option<String> {
         _ => "守卫牧场",
     };
     let mut notes = vec![format!("深渊处于{stage}")];
-    let nests = a["surfaceNests"].as_u64().unwrap_or(0);
     if nests > 0 {
         notes.push(format!("地表巢穴{nests}处"));
     }
-    let injury = a["pet"]["injuryDays"].as_u64().unwrap_or(0);
     if injury > 0 {
         notes.push(format!("正负伤休养(余{injury}天)"));
-    } else if a["pet"]["exiled"] == true {
+    } else if exiled {
         notes.push("因牧场被毁流亡避难中".into());
     } else {
         notes.push(format!("我当前选择{path}"));
     }
-    let tamed = a["pet"]["tamed"].as_array().map(|v| v.len()).unwrap_or(0);
     if tamed > 0 {
         notes.push(format!("收养地底生物{tamed}只"));
     }
@@ -412,5 +434,39 @@ mod tests {
         let text = summarize_world(&data).expect("digest");
         assert!(text.contains("当前骑乘「踏雪」在途（探索自然），前往风车原"));
         assert!(text.contains("动物：坐骑「踏雪」、驯养伙伴火尾、牧场家畜1只"));
+    }
+
+    #[test]
+    fn summarize_world_hides_undiscovered_dormant_abyss_from_chat() {
+        let dormant = json!({
+            "time": 1775000000000_i64,
+            "job": {"act": "farm", "thought": "给番茄浇水"},
+            "abyss": {
+                "stage": "dormant",
+                "surfaceNests": 0,
+                "sites": [{"id": 1, "discovered": false}],
+                "towns": [{"underSiege": false, "fallen": false}],
+                "pet": {"path": "crafter", "injuryDays": 0, "exiled": false, "ranchDestroyed": false, "fallenFriends": [], "tamed": []}
+            }
+        });
+        let hidden = summarize_world(&dormant).expect("digest");
+        assert!(!hidden.contains("深渊"));
+        assert!(!hidden.contains("潜伏期"));
+        assert!(!hidden.contains("军需工匠"));
+
+        let discovered = json!({
+            "time": 1775000000000_i64,
+            "job": {"act": "explore", "thought": "看看洞口动静"},
+            "abyss": {
+                "stage": "gestation",
+                "surfaceNests": 0,
+                "sites": [{"id": 1, "discovered": true}],
+                "towns": [{"underSiege": false, "fallen": false}],
+                "pet": {"path": "adventurer", "injuryDays": 0, "exiled": false, "ranchDestroyed": false, "fallenFriends": [], "tamed": []}
+            }
+        });
+        let visible = summarize_world(&discovered).expect("digest");
+        assert!(visible.contains("深渊处于孕育期"));
+        assert!(visible.contains("冒险探渊"));
     }
 }

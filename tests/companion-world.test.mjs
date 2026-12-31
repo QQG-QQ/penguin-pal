@@ -2397,6 +2397,39 @@ test('AI 逐单拍板：严格企鹅视野、预读与思考等待、全行为�
   const badChron=structuredClone(afterMem)
   badChron.chronicle=[{day:10,lastDay:5,kind:'home_destroyed',region:0,weight:5,count:1}]
   assert.equal(ctx2.api.parseWorld(JSON.stringify(badChron)),undefined)
+
+  const abyssMod=deps['./worldAbyss']
+  const wDorm=createWorld(4321,now,mind)
+  abyssMod.ensureAbyss(wDorm)
+  const dormNet=civ.civilization(wDorm.seed)
+  assert.equal(wDorm.abyss.stage,'dormant')
+  for(let d=0;d<25;d++){
+    wDorm.society.day++
+    abyssMod.abyssDay(dormNet,wDorm.society,wDorm.home,wDorm.abyss,wDorm.friends,wDorm)
+    if(wDorm.abyss.stage!=='dormant'||wDorm.abyss.sites.some(st=>st.discovered))break
+    assert.equal(wDorm.abyss.pet.path,'ranch')
+    assert.equal(wDorm.abyss.pet.missions,0)
+    assert.equal(wDorm.abyss.pet.rescued,0)
+  }
+
+  const wGhost=createWorld(6789,now,mind)
+  abyssMod.ensureAbyss(wGhost)
+  wGhost.abyss.stage='dormant'
+  wGhost.abyss.surfaceNests=0
+  for(const st of wGhost.abyss.sites)st.discovered=false
+  wGhost.abyss.pet.path='crafter'
+  wGhost.abyss.pet.missions=4
+  wGhost.abyss.pet.rescued=5
+  exp.recordChronicle(wGhost,10,'monster_fought',0,4)
+  exp.recordChronicle(wGhost,10,'home_built',0,3)
+  const healed=ctx2.api.parseWorld(JSON.stringify(wGhost))
+  assert.ok(healed)
+  assert.equal(healed.abyss.pet.path,'ranch')
+  assert.equal(healed.abyss.pet.missions,0)
+  assert.equal(healed.abyss.pet.rescued,0)
+  assert.equal(healed.chronicle.some(e=>e.kind==='monster_fought'),false)
+  assert.equal(healed.chronicle.some(e=>e.kind==='home_built'),true)
+
   assert.doesNotMatch(read('components/PetWorld.vue'),/直接控制一次|陪伴建议|设为坐骑/)
   assert.doesNotMatch(read('components/WorldEvents.vue'),/给企鹅一个建议/)
 })

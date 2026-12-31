@@ -291,8 +291,9 @@ function petPerception(w:World){
       const tp=map.towns[td.town]?.p
       if(tp!==undefined&&(distance(tp,pos)<=55||(regionOf(tp)===region&&known(w,tp))))seenSieges++
     }
+    const surfaceKnown=a.stage!=='dormant'||a.surfaceNests>0||a.sites.some(st=>st.discovered)
     perceivedAbyss=seenNests>0||seenMonsters>0||seenSieges>0||a.pet.ranchDestroyed||a.pet.exiled||
-      a.pet.injuryDays>0||a.pet.fallenFriends.length>0||a.pet.tamed.length>0||a.pet.missions>0||a.pet.rescued>0
+      a.pet.injuryDays>0||a.pet.fallenFriends.length>0||a.pet.tamed.length>0||(surfaceKnown&&(a.pet.missions>0||a.pet.rescued>0))
   }
   return {pos,region,knownRegions,unknownReachable,nearbyDamaged,recentHeard,riskyHeardId,seenNests,seenSurfaceNests,seenMonsters,seenSieges,localThreat,perceivedAbyss}
 }
@@ -358,7 +359,8 @@ function selectChronicle(w:World,day:number):WorldMemory[]{
   if(pet&&pet.fallenFriends.length>0)pushIfMissing('friend_lost',0,5,pet.fallenFriends.length)
   if(pet&&pet.injuryDays>0)pushIfMissing('injured',0,4)
   if(pet&&pet.tamed.length>0)pushIfMissing('monster_tamed',0,4,pet.tamed.length)
-  if(pet&&(pet.missions>0||pet.rescued>0))pushIfMissing('monster_fought',0,4,pet.missions+pet.rescued)
+  const abyssKnown=!!a&&(a.stage!=='dormant'||a.surfaceNests>0||a.sites.some(st=>st.discovered))
+  if(abyssKnown&&pet&&(pet.missions>0||pet.rescued>0))pushIfMissing('monster_fought',0,4,pet.missions+pet.rescued)
   return list
     .sort((x,y)=>(y.weight*10000+y.lastDay)-(x.weight*10000+x.lastDay))
     .slice(0,10)

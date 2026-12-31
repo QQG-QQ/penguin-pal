@@ -7,7 +7,7 @@ import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMa
 import {applyWarCasualties,migrate,personName} from './worldPopulation'
 import type {Society} from './worldSociety'
 import {
-  cladeOrder,clades,materialNames,outcomeMeta,petPathNames,
+  abyssStages,cladeOrder,clades,materialNames,outcomeMeta,petPathNames,
   stageIndex,techEras,traitNames,warRoleOrder,
   type AbyssStage,type AbyssState,type EvolutionTrait,type MonsterClade,
   type MonsterGroup,type MonsterMaterial,type PetAbyssState,type PetPath,type SiteHabitat,
@@ -148,7 +148,16 @@ export function createAbyss(seed:number,day:number,society:Society,home:number):
   return state
 }
 
-export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'>):AbyssState{
+function abyssKnownToSurface(a:AbyssState){
+  return a.stage!=='dormant'
+    ||a.surfaceNests>0
+    ||a.sites.some(st=>st.discovered)
+    ||a.towns.some(t=>t.underSiege||t.fallen)
+    ||a.pet.ranchDestroyed||a.pet.exiled||a.pet.injuryDays>0
+    ||a.pet.fallenFriends.length>0||a.pet.tamed.length>0
+}
+
+export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'|'chronicle'>):AbyssState{
   if(!w.abyss){
     w.abyss=createAbyss(w.seed,w.society.day,w.society,w.home)
   }else{
@@ -156,6 +165,14 @@ export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'>):Abyss
     while(w.abyss.towns.length<map.towns.length){
       const i=w.abyss.towns.length
       w.abyss.towns.push(initialTownDefense(i,w.society.counts[i]?.people??0,w.society.civic?.regions[i]?.tech??0))
+    }
+    if(!abyssKnownToSurface(w.abyss)){
+      w.abyss.pet.path='ranch'
+      w.abyss.pet.missions=0
+      w.abyss.pet.rescued=0
+      if(w.chronicle?.length){
+        w.chronicle=w.chronicle.filter(e=>e.kind!=='monster_fought'&&e.kind!=='monster_seen')
+      }
     }
   }
   return w.abyss
@@ -865,18 +882,23 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
   return fallenFriendKeys
 }
 
-function choosePetPath(a:AbyssState,seed:number,homeThreat:number,preferred?:PetPath):PetPath{
+function choosePetPath(a:AbyssState,seed:number,homeThreat:number,siteMap:Map<number,UndergroundSite>,preferred?:PetPath):PetPath{
   const pet=a.pet
   if(pet.ranchDestroyed||pet.exiled)return 'refugee'
   if(preferred&&preferred!=='refugee')return preferred
   if(homeThreat>=45&&pet.ranchDefense<40)return 'ranch'
-  const hasDiplomatic=a.groups.some(g=>g.traits.includes('diplomatic')&&g.pop>0)
+  const visible=(g:MonsterGroup)=>g.pop>0&&(siteMap.get(g.siteId)?.discovered??false)
+  const hasDiplomatic=a.groups.some(g=>g.traits.includes('diplomatic')&&visible(g))
   if(hasDiplomatic&&rng(seed,a.day,401)<0.22)return 'diplomat'
-  const hasTameable=a.groups.some(g=>clades[g.clade].tameable&&g.pop>0)
+  const hasTameable=a.groups.some(g=>clades[g.clade].tameable&&visible(g))
   if(hasTameable&&rng(seed,a.day,409)<0.2)return 'tamer'
-  const siegeTown=a.towns.some(t=>t.underSiege)
+  const siegeTown=a.towns.some(t=>t.underSiege&&!t.fallen)
   if(siegeTown&&rng(seed,a.day,419)<0.35)return 'defender'
-  const pool:PetPath[]=['ranch','adventurer','crafter','defender','tamer']
+  const hasDiscovered=a.sites.some(st=>st.discovered)
+  const pool:PetPath[]=['ranch']
+  if(hasDiscovered)pool.push('adventurer','crafter')
+  if(siegeTown)pool.push('defender')
+  if(hasTameable)pool.push('tamer')
   return pool[Math.floor(rng(seed,a.day,421)*pool.length)]
 }
 
@@ -903,6 +925,11 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
     return
   }
 
+  if(!abyssKnownToSurface(a)){
+    pet.path='ranch'
+    return
+  }
+
   const anchor=pet.exiled?pet.campTile:home
   const siteMap=new Map(a.sites.map(st=>[st.id,st]))
   const homeHostiles=a.groups.filter(g=>{
@@ -914,7 +941,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
 
   const preferredPath=host?.aiPlan?.abyssPath
   if(day-pet.lastPathDay>=5||pet.ranchDestroyed||(preferredPath&&preferredPath!=='refugee'&&preferredPath!==pet.path&&!pet.exiled)){
-    const nextPath=choosePetPath(a,seed,homeThreat,preferredPath)
+    const nextPath=choosePetPath(a,seed,homeThreat,siteMap,preferredPath)
     if(nextPath!==pet.path){
       pet.path=nextPath;pet.lastPathDay=day
       addLog(a,day,`桌宠选择了新的生活方式：「${petPathNames[nextPath]}」。`,false,anchor)
@@ -993,7 +1020,8 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       break
     }
     case 'crafter':{
-      const town=a.towns.find((t,idx)=>!t.fallen&&s.counts[idx].people>0)
+      const threatActive=a.surfaceNests>0||a.towns.some(t=>t.underSiege&&!t.fallen)||a.sites.some(st=>st.discovered)
+      const town=threatActive?a.towns.find((t,idx)=>!t.fallen&&s.counts[idx].people>0):undefined
       if(town){
         town.arsenal=clamp(town.arsenal+3,0,500)
         town.supplies=clamp(town.supplies+4,0,300)
@@ -1002,8 +1030,8 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       break
     }
     case 'defender':{
-      const town=a.towns.find((t,idx)=>t.underSiege&&!t.fallen&&s.counts[idx].people>0)??a.towns[0]
-      if(town&&!town.fallen){
+      const town=a.towns.find((t,idx)=>t.underSiege&&!t.fallen&&s.counts[idx].people>0)
+      if(town){
         town.wall=clamp(town.wall+3,0,120)
         town.relief=clamp(town.relief+3,0,40)
         pet.rescued++
@@ -1013,7 +1041,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
     }
     case 'tamer':{
       if(rng(seed,day,521)<0.04/(1+pet.tamed.length*0.6)){
-        const candidate=a.groups.find(g=>clades[g.clade].tameable&&g.pop>0)
+        const candidate=a.groups.find(g=>clades[g.clade].tameable&&g.pop>0&&(siteMap.get(g.siteId)?.discovered??false))
         if(candidate){
           const id=a.nextId++
           const nick=clades[candidate.clade].name.slice(0,2)+'幼崽#'+id
@@ -1026,7 +1054,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       break
     }
     case 'diplomat':{
-      const sap=a.groups.find(g=>g.clade==='sapient'&&g.pop>0)
+      const sap=a.groups.find(g=>g.clade==='sapient'&&g.pop>0&&(siteMap.get(g.siteId)?.discovered??false))
       if(sap){
         sap.diplomacy=clamp(sap.diplomacy+3,0,100)
         sap.aggression=clamp(sap.aggression-1,10,100)
@@ -1057,7 +1085,8 @@ function evaluateStage(a:AbyssState):AbyssStage{
   else if(shallowOccupied)next='emergence'
   else if(midOccupied||discoveredActive>=1)next='gestation'
 
-  return stageIndex(next)>stageIndex(a.stage)?next:a.stage
+  const cur=stageIndex(a.stage)
+  return stageIndex(next)>cur?abyssStages[Math.min(abyssStages.length-1,cur+1)].id:a.stage
 }
 
 function evaluateOutcome(a:AbyssState,s:Society):WorldOutcome{
