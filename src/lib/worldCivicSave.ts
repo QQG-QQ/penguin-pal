@@ -97,6 +97,8 @@ function transit(b:Civic,w:World,map:Network){
     if(l.riders.length)l.riders=l.riders.filter(k=>w.society.registry!.rows.some(a=>a[0]===k&&a[5]>=0&&a[3]===l.from))
     if(!tickets(b,l,map))return false
     const seats=passengers(l)
+    if(l.withdrawing!==undefined&&(l.withdrawing!==true||l.boarding||!l.riders.length||l.mail.length||l.letters||
+      l.contract!==undefined||l.aid!==undefined||w.job.ride===l.id||!l.foot&&l.guests?.length))return false
     if(l.foot&&(!seats.length||l.mail.length))return false
     for(const key of l.guests??[]){
       const v=b.visitors?.[key]
@@ -139,7 +141,7 @@ function facilities(r:Region,count:number){
   if(f!==undefined&&(!f||![f.pressure,f.due,f.aid,f.hunted,f.gathered,f.fished,f.imports,f.departed].every(int)||
     f.pressure>rules.food.maxPressure||f.due>rules.population.limit||f.abandoned!==undefined&&!int(f.abandoned)))return false
   const g=r.upkeep,a=r.batches
-  if(g!==undefined&&(!g||typeof g.power!=='boolean'||typeof g.signal!=='boolean'||
+  if(g!==undefined&&(!g||typeof g.power!=='boolean'||typeof g.signal!=='boolean'||g.blackout!==undefined&&(g.blackout!==true||g.power||g.signal)||
     ![g.road,g.houses,g.fleet,g.sewage].every(n=>int(n)&&n<=100)))return false
   if(a===undefined)return true
   if(!list(a,256)||!a.every(row=>list(row,4)&&row.length===4&&(row[0]==='鱼'||row[0]==='果蔬')&&

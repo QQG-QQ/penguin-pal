@@ -23,6 +23,7 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
   for(const [idx,t] of s.towns.entries()){
     if(!t||t.town!==idx)return false
     const d=t.demo
+    if(d?.displaced!==undefined&&!int(d.displaced))return false
     if(!d||!int(d.total)||!int(d.young)||!int(d.adult)||!int(d.elder)||!int(d.births)||!int(d.deaths)||
       !int(d.stage,1,4)||!int(d.capacity)||!int(d.birthRate,0,200)||!int(d.deathRate,0,300)||!int(d.lifeExp,1,300)||!int(d.babyBoom,0,120))return false
     if(!t.stock||typeof t.stock!=='object'||Array.isArray(t.stock))return false

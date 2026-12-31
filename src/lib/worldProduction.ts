@@ -10,7 +10,7 @@ import {file} from './worldLaw'
 import {service} from './worldTown'
 import {employment,industry,research,researchTeam,specialist,toolmaking,trades} from './worldTrades'
 import {profile} from './worldPopulation'
-import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,resettleTown,stock,transfer,record,fits,rotateFood,shopOpen,capacity,type Good,type Lot} from './worldLedger'
+import {abandon,adjust,availableFood,contract,firm,foodReserve,office,person,provisions,resettleTown,stock,transfer,record,fits,rotateFood,shopOpen,capacity,updateOutages,type Good,type Lot} from './worldLedger'
 
 type Crop={name:string;group:string;good:Good;days:number;warm:number;wet:number;months:number[]}
 export const varieties:Crop[]=[
@@ -231,17 +231,16 @@ function services(map:Network,s:Society,i:number,crew:ReturnType<typeof workforc
   }
   if(s.day%30===0)grid.houses=Math.min(100,grid.houses+1+Number(!!r.outages))
   maintain(s,i,labor)
-  grid.power=!!stock(s,i,'电力')&&grid.houses<95
+  grid.power=!grid.blackout&&!!stock(s,i,'电力')&&grid.houses<95
   grid.signal=grid.power&&!!level('通信站')
   return !!(level('鱼市')||level('粮仓')||r.tech>=3)
 }
 function sanitation(map:Network,s:Society,i:number){
-  const b=s.civic!,r=b.regions[i],c=s.counts[i],grid=r.upkeep!,before=r.outages
+  const r=s.civic!.regions[i],c=s.counts[i],grid=r.upkeep!
   const drain=grid.power&&service(map.layout.districts[i],c,'排水站')?6:1
   grid.sewage=Math.max(0,Math.min(100,grid.sewage+Math.ceil(c.people/60)-drain))
   if(grid.sewage>70&&s.day%7===0)r.pollution++
-  r.outages=Number(!stock(s,i,'水'))+Number(!grid.power)+Number(stock(s,i,'废料')>40||grid.sewage>70)
-  if(!before!==!r.outages)record(b,i,r.outages?'公共设施出现故障':'公共服务恢复')
+  updateOutages(s,i)
 }
 export function preserve(s:Society,i:number,storage:boolean){
   const b=s.civic!,r=b.regions[i]

@@ -1,5 +1,6 @@
 import type {Society} from './worldSociety'
 import type {World} from './companionWorld'
+import type {TownDefense} from './worldAbyssData'
 import type {Network} from './worldCivilization'
 import type {Report} from './worldEventData'
 import type {Basin} from './worldBiosphere'
@@ -18,7 +19,7 @@ export type Region={
   industry?:Industry
   relocation?:{to:number;left:number;until:number;relief:boolean}
   food?:{pressure:number;due:number;aid:number;hunted:number;gathered:number;fished:number;imports:number;departed:number;abandoned?:number;suspended?:number[]}
-  upkeep?:{houses:number;road:number;fleet:number;sewage:number;signal:boolean;power:boolean}
+  upkeep?:{houses:number;road:number;fleet:number;sewage:number;signal:boolean;power:boolean;blackout?:true}
   batches?:[good:'鱼'|'果蔬',quantity:number,age:number,source:number][]
   stock:Lot;depot:Lot;companies:Company[];price:number;pollution:number;tech:number;wear:number;ore:number;trees:number
   crop:number;area:number;growth:number;health:number;fertile:number;order:number;work:number
@@ -34,6 +35,7 @@ export type Docket={id:number;law:number;revision:number;town:number;filed:numbe
 export type Run={id:number;link:number;from:number;to:number;mode:number;depart:number;duration:number;elapsed:number;
   knowledge?:[civil:number,era:number]
   relocation?:'evacuate'|'relief'
+  withdrawing?:true
   aid?:number
   guests?:number[];boarding?:[key:number,origin:number,fee:number,payer:string][]
   supplies?:[meals:number,water:number];metres?:number;track?:number[]
@@ -174,9 +176,38 @@ export function provisions(r:Region){
 }
 export const availableFood=(s:Society,i:number)=>s.counts[i].stores+stock(s,i,'鱼')+stock(s,i,'果蔬')
 export const foodReserve=(s:Society,i:number)=>Math.ceil(s.counts[i].people*rules.food.reserveDays/10)
-export function abandon(s:Society,i:number){
-  const b=s.civic!,r=b.regions[i],c=s.counts[i],f=provisions(r)
-  if(c.people||f.abandoned!==undefined||b.lines.some(l=>l.to===i&&l.riders.length))return
+export function abandon(s:Society,i:number,td?:TownDefense,civ?:World['civ']){
+  const c=s.counts[i]
+  if(c.people)return
+  if(td){
+    for(const role of Object.keys(td.roles) as (keyof typeof td.roles)[])td.roles[role]=0
+    td.underSiege=td.curfew=td.conscription=false
+    td.scoutNet=td.evacuated=td.patrol=td.siegeDays=td.alert=td.warTax=0
+  }
+  const tc=civ?.towns[i]
+  if(tc&&civ){
+    const d=tc.demo
+    if(d.total){
+      d.displaced=(d.displaced??0)+d.total
+      civ.totalMacroPop=Math.max(0,civ.totalMacroPop-d.total)
+      if(s.civic)record(s.civic,i,d.total+' 名外围居民转入城外临时避难')
+      d.total=d.young=d.adult=d.elder=0
+    }
+    tc.foodOutput=tc.livestockOutput=tc.powerGen=tc.powerDemand=tc.powerDeficit=0
+    tc.gov.police=tc.gov.drones=tc.gov.crimeRate=tc.citizenArmedPct=0
+    const force=tc.forces
+    force.army=force.militia=force.adventurer=force.vigilante=force.coalition=0
+    for(const fac of civ.facilities)if(fac.town===i)fac.active=false
+    for(const link of civ.energyLinks)if(link.from===i||link.to===i)link.flow=0
+  }
+  if(!s.civic)return
+  const b=s.civic,r=b.regions[i],f=provisions(r)
+  r.water=0
+  if(r.upkeep){
+    r.upkeep.signal=r.upkeep.power=false
+    delete r.upkeep.blackout
+  }
+  if(f.abandoned!==undefined)return
   f.abandoned=b.day;f.due=r.demand=c.farms=r.area=r.growth=r.work=0
   r.crop=r.order=-1
   f.suspended=r.companies.flatMap((co,j)=>co.closed?[]:[j])
@@ -193,6 +224,11 @@ export function resettleTown(s:Society,i:number){
   record(b,i,'居民重新定居，恢复因弃城暂停的机构和招聘')
 }
 export const capacity=(k:Good)=>k==='粮食'?200:10000
+export function updateOutages(s:Society,i:number){
+  const b=s.civic!,r=b.regions[i],grid=r.upkeep!,before=r.outages
+  r.outages=Number(!stock(s,i,'水'))+Number(!grid.power)+Number(stock(s,i,'废料')>40||grid.sewage>70)
+  if(!before!==!r.outages)record(b,i,r.outages?'公共设施出现故障':'公共服务恢复')
+}
 export function fits(s:Society,i:number,lot:Lot){
   return (Object.keys(lot) as Good[]).every(k=>{
     const next=stock(s,i,k)+lot[k]!

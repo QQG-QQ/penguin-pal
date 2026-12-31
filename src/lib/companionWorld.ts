@@ -1,4 +1,4 @@
-import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack} from './worldJourney'
+import {ferryLanding,fieldWater,footPosition,planWalk,prepare,retainFerryTicket,travelCost,type March,type Pack} from './worldJourney'
 import {attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
@@ -1354,6 +1354,7 @@ function complete(w:World,m:Mind,offline:boolean,aiControlled=false){
 }
 function interrupt(w:World,at:number,m:Mind,offline:boolean,aiControlled=false){
   w.time=at
+  retainFerryTicket(w)
   const coach=w.society.civic?.lines.find(l=>l.id===w.job.ride)
   const fare=w.job.march?.paid
   if(coach&&fare&&at<coach.depart&&petPay(w,firm(coach.from,5),-fare,'退票'))note(w,'去车站的路受阻，退回 '+fare+' 贝币。')
@@ -1403,7 +1404,8 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
   for(;;){
     const job=w.job
     const due=w.events.active.reduce((next,e)=>Math.min(next,e.due),w.events.next)
-    const time=Math.min(now,job.end,due)
+    const landing=ferryLanding(w)
+    const time=Math.min(now,job.end,due,landing)
     eventChange=travelCost(w,time)||eventChange
     if(job.march&&job.march.arrival>w.time&&job.march.arrival<=time&&!job.ride){
       const area=regionOf(destination(w))
@@ -1419,7 +1421,7 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
     eventChange=trace(w,time)||eventChange
     eventChange=progressEvents(w,time)||eventChange
     w.time=time
-    if(time===due&&closures(w.events).length){
+    if((time===due||time===landing)&&closures(w.events).length&&ferryLanding(w)===Infinity){
       const step=footPosition(w).i
       if(job.route.some((p,i)=>i>step&&blocked(w.events,p))){
         interrupt(w,time,m,offline,aiControlled)

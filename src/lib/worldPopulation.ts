@@ -148,10 +148,10 @@ function fillHouseholds(s:Society){
     if(next>=0)rows[i]=rows.splice(next,1)[0]
   }
 }
-function passengersAway(s:Society){
+export function passengersAway(s:Society){
   return new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
 }
-export function vitalDay(map:Network,s:Society,visits?:number[]){
+export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number}[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
   const away=passengersAway(s)
   for(let i=book.rows.length-1;i>=0;i--){
@@ -173,6 +173,7 @@ export function vitalDay(map:Network,s:Society,visits?:number[]){
     const parent=adults[Math.floor(noise(t.p,s.day)*adults.length)][0],key=book.next++
     book.rows.push([key,s.day,i,i,parent,0])
     c.people++;book.births++
+    if(census)census[i].births++
     news.push(t.name+'的'+personName(parent)+'家迎来了'+personName(key))
   }
   fillHouseholds(s)

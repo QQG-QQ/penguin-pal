@@ -4,9 +4,9 @@ import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
 import {defenseBonds} from './worldFinance'
-import {adjust,firm,office,record,stock,transfer} from './worldLedger'
+import {abandon,adjust,firm,office,record,stock,transfer} from './worldLedger'
 import {cols,distance,noise,passable,regionOf,regions,rows,sites,terrain,wet,xOf,yOf} from './worldMap'
-import {applyWarCasualties,migrate,personName} from './worldPopulation'
+import {applyWarCasualties,migrate,passengersAway,personName} from './worldPopulation'
 import type {Society} from './worldSociety'
 import {
   abyssStages,cladeOrder,clades,outcomeMeta,petPathNames,
@@ -579,8 +579,7 @@ function assignTownRoles(td:TownDefense,people:number,alert:number,conscription:
 function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDefense,i:number,nearbyThreat:number){
   const c=s.counts[i],r=s.civic?.regions[i],b=s.civic
   if(c.people<=0){
-    td.roles=zeroRoles()
-    td.underSiege=false
+    abandon(s,i,td)
     if(!td.fallen&&nearbyThreat>0){td.fallen=true}
     return
   }
@@ -645,16 +644,26 @@ function roadNeighbors(map:Network,i:number){
   return map.links.filter(l=>!l.sea&&(l.a===i||l.b===i)).map(l=>l.a===i?l.b:l.a)
 }
 
+function shelterResidents(a:AbyssState,s:Society,td:TownDefense,p:number,underground:boolean){
+  const i=td.town,away=passengersAway(s)
+  const present=s.registry?.rows.filter(r=>r[3]===i&&r[5]>=0&&!away.has(r[0])&&!s.civic?.visitors?.[r[0]]).length??s.counts[i].people
+  td.evacuated=Math.min(present,td.shelter)
+  if(!underground||present<=td.evacuated)return
+  const site=a.sites.find(st=>!st.surface&&st.clearedDay>0&&st.shelterPop<st.capacity&&distance(st.p,p)<=100&&
+    !a.groups.some(g=>g.siteId===st.id&&g.pop>0))
+  if(site)site.shelterPop+=Math.min(site.capacity-site.shelterPop,present-td.evacuated,6*td.siegeDays)
+}
 function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friends?:number[]){
   const day=a.day
   const siteMap=new Map(a.sites.map(st=>[st.id,st]))
   const fallenFriendKeys:number[]=[]
   a.activeWars=0
+  for(const site of a.sites)site.shelterPop=0
 
   for(let i=0;i<map.towns.length;i++){
     const td=a.towns[i]
     const townPos=map.towns[i].p
-    const nearbySites=a.sites.filter(st=>st.depth<=3&&distance(st.p,townPos)<=95)
+    const nearbySites=td.fallen||!s.counts[i].people?[]:a.sites.filter(st=>st.depth<=3&&distance(st.p,townPos)<=95)
     for(const st of nearbySites){
       const occupied=a.groups.some(g=>g.siteId===st.id&&g.pop>0&&g.dormantUntil<=day)
       if(!st.discovered&&occupied&&td.scoutNet>=24&&distance(st.p,townPos)<=50+td.scoutNet){
@@ -712,18 +721,19 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       continue
     }
 
+    if(!s.counts[i].people)continue
     const activeRaidTarget=hostiles.find(g=>{
       const st=siteMap.get(g.siteId)
       return st&&(st.surface||g.pop>=20)&&distance(st.p,townPos)<=75
     })
-    if(activeRaidTarget&&s.counts[i].people>0){
+    if(activeRaidTarget){
       a.activeWars++
       td.underSiege=true;td.siegeDays++
       const mPow=groupPower(activeRaidTarget)*(activeRaidTarget.traits.includes('flight')?1.15:1)
       const alliedAid=map.links
         .filter(l=>l.a===i||l.b===i)
         .map(l=>a.towns[l.a===i?l.b:l.a])
-        .filter(o=>o&&!o.fallen&&!o.underSiege&&o.roles.soldier>=2)
+        .filter(o=>o&&!o.fallen&&!o.underSiege&&s.counts[o.town].people&&o.roles.soldier>=2)
         .reduce((n,o)=>n+o.roles.soldier*5*techEras[o.techEra].powerBonus,0)
       const dPow=townDefensePower(td,s.counts[i].people)+alliedAid
       const ratio=mPow/Math.max(1,dPow)
@@ -764,9 +774,12 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
         td.casualties+=fallen.length
         a.totalCasualties+=fallen.length
         activeRaidTarget.kills+=fallen.length
+        td.evacuated=Math.min(td.evacuated,s.counts[i].people)
+        if(!s.counts[i].people)abandon(s,i,td)
         for(const f of fallen)if(f.wasFriend)fallenFriendKeys.push(f.key)
       }
 
+      let isolated=false
       if(ratio>1.15&&s.counts[i].people>6){
         const linked=roadNeighbors(map,i)
         const safeTown=linked.map(idx=>a.towns[idx]).find(o=>o&&!o.fallen&&!o.underSiege&&s.counts[o.town].people>0)
@@ -776,13 +789,9 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
             safeTown.refugees+=fled
             addLog(a,day,`${map.towns[i].name}遇袭，${fled} 名居民逃亡至${map.towns[safeTown.town].name}避难。`,false,townPos)
           }
-        }else{
-          const refugeSite=a.sites.find(st=>!st.surface&&st.clearedDay>0&&distance(st.p,townPos)<=100)
-          if(refugeSite){
-            refugeSite.shelterPop+=Math.min(6,s.counts[i].people)
-          }
-        }
+        }else isolated=true
       }
+      if(activeRaidTarget.pop>0)shelterResidents(a,s,td,townPos,isolated)
 
       if(activeRaidTarget.pop<=0){
         td.raidsRepelled++;td.underSiege=false;td.siegeDays=0
@@ -1093,9 +1102,10 @@ function evaluateOutcome(a:AbyssState,s:Society):WorldOutcome{
   const livingTowns=s.counts.filter(c=>c.people>0).length
   const totalPeople=s.counts.reduce((n,c)=>n+c.people,0)
   const fallenTowns=a.towns.filter(t=>t.fallen).length
-  const truces=a.towns.filter(t=>t.truceWith>0).length
+  const activeTowns=a.towns.filter(t=>!t.fallen&&s.counts[t.town].people>0)
+  const truces=activeTowns.filter(t=>t.truceWith>0).length
   const kingdoms=activeGroups.filter(g=>g.clade==='sapient'&&g.traits.includes('tool_use')&&g.pop>=40).length
-  const highTechTowns=a.towns.filter(t=>!t.fallen&&t.techEra>=4).length
+  const highTechTowns=activeTowns.filter(t=>t.techEra>=4).length
   const shelterPeople=a.sites.reduce((n,st)=>n+st.shelterPop,0)
 
   a.peaceTreaties=truces

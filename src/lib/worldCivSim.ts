@@ -1,6 +1,7 @@
 import type {World} from './companionWorld'
 import {changeResearch,researchStatus} from './worldTechnology'
 import {calendar} from './worldCalendar'
+import {rules} from './worldClimate'
 import {advanceField,fieldPace,patrolLeg,patrolPost,reverseUnit,shiftMs} from './worldField'
 import {civilization,nearTown,type Network} from './worldCivilization'
 import {arrivalTime,footPosition} from './worldJourney'
@@ -9,7 +10,7 @@ import type {Society} from './worldSociety'
 import type {AbyssState,MonsterMaterial,TechEra} from './worldAbyssData'
 import {clades,materialNames,techEras} from './worldAbyssData'
 import {cols,distance,noise,passable,regionOf,rows,terrain,wet,xOf,yOf} from './worldMap'
-import {firm,office,petPay,record,transfer} from './worldLedger'
+import {abandon,adjust,firm,office,petPay,provisions,record,stock,transfer,updateOutages} from './worldLedger'
 import {service} from './worldTown'
 import {campSite,expandSuburb,foundRefugeeSettlement} from './worldDevelopment'
 import {
@@ -235,7 +236,7 @@ export function effectiveTownPopulation(w:Pick<World,'society'|'civ'>,town:numbe
 
 export function totalWorldPopulation(w:Pick<World,'society'|'civ'>){
   let sum=0
-  for(let i=0;i<w.society.counts.length;i++)sum+=effectiveTownPopulation(w,i)
+  for(let i=0;i<w.society.counts.length;i++)sum+=effectiveTownPopulation(w,i)+(w.civ?.towns[i]?.demo.displaced??0)
   for(const st of w.society.civic?.settlements??[])if(!st.fallen&&!st.empty)sum+=st.people??st.homes*4
   for(const u of w.civ?.units??[])sum+=u.settlers??0
   return sum
@@ -433,6 +434,7 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       foodOut+=grain+veg
     }else if(z.kind==='pasture'||z.kind==='protein_lab'){
       const fed=z.kind==='protein_lab'?takeStock(st,{电力:4,水:4}):(takeStock(st,{饲料:4})||takeStock(st,{粮食:4}))
+      if(!fed&&z.kind==='protein_lab')continue
       const mult=fed?1.2:0.45
       const meat=Math.max(1,Math.round(5*eff*mult))
       const dairy=Math.max(1,Math.round(4*eff*mult))
@@ -455,8 +457,8 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
   const indPower=era<=2?true:(st.电力??0)>=2
   if(indPower){
     if(takeStock(st,{石材:3,黏土砂石:3}))addStock(st,'砖瓦水泥',Math.round(6*scale))
-    const fuelOk=era<=1?takeStock(st,{木炭:2}):era===2?takeStock(st,{煤炭:2}):takeStock(st,{煤炭:2,电力:2})
-    if(fuelOk&&takeStock(st,{铁矿:4})){addStock(st,'钢材',Math.round(5*scale));addStock(st,'工业废料',1)}
+    const smelt=era<=1?{铁矿:4,木炭:2}:era===2?{铁矿:4,煤炭:2}:{铁矿:4,煤炭:2,电力:2}
+    if(takeStock(st,smelt)){addStock(st,'钢材',Math.round(5*scale));addStock(st,'工业废料',1)}
     if(era>=2&&takeStock(st,{铜矿:3}))addStock(st,'铜材线缆',Math.round(4*scale))
     if(era>=2&&takeStock(st,{煤炭:2,石材:1}))addStock(st,'化工火药',Math.round(4*scale))
     if(takeStock(st,{原木:2,钢材:1}))addStock(st,'基础工具',Math.round(4*scale))
@@ -467,40 +469,35 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
     if(era>=4&&takeStock(st,{特种合金:2,电子芯片:2,高能晶胞:1}))addStock(st,'高能军备',Math.round(3*scale))
     if((st.甲壳??0)>=1&&takeStock(st,{钢材:2})){
       addStock(st,'甲壳',-1);addStock(st,'特种合金',Math.round(4*scale))
-      if(td&&td.materials.chitin>0)td.materials.chitin--
     }
     if((st.孢子??0)>=1&&takeStock(st,{草药:1})){
       addStock(st,'孢子',-1);addStock(st,'现代医药',Math.round(6*scale));addStock(st,'有机肥',Math.round(6*scale))
-      if(td&&td.materials.spore>0)td.materials.spore--
     }
     if((st.晶核??0)>=1&&era>=4){
       addStock(st,'晶核',-1);addStock(st,'高能晶胞',Math.round(5*scale))
-      if(td&&td.materials.core>0)td.materials.core--
     }
     if((st.灵质??0)>=1&&era>=5&&takeStock(st,{电子芯片:1})){
       addStock(st,'灵质',-1);addStock(st,'高能军备',Math.round(4*scale))
-      if(td&&td.materials.ectoplasm>0)td.materials.ectoplasm--
     }
   }
 
-  const powerDemand=era<=2?0:Math.round((6+era*9)*scale+(tc.gov.drones*2))
+  if(td)for(const k of Object.keys(materialNames) as MonsterMaterial[])td.materials[k]=st[materialNames[k]]??0
   tc.powerGen=Math.round(powerGen)
-  tc.powerDemand=powerDemand
-  tc.powerDeficit=Math.round(Math.max(0,powerDemand-(powerGen+(st.电力??0)*0.25)))
+  tc.powerDemand=era<=2?0:Math.round((6+era*9)*scale+(tc.gov.drones*2))
   tc.foodOutput=foodOut
   tc.livestockOutput=liveOut
   if(r&&pollutionAdd>0)r.pollution=Math.min(100,r.pollution+Math.floor(pollutionAdd/3))
-  if(r){
-    if(foodOut+liveOut>10&&c.stores<180)c.stores=Math.min(200,c.stores+Math.min(12,Math.floor((foodOut+liveOut)/12)))
-    if((st.电力??0)>0&&r.upkeep)r.upkeep.power=tc.powerDeficit<powerDemand*0.65
+  if(r&&c.stores<180){
+    const grain=Math.min(st.粮食??0,12,Math.floor((foodOut+liveOut)/12))
+    if(grain&&adjust(s,i,{粮食:grain}))addStock(st,'粮食',-grain)
   }
 }
 
-function stepEnergyLinks(map:Network,abyss:AbyssState|undefined,civ:CivState,monthly:boolean){
+function stepEnergyLinks(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,monthly:boolean){
   if(monthly){
     for(let idx=0;idx<map.links.length;idx++){
       const l=map.links[idx]
-      if(l.sea)continue
+      if(l.sea||!s.counts[l.a].people||!s.counts[l.b].people)continue
       const eraA=townEra(abyss,l.a),eraB=townEra(abyss,l.b)
       if(Math.max(eraA,eraB)<3)continue
       const hasPower=civ.energyLinks.some(e=>e.link===idx&&e.kind==='power')
@@ -516,6 +513,7 @@ function stepEnergyLinks(map:Network,abyss:AbyssState|undefined,civ:CivState,mon
     }
   }
   for(const e of civ.energyLinks){
+    if(!s.counts[e.from].people||!s.counts[e.to].people){e.flow=0;continue}
     if(e.broken||e.hp<=0){
       e.flow=0;e.broken=true
       if(monthly&&e.hp<100){
@@ -528,11 +526,12 @@ function stepEnergyLinks(map:Network,abyss:AbyssState|undefined,civ:CivState,mon
     if(!ta||!tb)continue
     const good=e.kind==='power'?'电力':'原油'
     const sa=ta.stock[good]??0,sb=tb.stock[good]??0
-    const diff=Math.floor((sa-sb)/3)
-    const move=clamp(diff,-e.capacity,e.capacity)
+    const a=sa-(e.kind==='power'?ta.powerDemand:0),b=sb-(e.kind==='power'?tb.powerDemand:0)
+    const diff=Math.trunc((a-b)/3)
+    const move=clamp(diff,-Math.min(e.capacity,Math.max(0,b)),Math.min(e.capacity,Math.max(0,a)))
     e.flow=Math.abs(move)
-    if(move>0){addStock(ta.stock,good,-move);addStock(tb.stock,good,move);tb.powerDeficit=Math.max(0,Math.round(tb.powerDeficit-move))}
-    else if(move<0){addStock(tb.stock,good,move);addStock(ta.stock,good,-move);ta.powerDeficit=Math.max(0,Math.round(ta.powerDeficit+move))}
+    if(!move)continue
+    addStock(ta.stock,good,-move);addStock(tb.stock,good,move)
   }
 }
 
@@ -578,6 +577,18 @@ function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,
 
 const vehicleFuel=(era:TechEra)=>era<=2?'饲料':era===3?'燃油':era===4?'电力':'高能晶胞'
 
+function syncPower(map:Network,s:Society,tc:TownCivState,era:TechEra){
+  const i=tc.town,grid=s.civic?.regions[i].upkeep
+  tc.gov.prison.powerLost=era>=4&&tc.powerDeficit>12
+  tc.gov.drones=era>=4&&tc.powerDeficit<12?Math.max(2,Math.floor(Math.round(Math.sqrt(tc.demo.total))*.6)):0
+  if(!grid)return
+  if(tc.powerDemand&&tc.powerDeficit>=tc.powerDemand*.65)grid.blackout=true
+  else delete grid.blackout
+  grid.power=!grid.blackout&&grid.houses<95&&(tc.powerDemand>0||!!stock(s,i,'电力'))
+  grid.signal=grid.power&&!!service(map.layout.districts[i],s.counts[i],'通信站')
+  updateOutages(s,i)
+}
+
 function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,monthly:boolean){
   const era=townEra(abyss,i),td=abyss?.towns[i],gov=tc.gov,f=tc.forces,st=tc.stock,t=map.towns[i]
   const popScale=Math.max(1,Math.round(Math.sqrt(tc.demo.total)))
@@ -586,9 +597,7 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   const gangPower=localGangs.reduce((n,g)=>n+g.members,0)
 
   const foodStress=s.civic?.regions[i]?.food?.pressure??0
-  const prisonPowerLost=era>=4&&tc.powerDeficit>12
-  gov.prison.powerLost=prisonPowerLost
-  gov.drones=era>=4&&tc.powerDeficit<12?Math.max(2,Math.floor(popScale*0.6)):0
+  syncPower(map,s,tc,era)
   gov.police=Math.max(2,Math.floor(popScale*(gov.regime==='martial_law'?0.9:0.55)))
 
   const crimePush=Math.round(foodStress*0.45+(tc.powerDeficit>15?10:0)+(td?.refugees??0)*0.25+gangPower*0.7+gov.corruption*0.5-gov.police*1.2-gov.drones*2.2)
@@ -652,7 +661,7 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
     if(penalty==='exile'){
       civ.exiles++
       const band=localGangs[0]
-      if(band)band.members+=2
+      if(band)band.members++
     }
     if(penalty==='death'&&gov.regime==='martial_law'&&rng(map.seed+173,i,civ.day)<0.18){
       gov.approval=Math.max(10,gov.approval-12)
@@ -836,7 +845,7 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
   }
 
   for(const g of civ.gangs){
-    if(g.members<=0||civ.units.some(u=>u.kind==='bandit'&&u.targetId===g.id))continue
+    if(!s.counts[g.town].people||g.members<=0||civ.units.some(u=>u.kind==='bandit'&&u.targetId===g.id))continue
     if(rng(map.seed+503,g.id,civ.day)<0.38){
       const tc=civ.towns[g.town]
       const jailbreak=tc.gov.prison.powerLost&&(tc.gov.prison.inmates+tc.gov.prison.lifeInmates)>0
@@ -913,6 +922,11 @@ function makeButterflySpark(
   return {originKind:pick[0],step:{day:civ.day,town:ti,domain:pick[1],p:t.p,title:pick[2],effect:pick[3]}}
 }
 
+function freePrisoners(prison:GovernanceState['prison'],limit:number){
+  const regular=Math.min(limit,prison.inmates),life=Math.min(limit-regular,prison.lifeInmates)
+  prison.inmates-=regular;prison.lifeInmates-=life
+  return regular+life
+}
 function applyChaosHop(
   map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,
   ti:number,domain:ChaosDomain,intensity:1|2|3,nx:number,ny:number,nowMs:number
@@ -923,15 +937,18 @@ function applyChaosHop(
     const link=civ.energyLinks.find(e=>!e.broken&&(e.from===ti||e.to===ti))
     if(link&&!lucky){
       link.hp=Math.max(0,link.hp-55)
-      if(link.hp<=20)link.broken=true
-      tc.powerDeficit+=14*intensity
-      if(era>=4)tc.gov.prison.powerLost=true
-      return {day:civ.day,town:ti,domain,p:t.p,title:'跨城电网连锁跳闸',effect:`扰动顺着线路波及${t.name}，跨城${link.kind==='power'?'高压电网':'输油管'}受损跳闸，局部断电停摆。`}
+      if(link.hp<=20){link.broken=true;link.flow=0}
+      if(link.kind==='pipeline')return {day:civ.day,town:ti,domain,p:t.p,title:'跨城输油管受损',effect:t.name+'附近的输油管受损，工程队需要检修管道。'}
+      tc.powerDeficit=Math.min(tc.powerDemand,tc.powerDeficit+14*intensity)
+      syncPower(map,s,tc,era)
+      return {day:civ.day,town:ti,domain,p:t.p,title:'跨城电网连锁跳闸',effect:`扰动顺着线路波及${t.name}，跨城高压电网受损跳闸，局部断电停摆。`}
     }
-    tc.powerDeficit=lucky?0:tc.powerDeficit+10*intensity
-    if(era>=4&&!lucky)tc.gov.prison.powerLost=true
-    if(lucky)addStock(tc.stock,'电力',18*intensity)
-    return {day:civ.day,town:ti,domain,p:t.p,title:lucky?'意外调平电网负荷':'城区配电波动停机',effect:lucky?`${t.name}抢修时顺手重接了老旧回路，电网冗余反倒不降反升。`:`${t.name}城区供电与工坊节奏被打乱，防务巡检短暂掉线。`}
+    const backup=lucky&&s.civic?Math.min(18*intensity,tc.powerDeficit,Math.max(0,stock(s,ti,'电力')-1)):0
+    if(backup&&adjust(s,ti,{电力:-backup}))tc.powerDeficit-=backup
+    if(!lucky)tc.powerDeficit=Math.min(tc.powerDemand,tc.powerDeficit+10*intensity)
+    syncPower(map,s,tc,era)
+    return {day:civ.day,town:ti,domain,p:t.p,title:lucky?'城区配电抢修':'城区配电波动停机',effect:lucky?
+      (backup?t.name+'接入 '+backup+' 单位本地备用电力。':t.name+'检修了线路，未动用备用电力。'):t.name+'的配电线路出现故障。'}
   }
   if(domain==='supply'||domain==='market'){
     const market=domain==='market',peer=neighborTownOf(map,ti,map.seed,civ.day+(market?5:3))
@@ -941,8 +958,8 @@ function applyChaosHop(
     const qty=Math.min(market?10:24*intensity,Math.floor(available*.45))
     const sent=dispatchGoods(map,s,abyss,civ,{from,to,good,qty,now:nowMs})
     if(market&&!lucky){
-      const food=s.civic?.regions[ti].food
-      if(food)food.pressure=Math.min(100,food.pressure+14*intensity)
+      const food=s.civic&&provisions(s.civic.regions[ti])
+      if(food)food.pressure=Math.min(rules.food.maxPressure,food.pressure+14*intensity)
       tc.gov.crimeRate=clamp(tc.gov.crimeRate+9*intensity,1,98)
     }
     return {day:civ.day,town:ti,domain,p:t.p,title:market?'集市行情波动':'商路物资调度',
@@ -962,8 +979,8 @@ function applyChaosHop(
   if(domain==='order'){
     const gang=civ.gangs.find(g=>g.town===ti&&g.members>0)
     if(lucky&&gang){
-      const caught=Math.max(2,Math.floor(gang.members*0.45))
-      gang.members=Math.max(0,gang.members-caught)
+      const caught=Math.min(gang.members,Math.max(2,Math.floor(gang.members*0.45)))
+      gang.members-=caught
       tc.gov.prison.inmates+=caught;tc.gov.order=clamp(tc.gov.order+12,5,100)
       return {day:civ.day,town:ti,domain,p:gang.p,title:'堵路误抓一窝黑帮',effect:`「${gang.name}」趁乱撤离却堵在路障前，被赶来的${t.name}巡警撞个正着、押走 ${caught} 人！`}
     }
@@ -971,11 +988,10 @@ function applyChaosHop(
     tc.gov.approval=clamp(tc.gov.approval-10*intensity,5,100)
     tc.gov.crimeRate=clamp(tc.gov.crimeRate+12*intensity,1,98)
     if(tc.gov.prison.powerLost&&(tc.gov.prison.inmates+tc.gov.prison.lifeInmates)>0&&!civ.gangs.some(g=>g.town===ti&&g.members>0)){
-      const freed=Math.min(5,tc.gov.prison.inmates)
-      tc.gov.prison.inmates=Math.max(0,tc.gov.prison.inmates-freed)
+      const freed=freePrisoners(tc.gov.prison,5)
       const id=civ.nextId++,gp=findOutskirtsTile(map,map.seed+id*41,t.p,new Set(),12,26)
       const gName=naturalGangName(map.seed,id,'bandit')
-      civ.gangs.push({id,name:gName,kind:'bandit',town:ti,p:gp,era,members:6+freed,weapons:4+era,vehicles:0,funds:30,hp:100,discovered:true,notoriety:26,raidedDay:0})
+      civ.gangs.push({id,name:gName,kind:'bandit',town:ti,p:gp,era,members:freed,weapons:0,vehicles:0,funds:0,hp:100,discovered:true,notoriety:26,raidedDay:0})
       return {day:civ.day,town:ti,domain,p:gp,title:'断电混乱诱发越狱建帮',effect:`${t.name}监狱借断电之乱走脱 ${freed} 名囚犯，逃至郊外拉起「${gName}」匪帮！`}
     }
     return {day:civ.day,town:ti,domain,p:t.p,title:'连锁风波冲击市政治安',effect:`${t.name}街面纠纷与怨气骤升，治安滑坡，黑市趁机抬头。`}
@@ -1059,14 +1075,14 @@ export function stepChaosDay(
     const fizzleProb=chain.steps.length===1
       ?clamp(0.86-ch.tension*0.0022-localFrag*0.0032,0.34,0.86)
       :clamp(0.46-ch.tension*0.001+(chain.steps.length-2)*0.06,0.34,0.62)
-    if(chain.steps.length>=maxSteps||rng(map.seed+chain.id*67,civ.day,9)<fizzleProb){
+    const {town:nextTown,domain:nextDomain}=chooseNextChaosTarget(map,s,abyss,civ,chain,ch.x,ch.y)
+    if(chain.steps.length>=maxSteps||!s.counts[nextTown].people||rng(map.seed+chain.id*67,civ.day,9)<fizzleProb){
       chain.status=chain.steps.length===1?'fizzled':'settled'
       ch.history.push(chain)
       if(ch.history.length>16)ch.history.shift()
       ch.chains.splice(idx,1)
       continue
     }
-    const {town:nextTown,domain:nextDomain}=chooseNextChaosTarget(map,s,abyss,civ,chain,ch.x,ch.y)
     const step=applyChaosHop(map,s,abyss,civ,nextTown,nextDomain,chain.intensity,ch.x,ch.y,nowMs)
     chain.steps.push(step)
     chain.nextDay=civ.day+1+Math.floor(ch.y*3)
@@ -1085,6 +1101,7 @@ export function stepChaosDay(
   const triggerProb=ch.tension>=76?0.26:ch.tension>=48?0.1:ch.x>0.91?0.12:0.04
   if(ch.chains.length<3&&rng(map.seed+997,civ.day,Math.round(ch.x*1000))<triggerProb){
     const ti=Math.floor(ch.y*civ.towns.length)%civ.towns.length
+    if(!s.counts[ti].people)return ch
     const {originKind,step}=makeButterflySpark(map,abyss,civ,w,ti,ch.x,ch.y)
     const intensity=(ch.tension>=78?3:ch.tension>=48?2:1) as 1|2|3
     const chain:ButterflyChain={
@@ -1097,7 +1114,16 @@ export function stepChaosDay(
   return ch
 }
 
-export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'>&Partial<Pick<World,'job'|'harvest'|'depth'>>){
+function returnDisplaced(s:Society,tc:TownCivState,td?:AbyssState['towns'][number]){
+  const i=tc.town,d=tc.demo,r=s.civic?.regions[i]
+  if(!d.displaced||!r||!r.water||r.food?.pressure||td?.fallen||td?.underSiege||s.counts[i].event==='洪水')return
+  const back=Math.min(4,d.displaced,d.capacity-d.total,(tc.stock.粮食??0)-20)
+  if(back<=0)return
+  tc.stock.粮食!-=back
+  d.displaced-=back;d.total+=back
+  record(s.civic!,i,back+' 名城外避难居民领到口粮，返回重建中的聚落')
+}
+export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'>&Partial<Pick<World,'job'|'harvest'|'depth'>>,census?:{people:number;births:number}[]){
   const civ=w?.civ??createCiv(map,s,abyss)
   if(w&&!w.civ)w.civ=civ
   civ.day=s.day
@@ -1107,9 +1133,28 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
 
   for(let i=0;i<civ.towns.length;i++){
     const tc=civ.towns[i]
+    const people=s.counts[i].people,d=tc.demo
+    if(census){
+      const change=people-census[i].people
+      d.total=Math.max(people,d.total+change)
+      d.deaths+=Math.max(0,census[i].births-change)
+      d.births+=census[i].births
+    }
+    if(!people){
+      abandon(s,i,abyss?.towns[i],civ)
+      continue
+    }
+    if(d.displaced)returnDisplaced(s,tc,abyss?.towns[i])
     stepDemographics(map,s,abyss,civ,tc,i,monthly)
     stepEnergyAndMaterials(map,s,abyss,civ,tc,i,season,monthly)
     if(monthly)renovateTownBuildings(map,s,abyss,civ,tc,i)
+  }
+  stepEnergyLinks(map,s,abyss,civ,monthly)
+  for(const [i,tc] of civ.towns.entries()){
+    if(!s.counts[i].people)continue
+    const supplied=Math.min(tc.powerDemand,tc.stock.电力??0)
+    addStock(tc.stock,'电力',-supplied)
+    tc.powerDeficit=tc.powerDemand-supplied
     stepForcesAndGovernance(map,s,abyss,civ,tc,i,monthly)
     if(monthly&&s.civic){
       const td=abyss?.towns[i],state=td&&researchStatus(map,s,td)
@@ -1117,7 +1162,6 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
       if(project||tc.demo.total>tc.demo.capacity*0.85)expandSuburb(map,s,i,project?td?.techEra:undefined,project)
     }
   }
-  stepEnergyLinks(map,abyss,civ,monthly)
   spawnDailyFieldUnits(map,s,abyss,civ,nowMs)
   stepChaosDay(map,s,abyss,civ,w,nowMs)
 
@@ -1303,8 +1347,9 @@ export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.ti
       const homeTown=civ.towns[u.town]
       if(homeTown){
         if(u.settlers){
-          homeTown.demo.total+=u.settlers;homeTown.demo.adult+=u.settlers
-          civ.totalMacroPop+=u.settlers
+          const d=homeTown.demo
+          if(!w.society.counts[u.town].people)d.displaced=(d.displaced??0)+u.settlers
+          else{d.total+=u.settlers;d.adult+=u.settlers;civ.totalMacroPop+=u.settlers}
         }
         if(u.prisoners&&u.prisoners>0){
           homeTown.gov.prison.inmates+=u.prisoners
@@ -1494,17 +1539,16 @@ function resolveBattleOutcome(w:Pick<World,'society'|'abyss'>,map:Network,civ:Ci
         if(tc){
           const d=tc.demo,losses=Math.max(0,Math.min(d.adult,d.total-w.society.counts[b.town].people,Math.max(2,Math.floor(d.total*.02))))
           d.deaths+=losses;d.total-=losses;d.adult-=losses;civ.totalMacroPop-=losses
+          td.casualties+=losses;w.abyss.totalCasualties+=losses
         }
         addCivLog(civ,civ.day,`${map.towns[b.town].name}城防在${b.attackerName}冲击下受损，正紧急抢修！`,'battle',b.p)
       }
     }
   }else if(b.kind==='prison_break'&&tc){
     if(b.status==='att_win'){
-      const prison=tc.gov.prison,regular=Math.min(6,prison.inmates)
-      const life=Math.min(6-regular,prison.lifeInmates),freed=regular+life
-      prison.inmates-=regular;prison.lifeInmates-=life
-      tc.gov.prison.hp=Math.max(20,tc.gov.prison.hp-30)
       const gang=civ.gangs.find(g=>g.id===b.targetId)
+      const freed=gang?freePrisoners(tc.gov.prison,6):0
+      tc.gov.prison.hp=Math.max(20,tc.gov.prison.hp-30)
       if(gang)gang.members+=freed
       addCivLog(civ,civ.day,`${b.attackerName}趁乱劫狱成功，救走 ${freed} 名囚犯！`,'crime',b.p)
     }else{

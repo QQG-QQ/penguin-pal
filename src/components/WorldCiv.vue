@@ -149,6 +149,7 @@ function fmtPop(n:number){
         </div>
         <small>
           人口 {{fmtPop(activeTown.demo.total)}}（幼 {{fmtPop(activeTown.demo.young)}} / 青壮 {{fmtPop(activeTown.demo.adult)}} / 老 {{fmtPop(activeTown.demo.elder)}}）
+          <template v-if="activeTown.demo.displaced"> · 城外避难 {{fmtPop(activeTown.demo.displaced)}} 人</template>
         </small>
         <small>
           出生率 {{activeTown.demo.birthRate}}‰ · 死亡率 {{activeTown.demo.deathRate}}‰ · 预期寿命 {{activeTown.demo.lifeExp}} 岁

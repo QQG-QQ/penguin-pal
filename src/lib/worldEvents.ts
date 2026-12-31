@@ -1,7 +1,7 @@
 import {file} from './worldLaw'
 import {localNews} from './worldKnowledge'
-import {transportHour} from './worldTransit'
-import {adjust,districtTitles,firm,office,record,transfer} from './worldLedger'
+import {stopAtClosure,transportHour} from './worldTransit'
+import {adjust,districtTitles,firm,office,record,transfer,updateOutages} from './worldLedger'
 import type {World} from './companionWorld'
 import {calendar,dayLength,rains} from './worldCalendar'
 import {civilization,openLand} from './worldCivilization'
@@ -84,6 +84,7 @@ function stores(w:World,town:number,amount:number){
 function start(w:World,e:Incident){
   const b=w.events!,i=eventRegion(e.p),{kind,town,strength}=e
   stage(w,e,1,e.start+Math.round((e.end-e.start)*.16))
+  if(kind==='closure')stopAtClosure(w,civilization(w.seed),e.p)
   if(kind==='storm'||kind==='typhoon'){
     if(!i)for(const bed of w.beds)if(bed.planted)bed.watered=2
   }
@@ -96,7 +97,10 @@ function start(w:World,e:Incident){
   const grid=w.society.civic?.regions[town]?.upkeep
   if(grid&&(kind==='closure'||kind==='flood'||kind==='slide'))grid.road=Math.min(100,grid.road+22*strength)
   if(grid&&(kind==='fire'||kind==='typhoon'||kind==='flood'))grid.houses=Math.min(100,grid.houses+14*strength)
-  if(grid&&grid.houses>=95)grid.power=grid.signal=false
+  if(grid&&grid.houses>=95&&grid.power){
+    grid.power=grid.signal=false
+    updateOutages(w.society,town)
+  }
   if(loss)b.habitat[i]=Math.min(95,b.habitat[i]+loss*strength)
   if(kind==='fire'||kind==='slide'||kind==='flood'||kind==='typhoon'||kind==='closure'){
     recordDisasterScar(w,kind,e.p,strength)

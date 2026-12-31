@@ -11,11 +11,11 @@ import {basin,distance,island,regions,regionOf,terrain} from './worldMap'
 import {modes,runFraction} from './worldTransit'
 import {basinAt} from './worldBiosphere'
 
-export type Pack={food:number;water:number;tent:number;pass?:boolean}
+export type Pack={food:number;water:number;tent:number;pass?:boolean;outbound?:true}
 export type March={offset:number;speed:number;arrival:number;paid?:number;flight?:number;vehicle?:string;fuel?:number}
 type Job=World['job']
 type Halt={at:number;until:number;label:string}
-type Timetable={times:number[];stops:Halt[];sea:number;effort:number}
+type Timetable={times:number[];stops:Halt[];sea:number;landing:number;effort:number}
 const cache=new WeakMap<number[],{key:string;table:Timetable}>()
 function timetable(seed:number,route:number[],start:number,m:Pick<March,'speed'|'offset'>){
   const {speed,offset}=m
@@ -25,7 +25,7 @@ function timetable(seed:number,route:number[],start:number,m:Pick<March,'speed'|
   if(old?.key===key)return old.table
   const {costs,lengths}=routeProfile(civilization(seed),route)
   const times=[start],stops:Halt[]=[]
-  let at=start,effort=0,sea=0,walked=0
+  let at=start,effort=0,sea=0,landing=0,walked=0
   const stop=(until:number,label:string)=>{
     stops.push({at,until,label})
     at=until;walked=0
@@ -43,15 +43,28 @@ function timetable(seed:number,route:number[],start:number,m:Pick<March,'speed'|
       if(lengths[lengths.length-1]>4000&&(local(at)>=21*hourMs||local(at)<6*hourMs))stop(nextHour(at,6),'扎营过夜')
       else if(walked>=3*hourMs)stop(at+hourMs/2,'途中休息')
       at+=step;walked+=step;effort+=step
+      if(sea&&!landing)landing=at
     }
     times.push(at)
   }
-  const table={times,stops,sea,effort}
+  const table={times,stops,sea,landing,effort}
   cache.set(route,{key,table})
   return table
 }
 export function arrivalTime(j:Job){
   return j.march?.arrival??j.start+(j.route.length-1)*(j.pace??390)
+}
+export function ferryLanding(w:World){
+  const j=w.job
+  if(!j.march||w.time>=j.march.arrival)return Infinity
+  const {sea,landing}=timetable(w.seed,j.route,j.start,j.march)
+  return sea&&w.time>=sea&&w.time<landing?landing:Infinity
+}
+export function retainFerryTicket(w:World){
+  const j=w.job
+  if(!j.march||!w.pack||w.time>=timetable(w.seed,j.route,j.start,j.march).sea)return
+  if(regionOf(j.route[0])===island)w.pack.pass=true
+  else w.pack.outbound=true
 }
 export function stepTimeAt(w:World,i:number){
   const j=w.job
@@ -101,7 +114,7 @@ export function validJourney(w:World){
   const {job:j,pack}=w,m=j.march
   const bounded=(n:number,cap:number)=>Number.isSafeInteger(n)&&n>=0&&n<=cap
   if(pack!==undefined&&(!pack||!bounded(pack.food,120)||!bounded(pack.water,120)||!bounded(pack.tent,30)||
-    pack.pass!==undefined&&typeof pack.pass!=='boolean'))return false
+    pack.pass!==undefined&&typeof pack.pass!=='boolean'||pack.outbound!==undefined&&(pack.outbound!==true||!pack.pass)))return false
   if(j.resupply!==undefined&&(j.resupply!==true||!['wood','trade','forage','rest'].includes(j.act)))return false
   if(m===undefined)return true
   const vehicle=journeyVehicle(j)
@@ -157,12 +170,15 @@ export function prepare(w:World,route:number[],m:March,ride=0,reserved:Partial<W
   const homeward=distance(w.home,route[route.length-1])<distance(w.home,route[0])
   const reserve=homeward||m.flight?0:needed+1
   const returning=regionOf(route[0])===island
-  const fee=table.sea?modes[1].cost*(returning?Number(!w.pack?.pass):2):0
+  const fee=table.sea?modes[1].cost*(returning?Number(!w.pack?.pass):w.pack?.outbound?0:2):0
   if(table.sea&&calendar(w).sky===5)return '雷雨停航'
   if(m.flight&&!w.bag.wood)return '热气球燃料不足'
   const nights=table.stops.filter(s=>s.label==='扎营过夜').length
   const result=provisions(w,town,needed+reserve,nights,{fee,reserved})
-  if(!result&&table.sea&&w.pack)w.pack.pass=!returning
+  if(!result&&table.sea&&w.pack){
+    w.pack.pass=!returning
+    delete w.pack.outbound
+  }
   if(!result&&m.flight)w.bag.wood--
   return result
 }

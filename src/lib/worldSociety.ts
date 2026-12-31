@@ -175,10 +175,11 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weat
     const changed=develop(map.layout.districts[i],c,s.day)
     if(changed)notes.unshift(map.towns[i].name+changed)
   }
-  notes.unshift(...vitalDay(map,s,friends))
+  const census=host?.civ&&s.counts.map(c=>({people:c.people,births:0}))
+  notes.unshift(...vitalDay(map,s,friends,census))
   if(s.civic)civilDay(map,s,book,weather)
   if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host)
-  if(host?.civ)stepCivDay(map,s,abyss,host)
+  if(host?.civ)stepCivDay(map,s,abyss,host,census)
   if(s.civic?.attendance)attendance({seed:map.seed,society:s,time:s.day*dayLength,weather}).returning=returning
   const migration=s.civic?'':exchange(map,s,book)
   if(migration)notes.unshift(migration)

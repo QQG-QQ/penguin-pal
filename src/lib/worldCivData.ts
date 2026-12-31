@@ -29,6 +29,7 @@ export const demoStageNames:Record<DemoStage,string>={
 
 export interface DemographicState {
   total:number
+  displaced?:number
   young:number
   adult:number
   elder:number

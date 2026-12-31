@@ -947,6 +947,7 @@ test('世界结算：野外拦截不损城墙，真实攻城扣除人口，负�
   c.battles=[battle('town_wall')]
   sim.stepCivRealtime(w,net,600000)
   assert.ok(t.wall<wall&&d.total<pop&&d.total===d.young+d.adult+d.elder)
+  assert.deepEqual([t.casualties,w.abyss.totalCasualties],[pop-d.total,pop-d.total])
   const u=c.units[0]
   u.mission='trade';u.cargo={粮食:1}
   assert.ok(deps['./worldCivSave'].validCiv(w))
@@ -984,6 +985,276 @@ test('世界结算：围城援粮按班次在途，抵达一次入库，拒绝�
   assert.deepEqual([s.counts[to].stores,towns[to].supplies],[86,supplies+10])
   for(let i=0;i<2;i++){w.time+=hour;transportHour(w,net)}
   assert.deepEqual([b.regions[to].food.imports,towns[to].supplies],[6,supplies+10])
+})
+function closeRoad(w,link,p,start,end=start+4*dayLength){
+  const active=start<=w.time
+  w.events.active.push({kind:'closure',id:++w.events.serial,link,town:civ.civilization(w.seed).links[link].a,p,start,end,
+    phase:active?3:0,due:active?end:start,cause:0,strength:1,crew:[],help:0,people:[],plot:-1,detail:'道路受损'})
+}
+function islandTrip(){
+  const {petPay,office}=deps['./worldLedger'],w=createWorld(42,now,mind)
+  w.built.push('pier','bridge');w.pack={food:90,water:90,tent:12};w.lands[11].visits=1
+  assert.ok(petPay(w,office(0),-16,'工资'))
+  w.job={act:'rest',route:[80531],start:now,end:now+15000,thought:engine.aiThinkingThought}
+  const fish=t=>{
+    t.aiOrder={day:t.society.day,at:t.time,act:'fish',region:11,thought:'去海岛钓鱼'}
+    assert.ok(engine.applyPendingAiOrder(t,mind))
+    assert.ok(t.job.route.some(q=>map.terrain(t.seed,q)==='ferry'))
+  }
+  fish(w)
+  return {w,fish}
+}
+test('联动边界：登船前封路，读档改道与返程只收一次往返船票',()=>{
+  const {api}=setup(),{prepare,planWalk,travelCost}=deps['./worldJourney']
+  const {w,fish}=islandTrip(),p=95924,start=now+367618
+  assert.ok(w.job.route.includes(p))
+  closeRoad(w,2,p,start)
+  advance(w,start,mind,false,true)
+  const t=api.parseWorld(JSON.stringify(w))
+  assert.ok(t);fish(t)
+  assert.ok(!t.job.route.includes(p))
+  const back=t.job.route.slice().reverse()
+  travelCost(t,t.job.march.arrival);t.time=t.job.march.arrival
+  assert.equal(prepare(t,back,planWalk(t,back)),undefined)
+  assert.equal(t.bag.coin,8)
+  assert.deepEqual(t.society.civic.entries.filter(e=>e[1]==='pet'&&e[4]==='售票').map(e=>e[3]),[8])
+})
+test('联动边界：渡轮航行中陆路中断，靠岸后才改道',()=>{
+  const {w}=islandTrip(),{prepare,planWalk,stepTimeAt}=deps['./worldJourney'],{api}=setup()
+  const route=w.job.route.slice().reverse(),march=planWalk(w,route)
+  assert.equal(prepare(w,route,march),undefined)
+  w.job={act:'explore',route,start:now,end:march.arrival+60000,thought:'回家',march}
+  const first=route.findIndex(p=>map.terrain(w.seed,p)==='ferry')
+  const land=route.findIndex((p,i)=>i>first&&map.terrain(w.seed,p)!=='ferry')
+  const start=stepTimeAt(w,first+2),arrival=stepTimeAt(w,land)
+  closeRoad(w,2,95924,start)
+  advance(w,start-15000,mind,false,true);advance(w,start,mind,false,true)
+  assert.equal(w.job.route.length,route.length)
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  advance(saved,arrival,mind,false,true)
+  assert.deepEqual(saved.job.route,[route[land]])
+  assert.equal(saved.bag.coin,8)
+})
+test('联动边界：途中封路，援粮须等解封才能入库',()=>{
+  const {api}=setup(),at=new Date(2026,1,18,0).getTime(),h=3600000
+  const w=createWorld(23,at,mind),s=w.society,t=w.abyss.towns,net=civ.civilization(w.seed)
+  t[4].roles.hauler=1;t[4].supplies=10;t[3].underSiege=true
+  s.counts[4].stores=175;s.counts[3].stores=80
+  const before=t[3].supplies
+  advance(w,at+6*h,mind,false,true)
+  const line=s.civic.lines.find(l=>l.from===4&&l.to===3&&l.aid===10)
+  assert.equal(line.depart,at+6*h)
+  const road=net.links[line.link].route
+  closeRoad(w,line.link,road[Math.floor(road.length/2)],line.depart+60000,at+102*h)
+  advance(w,at+6.5*h,mind,false,true)
+  assert.ok(deps['./worldTransit'].runFraction(w.time,line)<.5)
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  advance(saved,at+7*h,mind,false,true)
+  const run=saved.society.civic.lines.find(l=>l.id===line.id)
+  assert.ok(run?.held&&run.elapsed<run.duration)
+  assert.deepEqual([saved.society.counts[3].stores,saved.abyss.towns[3].supplies],[80,before])
+  saved.events.active=saved.events.active.filter(e=>e.kind!=='closure')
+  advance(saved,at+10*h,mind,false,true)
+  assert.equal(saved.abyss.towns[3].supplies,before+10)
+})
+test('联动边界：撤离队封路过夜，目的地陷落后不得继续迁入',()=>{
+  const {api}=setup(),at=new Date(2026,1,16,0).getTime(),h=3600000
+  const w=createWorld(23,at,mind),s=w.society,net=civ.civilization(w.seed)
+  s.counts[3].stores=s.counts[4].stores=180
+  population.migrate(s,3,4,4)
+  advance(w,at+5*h,mind,false,true)
+  const run=s.civic.lines.find(l=>l.relocation==='evacuate'),keys=[...run.riders]
+  assert.equal(keys.length,4)
+  const road=net.links[run.link].route
+  closeRoad(w,run.link,road[Math.floor(road.length/2)],w.time,at+29*h)
+  advance(w,at+23*h,mind,false,true)
+  assert.ok(run.held&&!run.elapsed)
+  const a=w.abyss,t=a.towns[4],g=a.groups[0]
+  Object.assign(t,{wall:0,siegeDays:4,underSiege:true})
+  g.pop=300
+  Object.assign(a.sites.find(v=>v.id===g.siteId),{p:net.towns[4].p+5,surface:true,depth:0})
+  advance(w,at+24*h,mind,false,true)
+  assert.ok(t.fallen)
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  advance(saved,at+33*h,mind,false,true)
+  assert.ok(keys.every(k=>saved.society.registry.rows.find(r=>r[0]===k)?.[3]===3))
+  assert.equal(saved.abyss.towns[4].refugees,0)
+})
+test('联动边界：空城停产停招，旧库存不抹除',()=>{
+  const w=createWorld(23,now,mind),s=w.society,i=3,r=s.civic.regions[i],c=w.civ,t=c.towns[i]
+  population.applyWarCasualties(s,i,s.counts[i].people,w.friends)
+  deps['./worldLedger'].abandon(s,i)
+  const previous=t.demo.total
+  c.totalMacroPop+=20;t.demo.total+=20;t.demo.adult+=20
+  deps['./worldCivSim'].stepCivDay(civ.civilization(23),s,w.abyss,w,s.counts.map((c,j)=>({people:j===i?previous:c.people,births:0})))
+  t.stock={原木:7};s.counts[i].stores=0
+  advance(w,now+66*3600000,mind,false,true)
+  assert.deepEqual([t.demo.total,t.foodOutput,t.gov.police,t.forces.army,s.counts[i].stores],[0,0,0,0,0])
+  assert.deepEqual(t.stock,{原木:7})
+  const defense=w.abyss.towns[i]
+  assert.deepEqual([t.demo.displaced,r.water,r.upkeep.power,r.upkeep.signal,defense.scoutNet,defense.roles.soldier],[20,0,false,false,0,0])
+  assert.ok(r.companies.every(co=>co.closed)&&setup().api.parseWorld(JSON.stringify(w)))
+})
+test('联动边界：输油不能抵扣电力缺口',()=>{
+  const w=createWorld(23,now,mind),net=civ.civilization(w.seed),a=w.abyss,c=w.civ
+  const link=net.links.findIndex(l=>!l.sea),{a:i,b:k}=net.links[link]
+  a.towns[i].techEra=a.towns[i].techPeak=3;a.towns[k].techEra=a.towns[k].techPeak=4
+  c.towns[i].stock.原油=90;c.towns[k].stock.原油=0;c.towns[k].stock.电力=0
+  c.energyLinks=[{id:c.nextId++,kind:'pipeline',from:i,to:k,link,capacity:30,flow:0,hp:100,broken:false}]
+  const control=structuredClone(w)
+  control.civ.energyLinks=[]
+  for(const z of [control,w])advance(z,now+19*3600000,mind,false,true)
+  assert.equal(c.towns[k].stock.原油,30)
+  assert.equal(c.towns[k].powerDeficit,control.civ.towns[k].powerDeficit)
+})
+function nextShock(kind,lucky){
+ const w=createWorld(23,now,mind),s=w.society,net=civ.civilization(w.seed),a=w.abyss,sim=deps['./worldCivSim'],c=sim.ensureCiv(w)
+ const i=0,t=c.towns[i],g=t.gov,p=g.prison
+ c.gangs=c.gangs.filter(x=>x.town!==i)
+ g.crimeRate=97
+ Object.assign(p,{powerLost:true,inmates:0,lifeInmates:2})
+ if(lucky)c.gangs.push({id:c.nextId++,town:i,p:net.towns[i].p,name:'团伙',members:1})
+ const f=deps['./worldLedger'].provisions(s.civic.regions[i])
+ if(kind==='market')f.pressure=145
+ const ch=c.chaos
+ const chain={id:1,originTown:i,originKind:'society',status:'active',intensity:1,nextDay:c.day,steps:[{town:i,domain:'grid'}]}
+ Object.assign(ch,{chains:[chain],lastDay:c.day-1,x:.05,y:lucky?.5:.1,tension:95})
+ sim.stepChaosDay(net,s,a,c,w)
+ return {step:chain.steps[1],gang:c.gangs.find(x=>x.town===i),p,f}
+}
+test('联动边界：治安事件拘捕人数不得超过实际成员',()=>{
+  const {gang,p,step}=nextShock('order',true)
+  assert.equal(step.domain,'order')
+  assert.deepEqual([gang.members,p.inmates],[0,1])
+})
+test('联动边界：越狱组成人数来自实际释放的囚犯',()=>{
+  const {gang,p,step}=nextShock('order',false)
+  assert.equal(step.domain,'order')
+  assert.deepEqual([gang.members,p.lifeInmates],[2,0])
+})
+test('联动边界：恶化事件不会降低高位缺粮压力',()=>{
+  const {f,step}=nextShock('market',false)
+  assert.equal(step.domain,'market')
+  assert.equal(f.pressure,159)
+})
+test('联动边界：断粮徒步队不迁入陷落地，旧档无战时标识也能返程',()=>{
+  const {api}=setup(),at=new Date(2026,1,16,0).getTime(),h=3600000
+  const w=createWorld(23,at,mind),s=w.society,b=s.civic
+  s.counts[4].stores=0;s.counts[3].stores=180
+  deps['./worldLedger'].provisions(b.regions[4]).pressure=60
+  b.regions[4].stock.燃料=0
+  advance(w,at+6*h,mind,false,true)
+  const run=b.lines.find(l=>l.foot&&l.from===4&&l.to===3)
+  assert.equal(run.riders.length,4)
+  w.abyss.towns[3].fallen=true
+  advance(w,at+7*h,mind,false,true)
+  assert.ok(run.withdrawing)
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  advance(saved,at+10*h,mind,false,true)
+  assert.ok(run.riders.every(k=>saved.society.registry.rows.find(r=>r[0]===k)?.[3]===4))
+})
+test('联动边界：班车退回迁居乘客，随车货款和信件只结算一次',()=>{
+  const at=new Date(2026,1,17,0).getTime(),h=3600000,{api}=setup()
+  const w=createWorld(23,at,mind),s=w.society,b=s.civic
+  s.counts[4].stores=0;s.counts[3].stores=180
+  deps['./worldLedger'].provisions(b.regions[4]).pressure=60
+  b.letters[4]=2
+  for(const i of [4,3,0,7])b.regions[i].stock.工具=i===4?16:i===3?0:2
+  advance(w,at+6*h,mind,false,true)
+  const line=b.lines.find(l=>l.from===4&&l.to===3&&l.riders.length)
+  const keys=[...line.riders],order=b.contracts.find(c=>c.id===line.contract),before=b.delivered[3]
+  assert.deepEqual([keys.length,line.cargo.工具,line.letters],[4,3,2])
+  w.abyss.towns[3].fallen=true
+  advance(w,at+7*h,mind,false,true)
+  assert.ok(line.withdrawing&&order.state==='履行')
+  const saved=api.parseWorld(JSON.stringify(w))
+  assert.ok(saved)
+  advance(saved,at+9*h,mind,false,true)
+  assert.equal(saved.society.civic.delivered[3]-before,2)
+  assert.ok(!saved.society.civic.lines.some(l=>l.id===line.id))
+  assert.ok(keys.every(k=>saved.society.registry.rows.find(r=>r[0]===k)?.[3]===4))
+  assert.ok(api.parseWorld(JSON.stringify(saved)))
+})
+test('联动边界：临近到站撤回不跳格，返程沿抢修后的路走',()=>{
+  const {api}=setup(),at=new Date(2026,1,16,0).getTime(),h=3600000
+  const net=civ.civilization(23),tr=deps['./worldTransit']
+  const w=createWorld(23,at,mind),s=w.society
+  s.counts[3].stores=s.counts[4].stores=180
+  population.migrate(s,3,4,4)
+  advance(w,at+9*h-360,mind,false,true)
+  const line=s.civic.lines.find(l=>l.relocation==='evacuate')
+  const from=tr.position(w,net,line).progress,road=net.links[line.link].route
+  w.abyss.towns[4].underSiege=true
+  advance(w,at+9*h,mind,false,true)
+  assert.ok(line.withdrawing)
+  assert.equal(tr.position(w,net,line).progress,from)
+  tr.stopAtClosure(w,net,road[52])
+  const detour=map.path(23,road[50],road[54],[],p=>p!==road[52]&&net.layout.land.get(p)?.street!==false&&civ.openLand(23,p))
+  w.events.routes[line.link]=road.slice(0,50).concat(detour,road.slice(55))
+  advance(w,at+10*h,mind,false,true)
+  assert.ok(line.track.length>road.length&&!line.track.includes(road[52]))
+  assert.equal(tr.position(w,net,line).p,net.towns[4].p)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+})
+test('联动边界：同城同日出生和死亡各自计数，解除围困后清除旧避难人数',()=>{
+  const at=now+65*dayLength,w=createWorld(23,at,mind),s=w.society,d=w.civ.towns[5].demo
+  const row=s.registry.rows.filter(r=>r[3]===5&&r[5]>=0).at(-1)
+  row[1]=s.day-Math.ceil(111*365.2425)
+  const before=d.total,key=s.registry.next
+  w.abyss.sites[0].shelterPop=30
+  society.progressSociety(w,at+dayLength)
+  assert.ok(s.registry.rows.some(r=>r[0]===key&&r[3]===5))
+  assert.deepEqual([d.births,d.deaths,d.total,w.abyss.sites[0].shelterPop],[1,1,before,0])
+})
+test('联动边界：储电用尽后实验室停产，反应堆消耗的晶核不能隔日重生',()=>{
+  const net=civ.civilization(23),h=3600000
+  for(const era of [4,5]){
+    const w=createWorld(23,now,mind),c=w.civ,t=c.towns[0],a=w.abyss.towns[0]
+    c.facilities=[];c.energyLinks=[]
+    c.zones=[{id:c.nextId++,town:0,kind:'protein_lab',p:net.towns[0].p,era:4,scale:1,hp:100}]
+    a.techEra=a.techPeak=era
+    t.stock={}
+    if(era===4)t.stock.电力=200
+    else{
+      a.materials.core=1
+      c.facilities.push({id:c.nextId++,town:0,kind:'crystal_reactor',p:net.towns[0].p,era,hp:100,active:true})
+    }
+    advance(w,now+19*h,mind,false,true)
+    assert.ok(t.livestockOutput>0&&!t.powerDeficit&&!t.gov.prison.powerLost)
+    if(era===5)assert.ok(!a.materials.core&&t.powerGen>0)
+    else assert.ok(t.stock.电力<=200-t.powerDemand)
+    advance(w,now+43*h,mind,false,true)
+    assert.equal(t.powerGen,0)
+    if(era===4){
+      advance(w,now+67*h,mind,false,true)
+      assert.ok(t.gov.prison.powerLost&&!t.livestockOutput&&!t.stock.电力)
+      const r=w.society.civic.regions[0]
+      assert.ok(r.outages>0&&r.upkeep.blackout&&!r.upkeep.power&&!r.upkeep.signal)
+      t.stock.电力=400
+      advance(w,now+91*h,mind,false,true)
+      assert.ok(!r.upkeep.blackout&&r.upkeep.power&&!t.gov.prison.powerLost)
+    }
+    assert.ok(setup().api.parseWorld(JSON.stringify(w)))
+  }
+})
+test('联动边界：电网抢修只接入实际备用电量，缺电状态同步至公共设施',()=>{
+  for(const supply of [0,15,90]){
+    const w=createWorld(23,now,mind),net=civ.civilization(23),s=w.society,c=w.civ,t=c.towns[0],r=s.civic.regions[0]
+    c.facilities=[];c.zones=[];c.energyLinks=[];t.stock={};r.stock.电力=supply
+    w.abyss.towns[0].techEra=w.abyss.towns[0].techPeak=4
+    const chain={id:1,originTown:0,originKind:'npc',status:'active',intensity:1,nextDay:c.day,steps:[{day:c.day-1,town:0,p:net.towns[0].p,domain:'order',title:'前日',effect:'抢修'}]}
+    Object.assign(c.chaos,{x:.05,y:.5,tension:95,lastDay:c.day-1,chains:[chain]})
+    deps['./worldCivSim'].stepCivDay(net,s,w.abyss,w)
+    const used=Math.min(18,Math.max(0,supply-1))
+    assert.equal(chain.steps[1].domain,'grid')
+    assert.deepEqual([t.powerDeficit,r.stock.电力,t.stock.电力??0],[t.powerDemand-used,supply-used,0])
+    assert.ok(r.outages>0&&t.gov.prison.powerLost&&!r.upkeep.power)
+    assert.ok(setup().api.parseWorld(JSON.stringify(w)))
+  }
 })
 test('时代研发：旧档溢出、单人团队和未采矿藏不能越过实物试制，投产只扣一次',()=>{
   const {w,s,b,net,t,r,tech,lab}=eraFixture(),{api}=setup()

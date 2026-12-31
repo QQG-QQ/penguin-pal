@@ -35,13 +35,22 @@ function halted(w:Frame,map:Network,line:Run){
   if(line.foot&&(hour<6||hour>=18))return true
   if(line.mode===3)return [3,4,5].includes(sky)
   if(line.mode===1&&sky===5)return true
-  const road=line.track??map.links[line.link].route
-  const at=progress(map,line,line.elapsed/line.duration)
-  return closures(w.events).some(e=>{
-    const j=road.indexOf(e.p)
-    if(j<0)return false
-    return (map.links[line.link].a===line.from?j:road.length-1-j)>=at
-  })
+  return closures(w.events).some(e=>roadAhead(map,line,e.p,line.elapsed))
+}
+function roadAhead(map:Network,line:Run,p:number,elapsed:number){
+  const edge=map.links[line.link],road=line.track??edge.route,j=road.indexOf(p)
+  if(j<0||line.mode===3)return false
+  const at=progress(map,line,elapsed/line.duration),index=edge.a===line.from?j:road.length-1-j
+  return line.withdrawing?index<=at:index>=at
+}
+export function stopAtClosure(w:Frame,map:Network,p:number){
+  for(const l of w.society.civic?.lines??[]){
+    if(l.held||l.depart>w.time||l.boarding)continue
+    const elapsed=Math.round(runFraction(w.time,l)*l.duration)
+    if((l.withdrawing?!elapsed:elapsed>=l.duration)||!roadAhead(map,l,p,elapsed))continue
+    if(l.withdrawing)l.delay+=2*(l.elapsed-elapsed)
+    l.elapsed=elapsed;l.held=true
+  }
 }
 function progress(map:Network,line:Run,fraction:number){
   const l=map.links[line.link],route=line.track??l.route,last=route.length-1
@@ -52,13 +61,20 @@ function progress(map:Network,line:Run,fraction:number){
 function followDetour(w:Frame,map:Network,line:Run){
   const link=map.links[line.link],route=w.events?.routes[line.link]
   if(!route||line.mode===3||!line.metres||route===line.track)return
-  const old=line.track??link.route,forward=line.from===link.a
-  const reached=Math.ceil(progress(map,line,line.elapsed/line.duration))
+  const old=line.track??link.route,forward=(line.from===link.a)!==!!line.withdrawing
+  const at=progress(map,line,line.elapsed/line.duration)
+  const reached=Math.ceil(line.withdrawing?old.length-1-at:at)
   for(let i=0;i<=reached;i++){
     if(old[forward?i:old.length-i-1]!==route[forward?i:route.length-i-1])return
   }
   const next=routeProfile(map,route).metres
-  line.duration=Math.max(line.elapsed+1,Math.ceil(line.duration*next/line.metres))
+  const duration=Math.ceil(line.duration*next/line.metres)
+  if(line.withdrawing){
+    const change=duration-line.duration
+    line.elapsed+=change
+    line.delay=Math.max(0,line.delay-change)
+  }
+  line.duration=Math.max(line.elapsed,duration)
   line.track=route
   line.metres=next
 }
@@ -66,20 +82,20 @@ export function position(w:Frame,map:Network,line:Run,behind=0){
   const u=runFraction(w.time,line)
   const l=map.links[line.link],route=line.track??l.route
   const last=route.length-1,forward=l.a===line.from
-  const travelled=Math.max(0,progress(map,line,u)-behind)
+  const travelled=Math.min(last,Math.max(0,progress(map,line,u)+(line.withdrawing?behind:-behind)))
   const n=forward?travelled:last-travelled
   if(line.mode===3){
     const a=map.towns[line.from].p,b=map.towns[line.to].p
     const p=tile(Math.round(xOf(a)*(1-u)+xOf(b)*u),Math.round(yOf(a)*(1-u)+yOf(b)*u))
     return {p,q:p,fraction:0,dx:xOf(b)-xOf(a),dy:0,progress:travelled}
   }
-  const j=Math.min(last-1,Math.floor(n)),sign=forward?1:-1
+  const j=Math.min(last-1,Math.floor(n)),sign=forward!==!!line.withdrawing?1:-1
   const dx=sign*(xOf(route[j+1])-xOf(route[j])),dy=sign*(yOf(route[j+1])-yOf(route[j]))
   return {p:route[Math.floor(n)],q:route[Math.ceil(n)],fraction:n-Math.floor(n),dx,dy,progress:travelled}
 }
 export function runFraction(time:number,line:Run){
   const dt=line.held?0:Math.min(hourMs,Math.max(0,time-line.depart-line.elapsed-line.delay))
-  return Math.min(1,(line.elapsed+dt)/line.duration)
+  return line.withdrawing?Math.max(0,(line.elapsed-dt)/line.duration):Math.min(1,(line.elapsed+dt)/line.duration)
 }
 function repairSupply(s:Society,from:number,to:number){
   const r=s.civic!.regions[to],g=r.upkeep
@@ -185,6 +201,15 @@ function resettle(w:Departure,line:Run,space:number){
     if(line.riders.length>=4)break
   }
 }
+function unsafeDestination(w:Frame,to:number,relief:boolean){
+  const target=w.abyss?.towns[to],s=w.society
+  if(target?.underSiege||s.counts[to].event==='洪水')return true
+  return relief?!!w.abyss?.groups.some(g=>g.id===target?.occupiedBy&&g.pop>=10):
+    !!target?.fallen||displaced(s,to)||!s.counts[to].people
+}
+function unsafeMove(w:Frame,line:Run){
+  return line.riders.length&&unsafeDestination(w,line.to,line.relocation==='relief')
+}
 function board(w:Departure,line:Run){
   const s=w.society,b=s.civic!,{from,to}=line,map=w.map
   const arriving=b.lines.reduce((n,l)=>n+(l.to===to?l.riders.length:0),0)
@@ -192,9 +217,7 @@ function board(w:Departure,line:Run){
   if(space<=0)return
   const move=b.regions[from].relocation
   if(line.foot&&move&&move.to===to&&move.until>=s.day){
-    const target=w.abyss?.towns[to]
-    if(target?.underSiege||s.counts[to].event==='洪水'||!move.relief&&(target?.fallen||displaced(s,to)))return
-    if(move.relief&&(!s.counts[from].people||w.abyss?.groups.some(g=>g.id===target?.occupiedBy&&g.pop>=10)))return
+    if(unsafeDestination(w,to,move.relief)||!s.counts[from].people)return
     const room=move.relief?Math.min(8,s.counts[from].people-12):availableFood(s,to)-foodReserve(s,to)-arriving
     if(room>0&&stock(s,move.relief?from:to,'水')){
       resettle(w,line,Math.min(space,move.left,room))
@@ -205,7 +228,7 @@ function board(w:Departure,line:Run){
   if(displaced(s,to)||!s.counts[to].people||w.abyss?.towns[to]?.fallen)return
   if(displaced(s,from)){
     const welcome=availableFood(s,to)-foodReserve(s,to)-arriving
-    if(welcome<1||!stock(s,to,'水')||s.counts[to].event==='洪水')return
+    if(welcome<1||!stock(s,to,'水')||unsafeDestination(w,to,false))return
     return resettle(w,line,Math.min(space,welcome))
   }
   const pull=(i:number)=>s.counts[i].stores/35-b.regions[i].stress/4-b.regions[i].outages
@@ -389,7 +412,7 @@ function arrivals(w:World,map:Network,line:Run){
     }
     provisions(b.regions[from]).departed+=moved
     record(b,from,moved+' 位居民迁至'+map.towns[to].name)
-    if(!s.counts[from].people)abandon(s,from)
+    if(!s.counts[from].people)abandon(s,from,w.abyss?.towns[from],w.civ)
   }
   for(const key of line.guests??[]){
     const v=visiting(s,key)
@@ -510,7 +533,7 @@ function dispatch(w:Departure,line:Run){
   const station=w.map.towns[line.from].p,positions=w.locate?.(line.depart-1)
   const atGate=tickets.map(([key,origin])=>positions?positions.get(key):reachesStation(w,line,key,origin)?station:undefined)
   delete line.boarding
-  if(!payable||!ready&&!line.foot||atGate.some(p=>p!==station)){
+  if(!payable||!ready&&!line.foot||atGate.some(p=>p!==station)||unsafeMove(w,line)){
     for(const [index,[key]] of tickets.entries()){
       const p=atGate[index]
       if(b.attendance&&p!==undefined)b.attendance.returning[key]=[p,w.time]
@@ -562,6 +585,41 @@ function hostMeals(w:World){
     }else shortage(s,[k])
   }
 }
+function returnMigrants(w:World,map:Network,line:Run){
+  const b=w.society.civic!
+  if(!line.foot){
+    if(!line.elapsed){
+      for(const key of line.riders)b.arrivals[key]=w.time
+      line.riders=[]
+      record(b,line.from,'目的地已不安全，迁徙居民在本站下车')
+      return
+    }
+    if(line.elapsed<line.duration)return
+    if(!deliver(w,map,{...line,riders:[]})){line.held=true;return}
+    line.cargo={};line.letters=0;line.mail=[]
+    delete line.contract;delete line.aid;delete line.fresh;delete line.guests
+  }
+  line.delay=Math.max(line.delay,w.time-line.depart-line.elapsed)
+  line.withdrawing=true
+  record(b,line.from,'目的地已不安全，迁徙队停止迁入并原路返回')
+}
+function advanceLine(w:World,map:Network,line:Run){
+  const b=w.society.civic!,before=line.elapsed+line.delay
+  const dt=Math.max(0,Math.min(hourMs,w.time-line.depart-before))
+  if(line.held){
+    const delayed=line.delay
+    line.delay+=dt
+    if(delayed<24*hourMs&&line.delay>=24*hourMs&&line.contract){
+      const proof=closures(w.events).some(e=>e.link===line.link)?['封路通知']:['延误记录']
+      file(b,{town:line.to,law:5,actor:firm(line.from,5),claimant:firm(line.to,2),amount:modes[line.mode].cost,proof})
+    }
+  }else if(line.withdrawing){
+    const back=Math.min(dt,line.elapsed)
+    line.elapsed-=back;line.delay+=back*2
+  }else line.elapsed=Math.min(line.duration,line.elapsed+dt)
+  if(!line.withdrawing&&unsafeMove(w,line))returnMigrants(w,map,line)
+  consume(w.society,line,before)
+}
 export function transportHour(w:World,map:Network,locations?:Locations){
   const b=w.society.civic!
   let snapshot:ReturnType<Locations>|undefined,at=-1
@@ -578,21 +636,14 @@ export function transportHour(w:World,map:Network,locations?:Locations){
     if(line.depart>w.time)return true
     followDetour(w,map,line)
     if(line.boarding&&!dispatch(frame,line))return false
-    if(w.time>line.depart){
-      const before=line.elapsed+line.delay
-      if(line.held){
-        line.delay+=hourMs
-        if(line.delay===24*hourMs&&line.contract){
-          const proof=closures(w.events).some(e=>e.link===line.link)?['封路通知']:['延误记录']
-          file(b,{town:line.to,law:5,actor:firm(line.from,5),claimant:firm(line.to,2),amount:modes[line.mode].cost,proof})
-        }
-      }
-      else line.elapsed=Math.min(line.duration,line.elapsed+hourMs)
-      consume(w.society,line,before)
+    if(w.time>line.depart)advanceLine(w,map,line)
+    if(line.withdrawing&&!line.elapsed){
+      for(const key of passengers(line))b.arrivals[key]=w.time
+      return false
     }
-    if(line.elapsed>=line.duration){
+    if(!line.withdrawing&&line.elapsed>=line.duration){
       line.held=true
-      return !deliver(w,map,line)
+      return !!unsafeMove(w,line)||!deliver(w,map,line)
     }
     line.held=halted(w,map,line)
     return true
