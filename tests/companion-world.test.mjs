@@ -1209,7 +1209,8 @@ test('AI 深度大脑默认开启无冷却，可显式关闭、失败退避与�
     assert.equal(calls[0].args.action,'worldPlan')
     const saved=api.loadWorld('one',localStorage).saved
     assert.equal(saved.planned,reply==='ranch'?'ranch':null)
-    assert.equal(saved.aiPlan?.stepsLeft,reply==='ranch'?2:undefined)
+    assert.equal(saved.aiPlan?.stepsLeft,reply==='ranch'?1:undefined)
+    assert.equal(saved.aiOrder?.wish,reply==='ranch'?'ranch':undefined)
     assert.equal(api.worldRecall('one','给我去小世界盖房子'),undefined)
     assert.equal(api.worldRecall('one','能帮我写一个农场程序吗？'),undefined)
     assert.match(api.worldRecall('one','你在小世界做什么？'),/小世界/)
@@ -1260,7 +1261,7 @@ test('模型规划仅传固定游戏提示，忽略聊天与记忆，多余输�
     if(url.endsWith('/api/chat')){
       const body=JSON.parse(opts.body)
       assert.equal(body.stream,false)
-      assert.equal(body.options.num_predict,220)
+      assert.equal(body.options.num_predict,260)
       return Response.json({message:{content}})
     }
     return Response.json({choices:[{message:{content}}]})
@@ -2201,17 +2202,28 @@ test('自由开垦与建筑无上限，经典地标与自由建筑合并且全�
   assert.equal(ledger.ledgerPartyName(net,'f0_2'),net.towns[0].name+'商行')
 })
 
-test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢弃、长期亲身经历记忆与自动选坐骑',async()=>{
-  const {api,calls,localStorage}=setup((cmd,{payload})=>{
+test('AI 逐单拍板：严格企鹅视野、预读与思考等待、全行为控制、全屏暂停与长期记忆',async()=>{
+  const replies=[
+    {act:'build',wish:'builder',buildOp:'new',buildTarget:'house',region:6,abyssPath:'defender',goal:'先把木屋建好再添养鸡鸭',thought:'材料充足，先盖木屋。'},
+    {act:'livestock',wish:'ranch',animalKind:'chicken',mountId:0,thought:'添养一只母鸡照料牧场。'},
+    {act:'tame',wish:'wander',animalKind:'horse',region:0,goal:'none',thought:'带点果子去寻访驯服野马。'},
+    {act:'build',wish:'builder',buildOp:'new',buildTarget:'barn',thought:'尝试建牛棚看看材料够不够。'}
+  ]
+  let planIdx=0
+  const {api,calls,localStorage,received,send}=setup(cmd=>{
     if(cmd!=='companion_chat')return
-    const idx=calls.filter(c=>c.args.action==='worldPlan').length
-    if(idx===1){
-      return {wish:'builder',focus:['build','wood'],region:6,buildFocus:'defense',ruinPolicy:'repair',abyssPath:'defender',thought:'先看看眼前情况再规划。'}
-    }
-    return {wish:'angler',focus:['fish','decorate'],region:0,thought:'想出去放松一会儿。'}
+    return replies[Math.min(planIdx++,replies.length-1)]
   })
   const w0=createWorld(777,now,mind)
-  w0.built.push('bridge','pier')
+  w0.clock={foreground:1,background:1,offline:1,paused:false,rate:1,realAt:now,dayStart:calendar(w0).day}
+  w0.built.push('bridge','pier','coop')
+  w0.bag.wood=40;w0.bag.stone=30;w0.bag.fruit=6
+  w0.animals={next:3,huntedAt:0,huntedCount:0,livestock:[],mount:1,tamed:[
+    {id:1,kind:'horse',name:'野马',nick:'追风',role:'mount',bond:50,at:now},
+    {id:2,kind:'fox',name:'赤狐',nick:'火尾',role:'pet',bond:68,at:now}
+  ]}
+  w0.friends[0]=4
+  w0.journal.unshift({at:now-60000,text:'刚收完一波草莓，香甜极了。',important:false})
   api.saveWorld('one',w0,localStorage)
   const life=api.worldLife()
   const input={doc,native:true,allowModel:true,provider:'deepseek'}
@@ -2224,29 +2236,101 @@ test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢�
   const payload1=planCalls()[0].args.payload
   assert.deepEqual(payload1.knownRegions,[0])
   assert.ok(payload1.unknownReachable>0)
+  assert.equal(payload1.canBalloon,true)
+  assert.equal(payload1.mounts.length,1)
+  assert.equal(payload1.companions.length,1)
+  assert.equal(payload1.companions[0].kind,'fox')
+  assert.equal(payload1.closeFriends,1)
+  assert.ok(payload1.knownPeople.length>=1&&typeof payload1.knownPeople[0].name==='string')
+  assert.equal(typeof payload1.vibe,'string')
+  assert.equal(typeof payload1.fedToday,'boolean')
+  assert.equal(typeof payload1.woodCutToday,'boolean')
+  assert.equal(typeof payload1.nearbyThirsty,'number')
+  assert.equal(typeof payload1.nearbyEmpty,'number')
+  assert.ok(payload1.recentLife.includes('刚收完一波草莓，香甜极了。'))
+  assert.ok(payload1.livestockKinds.includes('chicken'))
+  assert.ok(payload1.buildOptions.some(o=>o.op==='new'&&o.target==='house'))
+  const buildCats=new Set(payload1.buildOptions.map(o=>deps['./worldExpansion'].customBlueprints.find(bp=>bp.kind===o.target)?.category).filter(Boolean))
+  assert.ok(buildCats.size>=3)
   assert.equal(payload1.abyssStage,undefined)
   assert.equal(payload1.activeWars,undefined)
   assert.equal(payload1.seenNests,undefined)
 
   const saved1=api.loadWorld('one',localStorage).saved
-  assert.equal(saved1.aiPlan.wish,'builder')
-  assert.equal(saved1.aiPlan.stepsLeft,2)
-  assert.equal(saved1.aiPlan.region,undefined)
-  assert.equal(saved1.aiPlan.abyssPath,undefined)
-  assert.match(saved1.journal[0].text,/「思考」先看看眼前情况再规划/)
+  assert.equal(saved1.aiOrder.act,'build')
+  assert.equal(saved1.aiOrder.buildTarget,'house')
+  assert.equal(saved1.aiOrder.goal,'先把木屋建好再添养鸡鸭')
+  assert.equal(saved1.aiPlan.goal,'先把木屋建好再添养鸡鸭')
+  assert.equal(saved1.aiOrder.region,undefined)
+  assert.equal(saved1.aiOrder.abyssPath,undefined)
+  assert.match(saved1.journal[0].text,/「思考」材料充足，先盖木屋/)
 
   const t1=saved1.job.end+1000
   life.tick(input,t1)
   await Promise.resolve()
   const savedAfter1=api.loadWorld('one',localStorage).saved
-  assert.equal(savedAfter1.aiPlan.stepsLeft,1)
-  assert.equal(planCalls().length,1)
+  assert.equal(savedAfter1.job.act,'build')
+  assert.equal(savedAfter1.job.project,'house')
+  assert.equal(savedAfter1.job.thought,'材料充足，先盖木屋。')
+  assert.equal(planCalls().length,2)
+  assert.equal(planCalls()[1].args.payload.currentGoal,'先把木屋建好再添养鸡鸭')
+  assert.equal(savedAfter1.aiOrder.act,'livestock')
+  assert.equal(savedAfter1.aiPlan.goal,'先把木屋建好再添养鸡鸭')
 
   const t2=savedAfter1.job.end+1000
   life.tick(input,t2)
   await Promise.resolve()
-  assert.equal(planCalls().length,2)
+  const savedAfter2=api.loadWorld('one',localStorage).saved
+  assert.equal(savedAfter2.job.act,'feed')
+  assert.equal(savedAfter2.job.livestockKind,'chicken')
+  assert.equal(savedAfter2.animals.mount,undefined)
+  assert.equal(planCalls().length,3)
+  assert.equal(savedAfter2.aiPlan.goal,undefined)
+
+  const t3=savedAfter2.job.end+1000
+  life.tick(input,t3)
+  await Promise.resolve()
+  const savedAfter3=api.loadWorld('one',localStorage).saved
+  assert.ok(savedAfter3.animals.livestock.some(a=>a.kind==='chicken'))
+  assert.equal(savedAfter3.job.act,'forage')
+  assert.equal(savedAfter3.job.tameKind,'horse')
+  assert.equal(planCalls().length,4)
+
+  const t4=savedAfter3.job.end+1000
+  life.tick(input,t4)
+  await Promise.resolve()
+  const savedAfter4=api.loadWorld('one',localStorage).saved
+  assert.equal(savedAfter4.job.act,'rest')
+  assert.match(savedAfter4.job.thought,/还缺/)
+
+  send('watch')
+  const beforeFsTime=savedAfter4.time
+  const beforeFsCalls=planCalls().length
+  life.tick({...input,fullscreen:true},t4+120000)
+  assert.equal(received.at(-1).frozen,true)
+  assert.match(received.at(-1).model,/全屏/)
+  assert.equal(received.at(-1).world.time,beforeFsTime)
+  assert.equal(planCalls().length,beforeFsCalls)
+  life.tick({...input,fullscreen:false},t4+121000)
+  assert.ok(received.at(-1).world.time-beforeFsTime<=10000)
   life.close()
+
+  let resolveHold
+  const ctxHold=setup(cmd=>cmd==='companion_chat'?new Promise(r=>{resolveHold=r}):undefined)
+  const wHold=createWorld(555,now,mind)
+  wHold.clock={foreground:1,background:1,offline:1,paused:false,rate:1,realAt:now,dayStart:calendar(wHold).day}
+  ctxHold.api.saveWorld('one',wHold,ctxHold.localStorage)
+  const lifeHold=ctxHold.api.worldLife()
+  lifeHold.tick({doc,native:true,allowModel:true,provider:'ollama'},now)
+  lifeHold.tick({doc,native:true,allowModel:true,provider:'ollama'},wHold.job.end+1000)
+  const holding=ctxHold.api.loadWorld('one',ctxHold.localStorage).saved
+  assert.equal(holding.job.thought,engine.aiThinkingThought)
+  resolveHold({act:'fish',wish:'angler',thought:'想好了，去河边钓会儿鱼。'})
+  await new Promise(r=>setImmediate(r))
+  const resumed=ctxHold.api.loadWorld('one',ctxHold.localStorage).saved
+  assert.equal(resumed.job.act,'fish')
+  assert.equal(resumed.job.thought,'想好了，去河边钓会儿鱼。')
+  lifeHold.close()
 
   const exp=deps['./worldExpansion']
   const wMem=createWorld(888,now,mind)
@@ -2265,10 +2349,11 @@ test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢�
   assert.ok(chron.some(e=>e.kind==='home_destroyed'&&e.day===10&&e.weight===5))
   assert.ok(chron.some(e=>e.kind==='friend_lost'&&e.day===12&&e.weight===5))
   assert.ok(chron.some(e=>e.kind==='region_first'&&e.region===2))
-  resolveMem({wish:'builder',focus:['build','wood'],thought:'记住之前的经历，先把家园和防线做好。'})
+  resolveMem({act:'wood',wish:'builder',thought:'记住之前的经历，先把家园和防线做好。'})
   await new Promise(r=>setImmediate(r))
   const afterMem=ctx2.api.loadWorld('one',ctx2.localStorage).saved
   assert.equal(afterMem.aiPlan.wish,'builder')
+  assert.equal(afterMem.aiOrder.act,'wood')
   assert.ok(ctx2.api.parseWorld(JSON.stringify(afterMem)))
   life2.close()
 
@@ -2279,10 +2364,11 @@ test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢�
   const life3=ctx3.api.worldLife()
   life3.tick({doc,native:true,allowModel:true,provider:'ollama'},now)
   life3.tick({doc,native:true,allowModel:true,provider:'ollama'},now+4*dayLength)
-  resolveStale({wish:'ranch',focus:['feed'],thought:'过期计划'})
+  resolveStale({act:'feed',wish:'ranch',thought:'过期计划'})
   await new Promise(r=>setImmediate(r))
   const afterStale=ctx3.api.loadWorld('one',ctx3.localStorage).saved
   assert.equal(afterStale.aiPlan,undefined)
+  assert.equal(afterStale.aiOrder,undefined)
   life3.close()
 
   const animalMod=deps['./worldAnimals']
@@ -2300,8 +2386,14 @@ test('AI 深度大脑严格企鹅视野、无冷却每2步重规划、过期丢�
   assert.equal(wm.animals.mount,1)
 
   const bad=structuredClone(afterMem)
-  bad.aiPlan.thought='bad\nline'
+  bad.aiOrder.thought='bad\nline'
   assert.equal(ctx2.api.parseWorld(JSON.stringify(bad)),undefined)
+  const badAct=structuredClone(afterMem)
+  badAct.aiOrder.act='hack'
+  assert.equal(ctx2.api.parseWorld(JSON.stringify(badAct)),undefined)
+  const badGoal=structuredClone(afterMem)
+  badGoal.aiPlan.goal='bad\ngoal'
+  assert.equal(ctx2.api.parseWorld(JSON.stringify(badGoal)),undefined)
   const badChron=structuredClone(afterMem)
   badChron.chronicle=[{day:10,lastDay:5,kind:'home_destroyed',region:0,weight:5,count:1}]
   assert.equal(ctx2.api.parseWorld(JSON.stringify(badChron)),undefined)

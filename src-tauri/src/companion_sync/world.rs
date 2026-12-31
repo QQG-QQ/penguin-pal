@@ -722,6 +722,7 @@ fn valid_expansion(data: &Value) -> bool {
             || plan.get("buildFocus").is_some_and(|v| !matches!(v.as_str(), Some("home" | "farm" | "craft" | "trade" | "culture" | "defense" | "medical")))
             || plan.get("ruinPolicy").is_some_and(|v| !matches!(v.as_str(), Some("repair" | "repurpose" | "demolish")))
             || plan.get("abyssPath").is_some_and(|v| !matches!(v.as_str(), Some("ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat")))
+            || plan.get("goal").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48 && !s.contains('\r') && !s.contains('\n')))
             || plan["thought"].as_str().is_none_or(|t| t.encode_utf16().count() > 60 || t.contains('\r') || t.contains('\n'))
         {
             return false;
@@ -747,6 +748,40 @@ fn valid_expansion(data: &Value) -> bool {
             {
                 return false;
             }
+        }
+    }
+    if let Some(o) = data.get("aiOrder") {
+        let short_ok = |v: &Value, max: usize| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= max && !s.contains('\r') && !s.contains('\n'));
+        if !o.is_object()
+            || !o["day"].is_u64()
+            || o["at"].as_u64().is_none_or(|n| n >= 8_640_000_000_000_000)
+            || !matches!(o["act"].as_str(), Some("farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "tame" | "livestock" | "visit" | "trade" | "rest" | "sleep" | "decorate" | "event"))
+            || o.get("region").is_some_and(|v| v.as_u64().is_none_or(|n| n >= 12))
+            || o.get("exploreUnknown").is_some_and(|v| v != true)
+            || o.get("balloon").is_some_and(|v| v != true)
+            || o.get("buildOp").is_some_and(|v| !matches!(v.as_str(), Some("none" | "new" | "upgrade" | "repair" | "repurpose" | "demolish")))
+            || o.get("buildTarget").is_some_and(|v| !short_ok(v, 48))
+            || o.get("buildTo").is_some_and(|v| !short_ok(v, 48))
+            || o.get("animalKind").is_some_and(|v| !short_ok(v, 24))
+            || o.get("mountId").is_some_and(|v| !v.is_u64())
+            || o.get("eventId").is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
+            || o.get("eventResponse").is_some_and(|v| !matches!(v.as_str(), Some("观察" | "帮忙" | "调查" | "记录" | "社交" | "避险")))
+            || o.get("wish").is_some_and(|v| !matches!(v.as_str(), Some("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")))
+            || o.get("abyssPath").is_some_and(|v| !matches!(v.as_str(), Some("ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat")))
+            || o.get("goal").is_some_and(|v| !short_ok(v, 48))
+            || o["thought"].as_str().is_none_or(|t| t.encode_utf16().count() > 60 || t.contains('\r') || t.contains('\n'))
+        {
+            return false;
+        }
+    }
+    if let Some(tk) = job.get("tameKind") {
+        if job["act"] != "forage" || !tk.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 24) {
+            return false;
+        }
+    }
+    if let Some(lk) = job.get("livestockKind") {
+        if job["act"] != "feed" || !lk.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 24) {
+            return false;
         }
     }
     if let Some(cb) = job.get("customBuild") {

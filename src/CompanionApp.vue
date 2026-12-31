@@ -601,7 +601,7 @@ function worldTick(){
   const pet={mood:65,energy:80,hunger:0,affection:0,moodReason:'',moodAt:0,personality:state.value.preferences.personality}
   const local=doc??{schema:1,petId:'preview',revision:0,updatedAt:0,pet,memories:[],conversations:[],moodHistory:[]}
   const allowModel=!safeMode.value&&!fullscreen.value
-  world.tick({doc:local,view:syncView.value,native,provider:llmProvider.value,still:still.value,allowModel,allowWeather:!safeMode.value})
+  world.tick({doc:local,view:syncView.value,native,provider:llmProvider.value,still:still.value,allowModel,allowWeather:!safeMode.value,fullscreen:fullscreen.value})
 }
 async function openWorld(){
   try{

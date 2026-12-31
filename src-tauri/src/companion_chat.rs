@@ -989,6 +989,31 @@ fn chronicle_label(kind: &str) -> Option<&'static str> {
     }
 }
 
+fn animal_cn(kind: &str) -> Option<&'static str> {
+    match kind {
+        "horse" => Some("野马"), "deer" => Some("骡鹿"), "reindeer" => Some("驯鹿"),
+        "camel" => Some("双峰驼"), "goat" => Some("山羊"), "alpaca" => Some("羊驼"),
+        "yak" => Some("牦牛"), "fox" => Some("赤狐"), "arctic_fox" => Some("北极狐"),
+        "fennec" => Some("耳廓狐"), "cat" => Some("流浪猫"), "dog" => Some("田园犬"),
+        "hare" => Some("北极兔"), "squirrel" => Some("地松鼠"), "red_panda" => Some("小熊猫"),
+        "panda" => Some("大熊猫"), "otter" => Some("水獭"), "hedgehog" => Some("刺猬"),
+        "duck" => Some("鸭"), "owl" => Some("雪鸮"), "parrot" => Some("金刚鹦鹉"),
+        "seal" => Some("海豹"), "turtle" => Some("绿海龟"),
+        "chicken" => Some("母鸡"), "goose" => Some("大白鹅"), "cow" => Some("奶牛"),
+        "sheep" => Some("绵羊"), "pig" => Some("家猪"), "rabbit" => Some("家兔"),
+        _ => None,
+    }
+}
+
+fn safe_short_token(s: &str, max: usize) -> bool {
+    let trimmed = s.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= max
+        && !trimmed.chars().any(|c| c.is_control() || c == '\r' || c == '\n')
+        && !trimmed.to_ascii_lowercase().contains("http:")
+        && !trimmed.to_ascii_lowercase().contains("https:")
+}
+
 fn world_prompt(data: &Value) -> Result<String, String> {
     let personality = match data["personality"].as_str() {
         Some("quiet") => "安静",
@@ -1002,7 +1027,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
     let mood = number("mood")?;
     if mood > 100 { return Err("心情无效".into()); }
     let mut text = format!(
-        "你正生活在风屿大陆，只能依据自己当前身处位置、过往亲身经历、随身记忆、亲眼所见和听闻的有限信息决定接下来的生活（你并不知道未探明区域或未听说的远处动态）。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。",
+        "你正像一个真实的人一样生活在风屿大陆，有自己的作息、脾气、牵挂与兴致——晴天可以忙活、串门或远行，下雨或累了可以回家做顿热饭、躲屋里做手工、陪动物伙伴或单纯歇会儿看风景，过节或挂念朋友时也可以去看看大家，不必机械赶工。你只能依据自己当前身处位置、刚才发生的事、过往亲身经历、亲眼所见和听闻的有限信息亲自拍板下一步做什么（并不知道未探明区域或未听说的远处动态）。性格{personality}，心情{mood}/100，已建{}处，收获{}次，矿洞{}层，背包{}条鱼，交友{}次。",
         number("buildings")?, number("harvest")?, number("depth")?, number("fish")?, number("friends")?
     );
     if let Some(energy) = opt_num("energy", 100) {
@@ -1016,18 +1041,168 @@ fn world_prompt(data: &Value) -> Result<String, String> {
         let season = opt_num("season", 3).map(|i| seasons[i as usize]).unwrap_or("春");
         let sky = opt_num("sky", 5).map(|i| skies[i as usize]).unwrap_or("晴");
         let region = opt_num("region", 11).unwrap_or(0);
-        text.push_str(&format!(" 第{day}天 {season} {hour}时 {sky}，体力{energy}/100，身处{}({region})。", regions[region as usize]));
+        let period = match hour {
+            5..=8 => "清晨",
+            9..=11 => "上午",
+            12..=13 => "中午",
+            14..=17 => "午后",
+            18..=20 => "傍晚",
+            _ => "夜里",
+        };
+        text.push_str(&format!(" 第{day}天 {season} {period}{hour}时 {sky}，体力{energy}/100，身处{}({region})。", regions[region as usize]));
+        if let Some(vibe_cn) = data.get("vibe").and_then(Value::as_str).and_then(|v| match v {
+            "happy" => Some("心境轻快"),
+            "calm" => Some("心里平静踏实"),
+            "tired" => Some("略感疲惫想缓一缓"),
+            "social" => Some("有点想找人聊聊天"),
+            "low" => Some("情绪稍低落想散散心"),
+            _ => None,
+        }) {
+            text.push_str(&format!(" 此刻感受:{vibe_cn}。"));
+        }
+        if let Some(fest) = data.get("festival").and_then(Value::as_str).map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 24 && !s.contains('\n') && !s.contains('\r') && !s.to_ascii_lowercase().contains("http")) {
+            text.push_str(&format!(" 今日是{fest}。"));
+        }
+        if let Some(goal) = data.get("currentGoal").and_then(Value::as_str).map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 40 && !s.contains('\n') && !s.contains('\r') && !s.to_ascii_lowercase().contains("http")) {
+            text.push_str(&format!(" 心里记挂的小目标:「{goal}」。"));
+        }
+        if let Some(people) = data.get("knownPeople").and_then(Value::as_array) {
+            let items: Vec<String> = people.iter().take(3).filter_map(|p| {
+                let name = p.get("name").and_then(Value::as_str)?.trim();
+                let role = p.get("role").and_then(Value::as_str)?.trim();
+                if name.is_empty() || role.is_empty() || name.chars().count() > 12 || role.chars().count() > 12
+                    || name.contains('\n') || role.contains('\n') || name.to_ascii_lowercase().contains("http") {
+                    return None;
+                }
+                let bond = p.get("bond").and_then(Value::as_u64).filter(|n| *n <= 1000).unwrap_or(0);
+                let near = if p.get("nearby") == Some(&Value::Bool(true)) { "·在附近" } else { "" };
+                Some(format!("{name}({role}·好感{bond}{near})"))
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 熟识与身旁居民:[{}]。", items.join("，")));
+            }
+        } else {
+            let close_friends = opt_num("closeFriends", 100).unwrap_or(0);
+            let nearby_friends = opt_num("nearbyFriends", 100).unwrap_or(0);
+            if close_friends > 0 || nearby_friends > 0 {
+                text.push_str(&format!(" 熟识邻居{close_friends}位，附近可串门{nearby_friends}位。"));
+            }
+        }
         let wood = opt_num("wood", 1_000_000_000).unwrap_or(0);
         let stone = opt_num("stone", 1_000_000_000).unwrap_or(0);
         let ore = opt_num("ore", 1_000_000_000).unwrap_or(0);
         let iron = opt_num("iron", 1_000_000_000).unwrap_or(0);
         let fruit = opt_num("fruit", 1_000_000_000).unwrap_or(0);
+        let egg = opt_num("egg", 1_000_000_000).unwrap_or(0);
+        let milk = opt_num("milk", 1_000_000_000).unwrap_or(0);
         let coin = opt_num("coin", 1_000_000_000).unwrap_or(0);
         let nearby_plots = opt_num("nearbyPlots", 1_000_000_000).unwrap_or(0);
         let nearby_mature = opt_num("nearbyMature", 1_000_000_000).unwrap_or(0);
+        let nearby_thirsty = opt_num("nearbyThirsty", 1_000_000_000).unwrap_or(0);
+        let nearby_empty = opt_num("nearbyEmpty", 1_000_000_000).unwrap_or(0);
         let nearby_damaged = opt_num("nearbyDamaged", 1_000_000_000).unwrap_or(0);
         let custom_builds = opt_num("customBuilds", 1_000_000_000).unwrap_or(0);
-        text.push_str(&format!(" 随身物资:木{wood}/石{stone}/矿{ore}/铁{iron}/果蔬{fruit}/贝币{coin}，眼前耕地{nearby_plots}(成熟{nearby_mature})，扩建{custom_builds}处(眼前受损或废墟{nearby_damaged}处)。"));
+        text.push_str(&format!(" 随身物资:木{wood}/石{stone}/矿{ore}/铁{iron}/果蔬{fruit}/蛋{egg}/奶{milk}/贝币{coin}，眼前耕地{nearby_plots}(成熟{nearby_mature}/待浇水{nearby_thirsty}/空地{nearby_empty})，扩建{custom_builds}处(眼前受损或废墟{nearby_damaged}处)。"));
+        let pack_food = opt_num("packFood", 500).unwrap_or(0);
+        let pack_water = opt_num("packWater", 500).unwrap_or(0);
+        let fed_today = data.get("fedToday") == Some(&Value::Bool(true));
+        let wood_cut = data.get("woodCutToday") == Some(&Value::Bool(true));
+        if pack_food > 0 || pack_water > 0 || fed_today || wood_cut {
+            let mut notes = Vec::new();
+            if pack_food > 0 || pack_water > 0 { notes.push(format!("行囊干粮{pack_food}饮水{pack_water}")); }
+            if fed_today { notes.push("今日牧场已喂过".into()); }
+            if wood_cut { notes.push("本区林木今日刚采过".into()); }
+            text.push_str(&format!(" 贴身状态:{}。", notes.join("，")));
+        }
+        if let (Some(ra), Some(rc)) = (data.get("repeatAct").and_then(Value::as_str), opt_num("repeatCount", 20)) {
+            let act_cn = match ra {
+                "farm" => Some("打理菜园"), "fish" => Some("垂钓"), "mine" => Some("挖矿"),
+                "wood" => Some("伐木"), "forage" => Some("林间采集"), "build" => Some("建造"),
+                "cook" => Some("做饭"), "feed" => Some("照料牧场"), "craft" => Some("手工锻造"),
+                "explore" => Some("探索"), "visit" => Some("串门"), "trade" => Some("赶集"),
+                "rest" => Some("歇息"), "decorate" => Some("布置家园"), _ => None,
+            };
+            if let Some(cn) = act_cn {
+                if rc >= 2 {
+                    text.push_str(&format!(" 已连续{rc}次{cn}，若觉得乏了可自然换件事做。"));
+                }
+            }
+        }
+        if let Some(mounts) = data.get("mounts").and_then(Value::as_array) {
+            let list: Vec<String> = mounts.iter().take(8).filter_map(|m| {
+                let id = m.get("id").and_then(Value::as_u64)?;
+                let kind = m.get("kind").and_then(Value::as_str).and_then(animal_cn)?;
+                let active = m.get("active") == Some(&Value::Bool(true));
+                Some(format!("{id}:{kind}{}", if active { "(当前)" } else { "" }))
+            }).collect();
+            if !list.is_empty() {
+                text.push_str(&format!(" 已驯坐骑:[{}]。", list.join(",")));
+            }
+        }
+        if let Some(comps) = data.get("companions").and_then(Value::as_array) {
+            let list: Vec<String> = comps.iter().take(4).filter_map(|c| {
+                let kind = c.get("kind").and_then(Value::as_str).and_then(animal_cn)?;
+                let bond = c.get("bond").and_then(Value::as_u64).filter(|n| *n <= 100).unwrap_or(50);
+                Some(format!("{kind}(亲密{bond})"))
+            }).collect();
+            if !list.is_empty() {
+                text.push_str(&format!(" 身边动物伙伴:[{}]。", list.join(",")));
+            }
+        }
+        if let Some(recent) = data.get("recentLife").and_then(Value::as_array) {
+            let items: Vec<String> = recent.iter().take(4).filter_map(|v| {
+                let raw = v.as_str()?.trim();
+                let clean: String = raw.chars().filter(|c| *c != '\r' && *c != '\n').take(36).collect();
+                let lower = clean.to_ascii_lowercase();
+                if clean.is_empty() || lower.contains("http:") || lower.contains("https:") || lower.contains("sessdata") || lower.contains("bili_jct") {
+                    None
+                } else {
+                    Some(clean)
+                }
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 刚才刚经历:[{}]。", items.join("；")));
+            }
+        }
+        if let Some(lk) = data.get("livestockKinds").and_then(Value::as_array) {
+            let kinds: Vec<String> = lk.iter().take(8).filter_map(|v| {
+                let k = v.as_str()?;
+                Some(format!("{k}:{}", animal_cn(k)?))
+            }).collect();
+            if !kinds.is_empty() {
+                let cnt = opt_num("livestockCount", 10000).unwrap_or(0);
+                text.push_str(&format!(" 牧场家畜{cnt}只，可添养(需2果蔬):[{}]。", kinds.join(",")));
+            }
+        }
+        if let Some(wl) = data.get("localWildlife").and_then(Value::as_array) {
+            let kinds: Vec<String> = wl.iter().take(8).filter_map(|v| {
+                let k = v.as_str()?;
+                Some(format!("{k}:{}", animal_cn(k)?))
+            }).collect();
+            if !kinds.is_empty() {
+                text.push_str(&format!(" 附近可寻访驯服动物:[{}]。", kinds.join(",")));
+            }
+        }
+        if let Some(opts) = data.get("buildOptions").and_then(Value::as_array) {
+            let items: Vec<String> = opts.iter().take(8).filter_map(|o| {
+                let op = o.get("op").and_then(Value::as_str)?;
+                let op_cn = match op {
+                    "new" => "新建", "upgrade" => "扩建", "repair" => "修复",
+                    "repurpose" => "改建", "demolish" => "拆除", _ => return None,
+                };
+                let target = o.get("target").and_then(Value::as_str).filter(|s| safe_short_token(s, 24))?;
+                let w_cost = o.get("wood").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
+                let s_cost = o.get("stone").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
+                let i_cost = o.get("iron").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
+                let c_cost = o.get("coin").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
+                Some(format!("{op}({op_cn}) target={target} 耗木{w_cost}石{s_cost}铁{i_cost}币{c_cost}"))
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 建造候选:[{}]。", items.join("；")));
+            }
+        }
         if let Some(chron) = data.get("chronicle").and_then(Value::as_array) {
             let items: Vec<String> = chron.iter().take(10).filter_map(|m| {
                 let kind = m.get("kind").and_then(Value::as_str).and_then(chronicle_label)?;
@@ -1039,7 +1214,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 Some(format!("第{last_day}天(距今{ago}天)在{r}:{kind}{times}"))
             }).collect();
             if !items.is_empty() {
-                text.push_str(&format!(" 长期亲身经历记忆:[{}]。", items.join("；")));
+                text.push_str(&format!(" 背景经历(仅作参考，不必每次复述):[{}]。", items.join("；")));
             }
         }
         if let Some(known_list) = data.get("knownRegions").and_then(Value::as_array) {
@@ -1052,7 +1227,8 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             let unknown = opt_num("unknownReachable", 12).unwrap_or(0);
             if !list.is_empty() {
                 text.push_str(&format!(" 已知地区:[{}]", list.join(",")));
-                if unknown > 0 { text.push_str(&format!("，另有{unknown}处未探明方向可外出探索")); }
+                if unknown > 0 { text.push_str(&format!("，另有{unknown}处未探明方向(region=12可前往探索)")); }
+                if data.get("canBalloon") == Some(&Value::Bool(true)) { text.push_str("，可乘热气球远航(balloon=true)"); }
                 text.push('。');
             }
         }
@@ -1062,7 +1238,15 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 let phase = h.get("phase").and_then(Value::as_u64).filter(|n| *n < 7).map(|i| phases[i as usize]).unwrap_or("发生");
                 let r = h.get("region").and_then(Value::as_u64).filter(|n| *n < 13).map(|i| regions[i as usize]).unwrap_or("附近");
                 let via = h.get("via").and_then(Value::as_u64).filter(|n| *n < 7).map(|i| channels[i as usize]).unwrap_or("听说");
-                Some(format!("{via}:{r}{kind}({phase})"))
+                let id = h.get("id").and_then(Value::as_u64).filter(|n| *n > 0);
+                let opts: Vec<&str> = h.get("options").and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).filter(|s| matches!(*s, "观察" | "帮忙" | "调查" | "记录" | "社交" | "避险")).collect())
+                    .unwrap_or_default();
+                let suffix = match (id, opts.is_empty()) {
+                    (Some(eid), false) => format!(" #id={eid} 可选:{}", opts.join("/")),
+                    _ => String::new(),
+                };
+                Some(format!("{via}:{r}{kind}({phase}){suffix}"))
             }).collect();
             if !items.is_empty() {
                 text.push_str(&format!(" 近期见闻:[{}]。", items.join("；")));
@@ -1082,8 +1266,9 @@ fn world_prompt(data: &Value) -> Result<String, String> {
         let mats = opt_num("monsterMats", 10000).unwrap_or(0);
         let ruined = data.get("ranchDestroyed") == Some(&Value::Bool(true));
         let exiled = data.get("exiled") == Some(&Value::Bool(true));
-        if seen_nests > 0 || seen_monsters > 0 || seen_sieges > 0 || ruined || exiled || injury > 0 || fallen > 0 || data.get("abyssPath").is_some() {
-            text.push_str(&format!(" 亲历异常与战备:已见巢穴{seen_nests}(地表{seen_surface})，附近怪物族群{seen_monsters}，目击/近处围城{seen_sieges}，周边威胁{local_threat}，探渊/战备{missions}次，救援{rescued}次，驯养地底生物{tamed_m}只，怪物材料{mats}"));
+        let active_crisis = seen_nests > 0 || seen_monsters > 0 || seen_sieges > 0 || ruined || exiled || injury > 0 || fallen > 0;
+        if active_crisis {
+            text.push_str(&format!(" 眼前异常与战备:已见巢穴{seen_nests}(地表{seen_surface})，附近怪物族群{seen_monsters}，目击/近处围城{seen_sieges}，周边威胁{local_threat}，探渊/战备{missions}次，救援{rescued}次，驯养地底生物{tamed_m}只，怪物材料{mats}"));
             if let Some(hp) = opt_num("ranchIntegrity", 100) {
                 let def = opt_num("ranchDefense", 500).unwrap_or(0);
                 text.push_str(&format!("，家园耐久{hp}/100、防务{def}"));
@@ -1092,23 +1277,28 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             if injury > 0 { text.push_str(&format!("，负伤休养剩{injury}天")); }
             if fallen > 0 || grief > 0 { text.push_str(&format!("，熟识伙伴遇难{fallen}位(悲痛{grief}/100)")); }
             text.push('。');
+        } else if data.get("abyssPath").is_some() && (tamed_m > 0 || mats > 0) {
+            text.push_str(&format!(" 随身驯养地底生物{tamed_m}只，怪物材料{mats}。"));
         }
         if let Some(pw) = data.get("prevWish").and_then(Value::as_str)
             .filter(|w| matches!(*w, "garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) {
-            let prev_focus: Vec<&str> = data.get("prevFocus").and_then(Value::as_array)
-                .map(|arr| arr.iter().take(3).filter_map(Value::as_str)
-                    .filter(|a| matches!(*a, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate"))
-                    .collect())
-                .unwrap_or_default();
+            let prev_act = data.get("prevAct").and_then(Value::as_str)
+                .filter(|a| matches!(*a, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "tame" | "livestock" | "visit" | "trade" | "rest" | "sleep" | "decorate" | "event"));
             text.push_str(&format!(" 上轮打算:心愿{pw}"));
-            if !prev_focus.is_empty() { text.push_str(&format!("，优先[{}]", prev_focus.join(","))); }
+            if let Some(pa) = prev_act { text.push_str(&format!("，行动{pa}")); }
+            if let Some(pt) = data.get("prevThought").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let clean_pt: String = pt.chars().filter(|c| *c != '\r' && *c != '\n').take(48).collect();
+                if !clean_pt.is_empty() {
+                    text.push_str(&format!("，上次刚说过「{clean_pt}」"));
+                }
+            }
             text.push('。');
         } else if let Some(wish) = data.get("wish").and_then(Value::as_str)
             .filter(|w| matches!(*w, "garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) {
             text.push_str(&format!(" 当前心愿:{wish}。"));
         }
     }
-    text.push_str(" 请结合过往至今的长期亲身经历记忆、当前所见所闻与上轮打算，做出连贯且符合自身经历的自主决定，不要因时间推移而遗忘此前经历过的重大事件与现状。返回严格 JSON：reply 选总心愿(garden/angler/builder/wander/friends/ranch)；focus 选1~3项优先行动(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/visit/trade/rest/decorate)；region 只能从已知地区编号选择或填-1保持现状/探索未知；buildFocus 选auto/home/farm/craft/trade/culture/defense/medical；ruinPolicy 选auto/repair/repurpose/demolish；abyssPath 选auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat（若未感知到怪物威胁则选auto）；thought 用45字以内自然纯中文第一人称简述自己的想法与打算，不要夹杂英文术语，不要自称AI或桌宠。");
+    text.push_str(" 请亲自决定下一步具体做什么，顺着刚才的经历、心里记挂的小目标、眼前物资、天气时辰与兴致自然往下过日子；背景经历仅作心里有数，不要每次都挂在嘴边反复复述旧事（例如别反复念叨救援了几次或以前建过什么）。返回严格 JSON：act(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/tame/livestock/visit/trade/rest/sleep/decorate/event)；reply 选心愿(garden/angler/builder/wander/friends/ranch)；region 选已知地区编号0~11、12探索未知方向或-1留在原地；balloon 布尔(是否乘热气球)；buildOp(none/new/upgrade/repair/repurpose/demolish)；buildTarget 填建造候选中的 target 或 none；buildTo 改建目标建筑名或 none；animalKind 选驯兽或添养动物英文代号或 none；mountId 填已驯坐骑id、0步行或-1不变；eventId 填待回应见闻id或0；eventResponse(none/观察/帮忙/调查/记录/社交/避险)；abyssPath(auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat，未感知威胁选auto)；goal 用24字以内写下当前记挂的跨步小目标（可沿用或更新，达成或不想做时填none）；thought 用12~30字自然口语的第一人称自言自语写出眼前念头，像真人平时心里想的那样随性自然，不要写工作汇报，换个说法别和上次重复，不夹杂英文术语，不自称AI或桌宠。");
     Ok(text)
 }
 
@@ -1124,34 +1314,105 @@ fn default_focus_for_wish(wish: &str) -> Vec<&'static str> {
     }
 }
 
+fn default_wish_for_act(act: &str) -> &'static str {
+    match act {
+        "farm" | "cook" => "garden",
+        "fish" => "angler",
+        "build" | "wood" | "mine" | "craft" | "decorate" => "builder",
+        "feed" | "livestock" => "ranch",
+        "visit" | "trade" => "friends",
+        _ => "wander",
+    }
+}
+
 fn parse_world_plan(result: &Value) -> Result<Value, String> {
+    let act = result.get("act").and_then(Value::as_str).map(str::trim).filter(|a| matches!(
+        *a,
+        "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft"
+        | "explore" | "tame" | "livestock" | "visit" | "trade" | "rest" | "sleep" | "decorate" | "event"
+    ));
     let raw_wish = result["reply"].as_str().or_else(|| result["wish"].as_str()).map(str::trim);
     let wish = match raw_wish {
         Some(goal @ ("garden" | "angler" | "builder" | "wander" | "friends" | "ranch")) => goal,
-        _ => return Err("模型没有选出有效心愿".into()),
+        _ => match act {
+            Some(a) => default_wish_for_act(a),
+            None => return Err("模型没有选出有效心愿".into()),
+        },
     };
     let mut focus: Vec<String> = Vec::new();
     if let Some(arr) = result.get("focus").and_then(Value::as_array) {
         for item in arr {
-            if let Some(act) = item.as_str().map(str::trim) {
-                if matches!(act, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate")
-                    && !focus.iter().any(|x| x == act) {
-                    focus.push(act.to_string());
+            if let Some(a) = item.as_str().map(str::trim) {
+                if matches!(a, "farm" | "fish" | "mine" | "wood" | "forage" | "build" | "cook" | "feed" | "craft" | "explore" | "visit" | "trade" | "rest" | "decorate")
+                    && !focus.iter().any(|x| x == a) {
+                    focus.push(a.to_string());
                     if focus.len() == 3 { break; }
                 }
             }
         }
     }
     if focus.is_empty() {
-        focus = default_focus_for_wish(wish).into_iter().map(String::from).collect();
+        if let Some(a) = act {
+            let mapped = match a {
+                "tame" => "forage",
+                "livestock" => "feed",
+                "event" => "explore",
+                "sleep" => "rest",
+                other => other,
+            };
+            focus.push(mapped.to_string());
+        } else {
+            focus = default_focus_for_wish(wish).into_iter().map(String::from).collect();
+        }
     }
     let mut out = serde_json::Map::new();
     out.insert("reply".into(), json!(wish));
     out.insert("wish".into(), json!(wish));
     out.insert("focus".into(), json!(focus));
+    if let Some(a) = act {
+        out.insert("act".into(), json!(a));
+    }
     if let Some(r) = result.get("region").and_then(Value::as_i64) {
-        if (0..12).contains(&r) {
+        if (0..=12).contains(&r) {
             out.insert("region".into(), json!(r));
+        }
+    }
+    if result.get("balloon") == Some(&Value::Bool(true)) {
+        out.insert("balloon".into(), json!(true));
+    }
+    if let Some(op) = result.get("buildOp").and_then(Value::as_str).map(str::trim) {
+        if matches!(op, "new" | "upgrade" | "repair" | "repurpose" | "demolish") {
+            out.insert("buildOp".into(), json!(op));
+        }
+    }
+    if let Some(bt) = result.get("buildTarget").and_then(Value::as_str).map(str::trim) {
+        if bt != "none" && safe_short_token(bt, 48) {
+            out.insert("buildTarget".into(), json!(bt));
+        }
+    }
+    if let Some(to) = result.get("buildTo").and_then(Value::as_str).map(str::trim) {
+        if to != "none" && safe_short_token(to, 48) {
+            out.insert("buildTo".into(), json!(to));
+        }
+    }
+    if let Some(ak) = result.get("animalKind").and_then(Value::as_str).map(str::trim) {
+        if animal_cn(ak).is_some() {
+            out.insert("animalKind".into(), json!(ak));
+        }
+    }
+    if let Some(mid) = result.get("mountId").and_then(Value::as_i64) {
+        if mid >= 0 {
+            out.insert("mountId".into(), json!(mid));
+        }
+    }
+    if let Some(eid) = result.get("eventId").and_then(Value::as_u64) {
+        if eid >= 1 {
+            out.insert("eventId".into(), json!(eid));
+        }
+    }
+    if let Some(er) = result.get("eventResponse").and_then(Value::as_str).map(str::trim) {
+        if matches!(er, "观察" | "帮忙" | "调查" | "记录" | "社交" | "避险") {
+            out.insert("eventResponse".into(), json!(er));
         }
     }
     if let Some(bf) = result.get("buildFocus").and_then(Value::as_str).map(str::trim) {
@@ -1167,6 +1428,17 @@ fn parse_world_plan(result: &Value) -> Result<Value, String> {
     if let Some(ap) = result.get("abyssPath").and_then(Value::as_str).map(str::trim) {
         if matches!(ap, "ranch" | "adventurer" | "crafter" | "defender" | "tamer" | "refugee" | "diplomat") {
             out.insert("abyssPath".into(), json!(ap));
+        }
+    }
+    if let Some(raw_goal) = result.get("goal").and_then(Value::as_str) {
+        let cleaned: String = raw_goal.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        let trimmed = cleaned.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed == "none" || trimmed == "无" {
+            out.insert("goal".into(), json!("none"));
+        } else if !trimmed.is_empty() && !lower.contains("http:") && !lower.contains("https:") && !lower.contains("sessdata") && !lower.contains("bili_jct") {
+            let short: String = trimmed.chars().take(40).collect();
+            out.insert("goal".into(), json!(short));
         }
     }
     if let Some(raw_thought) = result.get("thought").and_then(Value::as_str) {
@@ -1503,48 +1775,112 @@ mod tests {
     }
     #[test]
     fn world_plan_prompt_and_parser_enforce_perception_and_whitelists() {
-        let game = json!({
+        let mut game = json!({
             "personality":"warm","mood":72,"buildings":5,"harvest":12,"depth":11,"fish":2,"friends":6,
             "energy":80,"day":18,"hour":9,"season":1,"sky":0,"region":0,
-            "knownRegions":[0,1],"unknownReachable":2,
-            "wood":12,"stone":8,"ore":4,"iron":2,"fruit":6,"coin":30,
+            "knownRegions":[0,1],"unknownReachable":2,"canBalloon":true,
+            "wood":12,"stone":8,"ore":4,"iron":2,"fruit":6,"egg":3,"milk":2,"coin":30,
             "nearbyPlots":12,"nearbyMature":3,"nearbyDamaged":1,"customBuilds":2,
-            "chronicle":[
-                {"day":8,"lastDay":8,"kind":"home_destroyed","region":0,"weight":5,"count":1},
-                {"day":12,"lastDay":15,"kind":"friend_lost","region":0,"weight":5,"count":2},
-                {"day":1,"lastDay":1,"kind":"UNTRUSTED_TAG","region":0,"weight":5,"count":1}
-            ],
-            "heard":[{"kind":"storm","phase":1,"region":1,"via":2,"trust":96}],
-            "seenNests":1,"seenSurfaceNests":1,"seenMonsters":2,"seenSieges":0,"localThreat":50,
-            "ranchIntegrity":30,"ranchDefense":18,"ranchDestroyed":true,"grief":40,"fallenFriends":1,
-            "prevWish":"builder","prevFocus":["wood","build","bad_act"],
-            "abyssStage":"warfare","activeWars":9
+            "mounts":[{"id":1,"kind":"horse","active":true}],
+            "livestockCount":4,"livestockKinds":["chicken","cow"],
+            "localWildlife":["fox","horse"],
+            "buildOptions":[{"op":"repair","target":"c1","wood":3,"stone":2,"iron":0,"coin":0}]
         });
+        let extra = game.as_object_mut().unwrap();
+        extra.insert("chronicle".into(), json!([
+            {"day":8,"lastDay":8,"kind":"home_destroyed","region":0,"weight":5,"count":1},
+            {"day":12,"lastDay":15,"kind":"friend_lost","region":0,"weight":5,"count":2},
+            {"day":1,"lastDay":1,"kind":"UNTRUSTED_TAG","region":0,"weight":5,"count":1}
+        ]));
+        extra.insert("heard".into(), json!([{"kind":"storm","phase":1,"region":1,"via":2,"trust":96,"id":7,"options":["观察","避险"]}]));
+        for (k, v) in [
+            ("seenNests", json!(1)), ("seenSurfaceNests", json!(1)), ("seenMonsters", json!(2)),
+            ("seenSieges", json!(0)), ("localThreat", json!(50)), ("ranchIntegrity", json!(30)),
+            ("ranchDefense", json!(18)), ("ranchDestroyed", json!(true)), ("grief", json!(40)),
+            ("fallenFriends", json!(1)), ("prevWish", json!("builder")), ("prevAct", json!("build")),
+            ("prevThought", json!("先把漏雨的木棚修补好。")),
+            ("currentGoal", json!("凑够木材和石头盖座阁楼")),
+            ("vibe", json!("social")),
+            ("fedToday", json!(true)),
+            ("woodCutToday", json!(true)),
+            ("packFood", json!(4)),
+            ("packWater", json!(6)),
+            ("nearbyThirsty", json!(2)),
+            ("nearbyEmpty", json!(1)),
+            ("repeatAct", json!("wood")),
+            ("repeatCount", json!(3)),
+            ("knownPeople", json!([{"name":"阿松","role":"木匠","bond":5,"nearby":true}])),
+            ("festival", json!("中秋节")),
+            ("closeFriends", json!(2)),
+            ("nearbyFriends", json!(1)),
+            ("companions", json!([{"kind":"fox","bond":72}])),
+            ("recentLife", json!(["终于建好了商队驿站！","https://bad.example/leak"])),
+            ("prevFocus", json!(["wood","build","bad_act"])), ("abyssStage", json!("warfare")), ("activeWars", json!(9)),
+        ] { extra.insert(k.into(), v); }
         let prompt = world_prompt(&game).unwrap();
         assert!(prompt.contains("第8天(距今10天)在溪谷家园:牧场防线被摧毁"));
         assert!(prompt.contains("第15天(距今3天)在溪谷家园:熟识伙伴遇难离世(共2次)"));
-        assert!(prompt.contains("告示:榆灯镇强降雨"));
-        assert!(prompt.contains("上轮打算:心愿builder"));
+        assert!(prompt.contains("告示:榆灯镇强降雨(发生) #id=7 可选:观察/避险"));
+        assert!(prompt.contains("已驯坐骑:[1:野马(当前)]"));
+        assert!(prompt.contains("可添养(需2果蔬):[chicken:母鸡,cow:奶牛]"));
+        assert!(prompt.contains("附近可寻访驯服动物:[fox:赤狐,horse:野马]"));
+        assert!(prompt.contains("建造候选:[repair(修复) target=c1 耗木3石2铁0币0]"));
+        assert!(prompt.contains("可乘热气球远航(balloon=true)"));
+        assert!(prompt.contains("上轮打算:心愿builder，行动build，上次刚说过「先把漏雨的木棚修补好。」"));
+        assert!(prompt.contains("此刻感受:有点想找人聊聊天。"));
+        assert!(prompt.contains("今日是中秋节。"));
+        assert!(prompt.contains("心里记挂的小目标:「凑够木材和石头盖座阁楼」。"));
+        assert!(prompt.contains("熟识与身旁居民:[阿松(木匠·好感5·在附近)]。"));
+        assert!(prompt.contains("成熟3/待浇水2/空地1"));
+        assert!(prompt.contains("今日牧场已喂过，本区林木今日刚采过"));
+        assert!(prompt.contains("已连续3次伐木"));
+        assert!(prompt.contains("身边动物伙伴:[赤狐(亲密72)]"));
+        assert!(prompt.contains("刚才刚经历:[终于建好了商队驿站！]"));
+        assert!(!prompt.contains("bad.example"));
+        assert!(prompt.contains("不要每次都挂在嘴边反复复述旧事"));
         assert!(!prompt.contains("UNTRUSTED_TAG") && !prompt.contains("战争期"));
 
         let parsed = parse_world_plan(&json!({
+            "act":"build",
             "reply":"builder",
             "focus":["wood","build","invalid","wood","mine","fish"],
-            "region":1,
+            "region":12,
+            "balloon":true,
+            "buildOp":"repair",
+            "buildTarget":"c1",
+            "buildTo":"none",
+            "animalKind":"horse",
+            "mountId":1,
+            "eventId":7,
+            "eventResponse":"避险",
             "buildFocus":"defense",
             "ruinPolicy":"repair",
             "abyssPath":"ranch",
             "thought":"先把家园修好再说\nhttps://bad.example"
         })).unwrap();
+        assert_eq!(parsed["act"], "build");
         assert_eq!(parsed["wish"], "builder");
         assert_eq!(parsed["focus"], json!(["wood","build","mine"]));
-        assert_eq!(parsed["region"], 1);
+        assert_eq!(parsed["region"], 12);
+        assert_eq!(parsed["balloon"], true);
+        assert_eq!(parsed["buildOp"], "repair");
+        assert_eq!(parsed["buildTarget"], "c1");
+        assert!(parsed.get("buildTo").is_none());
+        assert_eq!(parsed["animalKind"], "horse");
+        assert_eq!(parsed["mountId"], 1);
+        assert_eq!(parsed["eventId"], 7);
+        assert_eq!(parsed["eventResponse"], "避险");
         assert_eq!(parsed["buildFocus"], "defense");
         assert!(parsed.get("thought").is_none());
 
-        let clean = parse_world_plan(&json!({"reply":"ranch","thought":"家园刚受创，先备料加固防线。"})).unwrap();
-        assert_eq!(clean["focus"], json!(["feed","farm"]));
-        assert_eq!(clean["thought"], "家园刚受创，先备料加固防线。");
+        let clean = parse_world_plan(&json!({"act":"tame","animalKind":"fox","mountId":0,"goal":"在林边结交一只赤狐伙伴","thought":"想去林边寻访一只赤狐作伴。"})).unwrap();
+        assert_eq!(clean["act"], "tame");
+        assert_eq!(clean["wish"], "wander");
+        assert_eq!(clean["focus"], json!(["forage"]));
+        assert_eq!(clean["animalKind"], "fox");
+        assert_eq!(clean["mountId"], 0);
+        assert_eq!(clean["goal"], "在林边结交一只赤狐伙伴");
+        assert_eq!(clean["thought"], "想去林边寻访一只赤狐作伴。");
     }
     #[test]
     fn automatic_learning_thresholds_and_restart() {

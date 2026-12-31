@@ -572,9 +572,10 @@ onBeforeUnmount(()=>{
         <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
         <p>{{world.job.thought}}</p>
         <span><Star :size="14" fill="currentColor"/>今日心愿　{{wishes[world.wish]}}</span>
-        <small v-if="world.aiPlan" class="plan">
-          <b>AI 思路</b> · {{world.aiPlan.thought||world.aiPlan.focus.map(a=>actions[a]).join(' / ')}}
-          （优先：{{world.aiPlan.focus.map(a=>actions[a]).join('、')}}<template v-if="world.aiPlan.region!==undefined"> · 目标{{regions[world.aiPlan.region]?.name}}</template>）
+        <small v-if="world.aiOrder||world.aiPlan" class="plan">
+          <template v-if="world.aiPlan?.goal"><b>记挂目标</b> · {{world.aiPlan.goal}}<br/></template>
+          <b>{{world.aiOrder?'下一步打算':'AI 思路'}}</b> · {{world.aiOrder?.thought||world.aiPlan?.thought||''}}
+          <template v-if="world.aiOrder">（{{world.aiOrder.act==='tame'?'寻访驯兽':world.aiOrder.act==='livestock'?'添养家畜':world.aiOrder.act==='event'?'回应见闻':actions[world.aiOrder.act]}}<template v-if="world.aiOrder.region!==undefined"> · {{regions[world.aiOrder.region]?.name}}</template><template v-else-if="world.aiOrder.exploreUnknown"> · 探索未知方向</template><template v-else-if="world.aiOrder.balloon"> · 热气球远航</template>）</template>
         </small>
       </section>
       <nav><button v-for="(t,i) in tabs" :key="t.title" :aria-pressed="tab===i" :class="{selected:tab===i}" @click="tab=i"><component :is="t.icon" :size="16"/>{{t.title}}</button></nav>

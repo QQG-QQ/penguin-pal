@@ -173,26 +173,43 @@ function requireTranscript(request){
 }
 function worldInput(request){
   return {
-    system:'你正生活在风屿大陆，只基于自己身处位置、长期亲身经历、上一轮打算、亲眼所见与听闻的有限信息做出连贯的下一步决定，不假设未探明区域或未听说的远处局势，也不遗忘亲历过的重大事件；仅返回符合结构的 JSON 对象，不使用任何工具。',
+    system:'你正生活在风屿大陆，只基于自己身处位置、长期亲身经历、上一轮打算、亲眼所见与听闻的有限信息亲自决定下一步具体行动，不假设未探明区域或未听说的远处局势，也不遗忘亲历过的重大事件；仅返回符合结构的 JSON 对象，不使用任何工具。',
     input:request.prompt,
     schema:object({
+      act:{...string,enum:['farm','fish','mine','wood','forage','build','cook','feed','craft','explore','tame','livestock','visit','trade','rest','sleep','decorate','event']},
       reply:{...string,enum:['garden','angler','builder','wander','friends','ranch']},
-      focus:{type:'array',items:{...string,enum:['farm','fish','mine','wood','forage','build','cook','feed','craft','explore','visit','trade','rest','decorate']}},
       region:{type:'integer'},
-      buildFocus:{...string,enum:['auto','home','farm','craft','trade','culture','defense','medical']},
-      ruinPolicy:{...string,enum:['auto','repair','repurpose','demolish']},
+      balloon:{type:'boolean'},
+      buildOp:{...string,enum:['none','new','upgrade','repair','repurpose','demolish']},
+      buildTarget:string,
+      buildTo:string,
+      animalKind:string,
+      mountId:{type:'integer'},
+      eventId:{type:'integer'},
+      eventResponse:{...string,enum:['none','观察','帮忙','调查','记录','社交','避险']},
       abyssPath:{...string,enum:['auto','ranch','adventurer','crafter','defender','tamer','refugee','diplomat']},
+      goal:string,
       thought:string
     })
   }
 }
 function worldOutput(output){
   const out={reply:output?.reply}
+  if(typeof output?.act==='string')out.act=output.act
   if(Array.isArray(output?.focus))out.focus=output.focus
   if(Number.isInteger(output?.region))out.region=output.region
+  if(typeof output?.balloon==='boolean')out.balloon=output.balloon
+  if(typeof output?.buildOp==='string')out.buildOp=output.buildOp
+  if(typeof output?.buildTarget==='string')out.buildTarget=output.buildTarget
+  if(typeof output?.buildTo==='string')out.buildTo=output.buildTo
+  if(typeof output?.animalKind==='string')out.animalKind=output.animalKind
+  if(Number.isInteger(output?.mountId))out.mountId=output.mountId
+  if(Number.isInteger(output?.eventId))out.eventId=output.eventId
+  if(typeof output?.eventResponse==='string')out.eventResponse=output.eventResponse
   if(typeof output?.buildFocus==='string')out.buildFocus=output.buildFocus
   if(typeof output?.ruinPolicy==='string')out.ruinPolicy=output.ruinPolicy
   if(typeof output?.abyssPath==='string')out.abyssPath=output.abyssPath
+  if(typeof output?.goal==='string')out.goal=output.goal
   if(typeof output?.thought==='string')out.thought=output.thought
   return out
 }
@@ -360,7 +377,7 @@ async function deepseek(request,instruction,extra,transcript){
       const sourceText=/(原话|quote|依据)/i.test(lastError)?'\n各条 source 原文（quote 必须逐字复制其中连续片段）：'+sources.map(x=>x.id+' => '+String(x.text??x.content??'').slice(0,200)).join('\n'):''
       messages.push({role:'user',content:'上一次输出没有通过校验：'+(lastError||'格式不符合要求')+'。上一次输出片段：'+last.slice(0,600)+sourceText+'\n请只返回符合要求的单个 JSON 对象，quote 必须逐字复制原话；输出要精简。'})
     }
-    const body={model,temperature:attempt?0.1:0.4,max_tokens:request.action==='worldPlan'?320:budget,response_format:{type:'json_object'},messages}
+    const body={model,temperature:attempt?0.1:0.4,max_tokens:request.action==='worldPlan'?360:budget,response_format:{type:'json_object'},messages}
     let response
     for(let attemptHttp=0;;attemptHttp++){
       response=await fetch(base+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key},body:JSON.stringify(body),signal:AbortSignal.timeout(120000)})
@@ -426,7 +443,7 @@ async function ollama(request,instruction,extra){
     const {system,input,schema}=worldInput(request)
     const messages=[{role:'user',content:system+'\n'+input}]
     const res=await localRequest(baseUrl+'/api/chat',{model,messages,stream:false,think:false,
-      format:schema,keep_alive:keepAlive,options:{num_predict:220,num_ctx:Math.min(policy.models?.[model]?.window||4096,4096)}},60000,request.provider)
+      format:schema,keep_alive:keepAlive,options:{num_predict:260,num_ctx:Math.min(policy.models?.[model]?.window||4096,4096)}},60000,request.provider)
     if(!res.ok)throw Error('本机模型规划不可用')
     const result=await res.json()
     request.meter?.(result)

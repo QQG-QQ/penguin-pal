@@ -39,12 +39,12 @@ export interface AnimalBook {
 const huntCooldown=2*dayLength
 const adultDays=7
 
-const validTamedKinds=new Set<TamedKind>([
+export const validTamedKinds=new Set<TamedKind>([
   'horse','deer','reindeer','camel','goat','alpaca','yak',
   'fox','arctic_fox','fennec','cat','dog','hare','squirrel','red_panda',
   'panda','otter','hedgehog','duck','owl','parrot','seal','turtle'
 ])
-const validLivestockKinds=new Set<LivestockKind>([
+export const validLivestockKinds=new Set<LivestockKind>([
   'chicken','duck','goose','cow','sheep','goat','pig','rabbit'
 ])
 
@@ -234,8 +234,70 @@ export function hatchChick(w:World){
   addLivestock(w,kind,false)
 }
 
+export function availableLivestockKinds(w:Pick<World,'built'>):LivestockKind[]{
+  const list:LivestockKind[]=[]
+  if(w.built.includes('coop'))list.push('chicken','duck','rabbit')
+  if(w.built.includes('barn'))list.push('cow','sheep','goat','pig')
+  if(w.built.includes('mill'))list.push('goose')
+  return [...new Set(list)]
+}
+
+export function regionalWildlifeKinds(region:number):TamedKind[]{
+  return tameCatalog.filter(c=>c.regions.includes(region)).map(c=>c.kind)
+}
+
+export function raiseLivestockByAi(w:World,preferred?:string):string{
+  const pool=availableLivestockKinds(w)
+  if(!pool.length)return '还没有建好鸡舍或牛棚，暂时没法添养家禽家畜。'
+  const kind=(preferred&&pool.includes(preferred as LivestockKind)?preferred:pool[0]) as LivestockKind
+  const labels:Record<LivestockKind,string>={
+    chicken:'母鸡',duck:'水鸭',goose:'大白鹅',cow:'奶牛',
+    sheep:'绵羊',goat:'奶山羊',pig:'家猪',rabbit:'家兔'
+  }
+  if(w.bag.fruit<2)return `想给牧场添养一只${labels[kind]}，但还缺 ${2-w.bag.fruit} 份果蔬作口粮。`
+  w.bag.fruit-=2
+  addLivestock(w,kind,false)
+  const added=w.animals!.livestock[w.animals!.livestock.length-1]
+  return `给牧场添养了一只新的${labels[kind]}「${added.name}」！`
+}
+
+export function attemptTargetedTame(w:World,p:number,preferred?:string):string{
+  const book=ensureAnimals(w)
+  const region=regionOf(p)
+  const regional=tameCatalog.filter(c=>c.regions.includes(region))
+  const chosen=(preferred?tameCatalog.find(c=>c.kind===preferred&&c.regions.includes(region)):undefined)
+    ??regional.find(c=>!book.tamed.some(t=>t.kind===c.kind))
+    ??regional[0]
+  if(!chosen)return '这一带没找到可以亲近的野生动物。'
+  const baitLabel=chosen.bait==='fish'?'鲜鱼':'果蔬'
+  if(w.bag[chosen.bait]<1)return `想寻访并驯服${chosen.name}，但身上没带${baitLabel}。`
+  w.bag[chosen.bait]--
+  const fresh=!book.tamed.some(t=>t.kind===chosen.kind)
+  const draw=noise(w.seed+Math.floor(w.time/60000),p*29+book.tamed.length*7)
+  if(draw>(fresh?.72:.45)){
+    return `发现了${chosen.name}的踪迹并递上了${baitLabel}，它还有些警惕，下次再来试试。`
+  }
+  const usedNicks=new Set(book.tamed.map(t=>t.nick))
+  const nick=chosen.nicks.find(n=>!usedNicks.has(n))??(chosen.nicks[book.next%chosen.nicks.length]+'#'+book.next)
+  const entry:TamedAnimal={
+    id:book.next++,
+    kind:chosen.kind,
+    name:chosen.name,
+    nick,
+    role:chosen.role,
+    bond:35,
+    at:w.time
+  }
+  book.tamed.push(entry)
+  if(entry.role==='mount'&&book.mount===undefined)book.mount=entry.id
+  if(w.wild&&!w.wild.includes(entry.name))w.wild.push(entry.name)
+  return entry.role==='mount'
+    ?`专门带着${baitLabel}寻访结识了一只温和的${entry.name}，取名「${nick}」，成了我的新坐骑！`
+    :`专门带着${baitLabel}投喂并结识了一只${entry.name}，取名「${nick}」，它决定跟着我一起生活！`
+}
+
 export function feedRanchAnimals(w:World){
-  stockRanch(w)
+  if(!w.aiPlan&&!w.aiOrder)stockRanch(w)
   const book=ensureAnimals(w)
   let eggs=0,milk=0,woolCoin=0
   for(const a of book.livestock){

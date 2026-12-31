@@ -1221,6 +1221,7 @@ def validate_world(data, previous):
                 or "buildFocus" in p and p["buildFocus"] not in ("home", "farm", "craft", "trade", "culture", "defense", "medical")
                 or "ruinPolicy" in p and p["ruinPolicy"] not in ("repair", "repurpose", "demolish")
                 or "abyssPath" in p and p["abyssPath"] not in ("ranch", "adventurer", "crafter", "defender", "tamer", "refugee", "diplomat")
+                or "goal" in p and (not isinstance(p["goal"], str) or not 0 < len(p["goal"].encode("utf-16-le")) <= 96 or "\r" in p["goal"] or "\n" in p["goal"])
                 or not isinstance(p.get("thought"), str) or len(p["thought"].encode("utf-16-le")) > 120
                 or "\r" in p["thought"] or "\n" in p["thought"]):
             raise ValueError("invalid ai plan")
@@ -1242,7 +1243,36 @@ def validate_world(data, previous):
                     or type(m.get("weight")) is not int or not 1 <= m["weight"] <= 5
                     or type(m.get("count")) is not int or not 1 <= m["count"] <= 9999):
                 raise ValueError("invalid chronicle entry")
+    if "aiOrder" in data:
+        o = data["aiOrder"]
+        valid_acts = {"farm", "fish", "mine", "wood", "forage", "build", "cook", "feed", "craft", "explore", "tame", "livestock", "visit", "trade", "rest", "sleep", "decorate", "event"}
+        def short_ok(v, max_u16):
+            return isinstance(v, str) and 0 < len(v.encode("utf-16-le")) <= max_u16 and "\r" not in v and "\n" not in v
+        if (not isinstance(o, dict)
+                or type(o.get("day")) is not int or o["day"] < 0
+                or type(o.get("at")) is not int or not 0 <= o["at"] < 8640000000000000
+                or o.get("act") not in valid_acts
+                or "region" in o and (type(o["region"]) is not int or not 0 <= o["region"] < 12)
+                or "exploreUnknown" in o and o["exploreUnknown"] is not True
+                or "balloon" in o and o["balloon"] is not True
+                or "buildOp" in o and o["buildOp"] not in ("none", "new", "upgrade", "repair", "repurpose", "demolish")
+                or "buildTarget" in o and not short_ok(o["buildTarget"], 96)
+                or "buildTo" in o and not short_ok(o["buildTo"], 96)
+                or "animalKind" in o and not short_ok(o["animalKind"], 48)
+                or "mountId" in o and (type(o["mountId"]) is not int or o["mountId"] < 0)
+                or "eventId" in o and (type(o["eventId"]) is not int or o["eventId"] < 1)
+                or "eventResponse" in o and o["eventResponse"] not in ("观察", "帮忙", "调查", "记录", "社交", "避险")
+                or "wish" in o and o["wish"] not in ("garden", "angler", "builder", "wander", "friends", "ranch")
+                or "abyssPath" in o and o["abyssPath"] not in ("ranch", "adventurer", "crafter", "defender", "tamer", "refugee", "diplomat")
+                or "goal" in o and not short_ok(o["goal"], 96)
+                or not isinstance(o.get("thought"), str) or len(o["thought"].encode("utf-16-le")) > 120
+                or "\r" in o["thought"] or "\n" in o["thought"]):
+            raise ValueError("invalid ai order")
     job = data["job"]
+    if "tameKind" in job and (job.get("act") != "forage" or not isinstance(job["tameKind"], str) or not 0 < len(job["tameKind"].encode("utf-16-le")) <= 48):
+        raise ValueError("invalid tame job")
+    if "livestockKind" in job and (job.get("act") != "feed" or not isinstance(job["livestockKind"], str) or not 0 < len(job["livestockKind"].encode("utf-16-le")) <= 48):
+        raise ValueError("invalid livestock job")
     if "customTile" in job and (job.get("act") != "farm" or type(job["customTile"]) is not int or not 0 <= job["customTile"] < 196608):
         raise ValueError("invalid custom farm job")
     if "customBuild" in job:

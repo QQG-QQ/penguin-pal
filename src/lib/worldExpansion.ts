@@ -113,6 +113,60 @@ export function validChronicle(list:unknown):boolean{
   return true
 }
 
+export const aiOrderActions=[
+  'farm','fish','mine','wood','forage','build','cook','feed','craft',
+  'explore','tame','livestock','visit','trade','rest','sleep','decorate','event'
+] as const
+export type AiOrderAction=typeof aiOrderActions[number]
+export const aiBuildOps=['none','new','upgrade','repair','repurpose','demolish'] as const
+export type AiBuildOp=typeof aiBuildOps[number]
+export const aiEventResponses=['观察','帮忙','调查','记录','社交','避险'] as const
+export type AiEventResponse=typeof aiEventResponses[number]
+
+export interface WorldAiOrder {
+  day:number
+  at:number
+  act:AiOrderAction
+  region?:number
+  exploreUnknown?:true
+  balloon?:true
+  buildOp?:AiBuildOp
+  buildTarget?:string
+  buildTo?:string
+  animalKind?:string
+  mountId?:number
+  eventId?:number
+  eventResponse?:AiEventResponse
+  wish?:Wish
+  abyssPath?:BrainAbyssPath
+  goal?:string
+  thought:string
+}
+
+export function validAiOrder(value:unknown):value is WorldAiOrder{
+  if(!value||typeof value!=='object'||Array.isArray(value))return false
+  const o=value as Record<string,unknown>
+  const int=(v:unknown,lo=0,hi=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
+  const shortStr=(v:unknown,max=48)=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\r\n]/.test(v)
+  if(!int(o.day)||!int(o.at,0,8640000000000000-1))return false
+  if(typeof o.act!=='string'||!(aiOrderActions as readonly string[]).includes(o.act))return false
+  if(o.region!==undefined&&!int(o.region,0,regions.length-1))return false
+  if(o.exploreUnknown!==undefined&&o.exploreUnknown!==true)return false
+  if(o.balloon!==undefined&&o.balloon!==true)return false
+  if(o.buildOp!==undefined&&(typeof o.buildOp!=='string'||!(aiBuildOps as readonly string[]).includes(o.buildOp)))return false
+  if(o.buildTarget!==undefined&&!shortStr(o.buildTarget,48))return false
+  if(o.buildTo!==undefined&&!shortStr(o.buildTo,48))return false
+  if(o.animalKind!==undefined&&!shortStr(o.animalKind,24))return false
+  if(o.mountId!==undefined&&!int(o.mountId,0))return false
+  if(o.eventId!==undefined&&!int(o.eventId,1))return false
+  if(o.eventResponse!==undefined&&(typeof o.eventResponse!=='string'||!(aiEventResponses as readonly string[]).includes(o.eventResponse)))return false
+  if(o.wish!==undefined&&(typeof o.wish!=='string'||!(brainWishes as readonly string[]).includes(o.wish)))return false
+  if(o.abyssPath!==undefined&&(typeof o.abyssPath!=='string'||!(brainAbyssPaths as readonly string[]).includes(o.abyssPath)))return false
+  if(o.goal!==undefined&&!shortStr(o.goal,48))return false
+  if(typeof o.thought!=='string'||o.thought.length>60||/[\r\n]/.test(o.thought))return false
+  return true
+}
+
 export interface WorldBrainPlan {
   day:number
   at:number
@@ -122,6 +176,7 @@ export interface WorldBrainPlan {
   buildFocus?:BuildCategory
   ruinPolicy?:BrainRuinPolicy
   abyssPath?:BrainAbyssPath
+  goal?:string
   thought:string
   stepsLeft:number
 }
@@ -138,6 +193,7 @@ export function validAiPlan(value:unknown):value is WorldBrainPlan{
   if(p.buildFocus!==undefined&&(typeof p.buildFocus!=='string'||!(brainCategories as readonly string[]).includes(p.buildFocus)))return false
   if(p.ruinPolicy!==undefined&&(typeof p.ruinPolicy!=='string'||!(brainRuinPolicies as readonly string[]).includes(p.ruinPolicy)))return false
   if(p.abyssPath!==undefined&&(typeof p.abyssPath!=='string'||!(brainAbyssPaths as readonly string[]).includes(p.abyssPath)))return false
+  if(p.goal!==undefined&&(typeof p.goal!=='string'||!p.goal.length||p.goal.length>48||/[\r\n]/.test(p.goal)))return false
   if(typeof p.thought!=='string'||p.thought.length>60||/[\r\n]/.test(p.thought))return false
   return true
 }
@@ -518,8 +574,9 @@ export function demolishCustomBuild(w:World,id:number):CustomBuild|undefined{
   return removed
 }
 
-export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landmarkMods'|'built'|'job'|'aiPlan'|'chronicle'>):boolean{
+export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landmarkMods'|'built'|'job'|'aiPlan'|'aiOrder'|'chronicle'>):boolean{
   if(w.aiPlan!==undefined&&!validAiPlan(w.aiPlan))return false
+  if(w.aiOrder!==undefined&&!validAiOrder(w.aiOrder))return false
   if(!validChronicle(w.chronicle))return false
   const maxTile=cols*rows-1
   const int=(v:unknown,lo=0,hi=Number.MAX_SAFE_INTEGER)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
@@ -554,6 +611,8 @@ export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landma
   }
   const job=w.job
   if(job?.customTile!==undefined&&(!int(job.customTile,0,maxTile)||job.act!=='farm'))return false
+  if(job?.tameKind!==undefined&&(job.act!=='forage'||typeof job.tameKind!=='string'||!job.tameKind||job.tameKind.length>24))return false
+  if(job?.livestockKind!==undefined&&(job.act!=='feed'||typeof job.livestockKind!=='string'||!job.livestockKind||job.livestockKind.length>24))return false
   if(job?.customBuild!==undefined){
     const cb=job.customBuild
     if(job.act!=='build'||!cb||!int(cb.p,0,maxTile))return false

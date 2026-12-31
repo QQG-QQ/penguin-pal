@@ -222,7 +222,7 @@ async function applyRefined(){await run(async()=>{if(mode.value==='import'){cons
       <WebSettings v-if="native"/>
       <div class="buttons"><button :disabled="busy||!native" @click="saveLlm">保存模型设置</button><button v-if="llm.provider!=='ollama'" :disabled="busy||!native" @click="loadModels">读取可用模型</button></div>
       <label><input type="checkbox" :disabled="busy||!native||!view" :checked="worldBrain" @change="togglePlanning"/>启用小世界 AI 深度大脑（当前使用 {{llm.provider}}）</label>
-      <small>默认开启，自动跟随当前模型来源（本地与云端一致，无固定时间冷却）。仅依据企鹅自身视野、已知地区与听闻消息，按每完成 2 步行动、跨天或身旁/听闻变化动态决策；不含上帝视角与私密聊天，模型不可用时自动回退本地规则。</small>
+      <small>默认开启，自动跟随当前模型来源（本地与云端一致，无固定时间冷却）。仅依据自身视野、已知地区、长期经历与听闻消息，提前预读并由 AI 逐一拍板每一步行动、建造、驯兽、添养家畜与远行；全屏打游戏等应用时自动暂停小世界以节省性能，模型不可用时自动回退本地规则。</small>
       <label><input type="checkbox" :disabled="!native" :checked="liveWeather" @change="toggleWeather"/>小世界跟随现实天气</label>
       <small>每半小时向 wttr.in 查询天气，城市由公网出口 IP 估算。代理可能影响定位。离线模式下暂停查询。</small>
       <label><input type="checkbox" :disabled="!native" :checked="worldMindSync" @change="toggleWorldMindSync"/>小世界经历同步到人格与记忆</label>
