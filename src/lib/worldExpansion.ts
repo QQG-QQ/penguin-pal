@@ -1,6 +1,6 @@
 import type {World,Wish} from './companionWorld'
-import {civilization,openLand,projectSite} from './worldCivilization'
-import {cols,connected,distance,fields,passable,regionOf,regions,rows,sites,terrain,tile,wet,xOf,yOf} from './worldMap'
+import {civilization,districtTown,openLand,projectSite} from './worldCivilization'
+import {cols,connected,distance,fields,passable,regionOf,regions,rows,sites,stopAt,terrain,tile,wet,xOf,yOf} from './worldMap'
 import {crops,unlocked,workIndex,works} from './worldRegions'
 
 export interface CustomPlot {
@@ -23,6 +23,7 @@ export interface CustomBuild {
 
 export interface LandmarkMod {
   hp:number
+  p?:number
   kind?:string
   name?:string
   level?:number
@@ -120,6 +121,10 @@ export const aiOrderActions=[
 export type AiOrderAction=typeof aiOrderActions[number]
 export const aiBuildOps=['none','new','upgrade','repair','repurpose','demolish'] as const
 export type AiBuildOp=typeof aiBuildOps[number]
+export const aiBuildPlaces=['home','water','woods','town','outpost','here'] as const
+export type AiBuildPlace=typeof aiBuildPlaces[number]
+export const aiCivBuys=['none','gear','vehicle'] as const
+export type AiCivBuy=typeof aiCivBuys[number]
 export const aiEventResponses=['观察','帮忙','调查','记录','社交','避险'] as const
 export type AiEventResponse=typeof aiEventResponses[number]
 
@@ -133,6 +138,8 @@ export interface WorldAiOrder {
   buildOp?:AiBuildOp
   buildTarget?:string
   buildTo?:string
+  buildPlace?:AiBuildPlace
+  civBuy?:AiCivBuy
   animalKind?:string
   mountId?:number
   eventId?:number
@@ -156,6 +163,8 @@ export function validAiOrder(value:unknown):value is WorldAiOrder{
   if(o.buildOp!==undefined&&(typeof o.buildOp!=='string'||!(aiBuildOps as readonly string[]).includes(o.buildOp)))return false
   if(o.buildTarget!==undefined&&!shortStr(o.buildTarget,48))return false
   if(o.buildTo!==undefined&&!shortStr(o.buildTo,48))return false
+  if(o.buildPlace!==undefined&&(typeof o.buildPlace!=='string'||!(aiBuildPlaces as readonly string[]).includes(o.buildPlace)))return false
+  if(o.civBuy!==undefined&&(typeof o.civBuy!=='string'||!(aiCivBuys as readonly string[]).includes(o.civBuy)))return false
   if(o.animalKind!==undefined&&!shortStr(o.animalKind,24))return false
   if(o.mountId!==undefined&&!int(o.mountId,0))return false
   if(o.eventId!==undefined&&!int(o.eventId,1))return false
@@ -216,6 +225,7 @@ export interface BlueprintSpec {
   category:BuildCategory
   cost:{wood:number;stone:number;iron?:number}
   defense:number
+  era?:number
   regions?:readonly number[]
   wishes?:readonly Wish[]
 }
@@ -284,13 +294,27 @@ export const customBlueprints:readonly BlueprintSpec[]=[
   {kind:'通信站',name:'哨戒通信站',category:'defense',cost:{wood:10,stone:12,iron:3},defense:6,wishes:['wander','builder']},
   {kind:'诊所',name:'乡野诊所',category:'medical',cost:{wood:10,stone:10},defense:3,wishes:['friends','garden']},
   {kind:'医院',name:'战地救护院',category:'medical',cost:{wood:14,stone:16,iron:2},defense:6,wishes:['friends']},
-  {kind:'药草屋',name:'草药工坊',category:'medical',cost:{wood:10,stone:8},defense:2,wishes:['garden','friends']}
+  {kind:'药草屋',name:'草药工坊',category:'medical',cost:{wood:10,stone:8},defense:2,wishes:['garden','friends']},
+  {kind:'河畔水车',name:'水车工坊',category:'craft',cost:{wood:12,stone:8},defense:1,era:1,wishes:['garden','builder']},
+  {kind:'砖瓦联排楼',name:'砖瓦小楼',category:'home',cost:{wood:12,stone:14,iron:1},defense:3,era:2,wishes:['builder','friends']},
+  {kind:'机械厂',name:'蒸汽农机棚',category:'craft',cost:{wood:10,stone:16,iron:4},defense:4,era:3,wishes:['builder','garden']},
+  {kind:'红砖公寓',name:'工业砖楼',category:'home',cost:{wood:10,stone:18,iron:3},defense:4,era:3,wishes:['builder']},
+  {kind:'智能温室群',name:'智能玻璃温室',category:'farm',cost:{wood:10,stone:16,iron:4},defense:2,era:4,wishes:['garden','ranch']},
+  {kind:'光伏电站阵',name:'屋顶光伏站',category:'craft',cost:{wood:8,stone:14,iron:5},defense:3,era:4,wishes:['builder']},
+  {kind:'无人机港',name:'家园无人机棚',category:'defense',cost:{wood:8,stone:16,iron:6},defense:10,era:4,wishes:['builder','wander']},
+  {kind:'生态塔楼',name:'生态微塔',category:'home',cost:{wood:8,stone:18,iron:6},defense:6,era:5,wishes:['builder','garden']},
+  {kind:'晶核反应堆',name:'微型晶核炉',category:'craft',cost:{wood:6,stone:18,iron:8},defense:8,era:5,wishes:['builder']},
+  {kind:'穹顶社区',name:'星际穹顶别院',category:'home',cost:{wood:6,stone:20,iron:10},defense:12,era:6,wishes:['builder','wander']},
+  {kind:'轨道发射港',name:'个人穿梭停机坪',category:'trade',cost:{wood:6,stone:20,iron:10},defense:10,era:6,wishes:['wander']}
 ] as const
 
-export function pickPetBlueprintIndex(w:Pick<World,'wish'|'customBuilds'>,region:number,alert:boolean,rand:number,excludeKind?:string,preferredCategory?:BuildCategory):number{
+export function pickPetBlueprintIndex(w:Pick<World,'wish'|'customBuilds'|'civ'>,region:number,alert:boolean,rand:number,excludeKind?:string,preferredCategory?:BuildCategory):number{
+  const knownEra=w.civ?.pet.knownEra??0
   const scored=customBlueprints.map((bp,index)=>{
     if(excludeKind&&bp.kind===excludeKind)return {index,weight:0}
+    if((bp.era??0)>knownEra)return {index,weight:0}
     let weight=1
+    if((bp.era??0)>0&&bp.era===knownEra)weight*=2.4
     if(preferredCategory&&bp.category===preferredCategory)weight*=4.5
     if(alert&&(bp.category==='defense'||bp.category==='medical'||bp.kind==='科研站'||bp.kind==='电力站'||bp.kind==='冶炼坊'||bp.kind==='装配厂'))weight*=6
     if(!alert&&(bp.category==='defense'&&bp.defense>=7))weight*=0.35
@@ -326,7 +350,7 @@ const defaultLandmarkKind=(key:string)=>{
   return '木屋'
 }
 
-export function projectLocation(w:Pick<World,'seed'|'home'>,key:string):number{
+export function defaultProjectLocation(w:Pick<World,'seed'|'home'>,key:string):number{
   const slot=workIndex(key)
   if(slot>=0)return projectSite(w.seed,slot)
   if(key==='bridge')return sites.bridge
@@ -335,6 +359,12 @@ export function projectLocation(w:Pick<World,'seed'|'home'>,key:string):number{
   if(key==='coop')return sites.feed
   if(key==='barn')return sites.feed+3
   return w.home
+}
+
+export function projectLocation(w:Pick<World,'seed'|'home'|'landmarkMods'>,key:string):number{
+  const customP=w.landmarkMods?.[key]?.p
+  if(customP!==undefined)return customP
+  return defaultProjectLocation(w,key)
 }
 
 export function landmarkMod(w:Pick<World,'landmarkMods'>,key:string):LandmarkMod|undefined{
@@ -433,6 +463,49 @@ export function findOpenBuildTile(w:World,anchor:number):number|undefined{
   return undefined
 }
 
+function nearTerrain(seed:number,p:number,match:(t:ReturnType<typeof terrain>)=>boolean,radius=2):boolean{
+  const px=xOf(p),py=yOf(p)
+  for(let dy=-radius;dy<=radius;dy++)for(let dx=-radius;dx<=radius;dx++){
+    if(!dx&&!dy)continue
+    const x=px+dx,y=py+dy
+    if(x>=0&&x<cols&&y>=0&&y<rows&&match(terrain(seed,tile(x,y))))return true
+  }
+  return false
+}
+
+export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlace|undefined,from:number):number|undefined{
+  const net=civilization(w.seed)
+  const targetRegion=Math.max(0,Math.min(regions.length-1,regionIdx))
+  const town=districtTown(net,targetRegion)
+  const anchor=place==='here'&&regionOf(from)===targetRegion?from
+    :place==='home'?(targetRegion===0?w.home:(town?.p??regions[targetRegion].center))
+    :place==='town'?(town?.p??(targetRegion===0?sites.trade:regions[targetRegion].center))
+    :place==='water'?(targetRegion===0?sites.fish:stopAt(targetRegion,'fish'))
+    :place==='woods'?(targetRegion===0?sites.wood:stopAt(targetRegion,'wood'))
+    :targetRegion===0?w.home:(town?.p??regions[targetRegion].center)
+  const ax=xOf(anchor),ay=yOf(anchor)
+  const rStart=place==='outpost'?12:4,rEnd=place==='outpost'?34:30
+  let fallback:number|undefined
+  for(let r=rStart;r<=rEnd;r+=2){
+    for(let dx=-r;dx<=r;dx+=2){
+      for(const dy of [-r,r]){
+        const x=ax+dx,y=ay+dy
+        if(x<6||x>=cols-6||y<6||y>=rows-6)continue
+        const p=tile(x,y)
+        if(regionOf(p)!==targetRegion)continue
+        if(!isFreeLand(w,p,net)||!connected(p,p+1)||!connected(p,p+cols))continue
+        if(fallback===undefined)fallback=p
+        const fits=place==='water'?nearTerrain(w.seed,p,t=>wet(t),2)
+          :place==='woods'?nearTerrain(w.seed,p,t=>t==='grove',2)
+          :place==='town'?distance(p,anchor)<=14
+          :true
+        if(fits)return p
+      }
+    }
+  }
+  return fallback??findOpenBuildTile(w,anchor)
+}
+
 export function customPlotMature(w:World,plot:CustomPlot,duration:number){
   return !plot.ruined&&!!plot.planted&&plot.watered>=2&&w.time-plot.planted>=duration
 }
@@ -461,7 +534,7 @@ export function nextCustomBuildId(w:Pick<World,'customBuilds'>):number{
 function pruneLandmarkMod(w:World,key:string){
   const mod=w.landmarkMods?.[key]
   if(!mod)return
-  if(!mod.demolished&&mod.hp===100&&!mod.kind&&!mod.name&&(!mod.level||mod.level<=1)){
+  if(!mod.demolished&&mod.hp===100&&mod.p===undefined&&!mod.kind&&!mod.name&&(!mod.level||mod.level<=1)){
     delete w.landmarkMods![key]
     if(!Object.keys(w.landmarkMods!).length)delete w.landmarkMods
   }
@@ -542,7 +615,7 @@ export function repurposeLandmark(w:World,key:string,bpIndex:number):LandmarkMod
   const prev=w.landmarkMods?.[key]
   const p=projectLocation(w,key)
   w.landmarkMods??={}
-  const next:LandmarkMod={hp:100,kind:bp.kind,name:buildDisplayName(bp,p),...(prev?.level&&prev.level>1?{level:prev.level}:{})}
+  const next:LandmarkMod={hp:100,kind:bp.kind,name:buildDisplayName(bp,p),...(prev?.p!==undefined?{p:prev.p}:{}),...(prev?.level&&prev.level>1?{level:prev.level}:{})}
   w.landmarkMods[key]=next
   return next
 }
@@ -560,8 +633,9 @@ export function upgradeLandmark(w:World,key:string):LandmarkMod|undefined{
 export function demolishLandmark(w:World,key:string):boolean{
   if(!w.built.includes(key as World['built'][number]))return false
   if(w.landmarkMods?.[key]?.demolished)return false
+  const prev=w.landmarkMods?.[key]
   w.landmarkMods??={}
-  w.landmarkMods[key]={hp:0,demolished:true}
+  w.landmarkMods[key]={hp:0,demolished:true,...(prev?.p!==undefined?{p:prev.p}:{})}
   return true
 }
 
@@ -603,6 +677,7 @@ export function validExpansion(w:Pick<World,'customPlots'|'customBuilds'|'landma
     for(const [k,m] of Object.entries(w.landmarkMods)){
       if(!w.built.includes(k as World['built'][number])||!m||typeof m!=='object'||Array.isArray(m))return false
       if(!int(m.hp,0,100))return false
+      if(m.p!==undefined&&!int(m.p,0,maxTile))return false
       if(m.kind!==undefined&&(typeof m.kind!=='string'||!m.kind||m.kind.length>48))return false
       if(m.name!==undefined&&(typeof m.name!=='string'||!m.name||m.name.length>64))return false
       if(m.level!==undefined&&!int(m.level,1))return false

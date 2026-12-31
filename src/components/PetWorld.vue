@@ -14,6 +14,7 @@ import {inMarin,marin} from '../lib/worldEarth'
 import {inside,environment} from '../lib/worldNature'
 import CivilWorld from './CivilWorld.vue'
 import WorldAbyss from './WorldAbyss.vue'
+import WorldCiv from './WorldCiv.vue'
 import {known,square} from '../lib/worldKnowledge'
 import WorldEvents from './WorldEvents.vue'
 import WorldGuide from './WorldGuide.vue'
@@ -93,7 +94,7 @@ const goal=computed(()=>{
   })
   return {title,supplies}
 })
-const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users},{title:'行程',icon:Compass},{title:'深渊',icon:Flame}]
+const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users},{title:'行程',icon:Compass},{title:'深渊',icon:Flame},{title:'文明',icon:MapIcon}]
 const journey=computed(()=>world.value?journeyInfo(world.value):undefined)
 const formatDistance=(metres:number)=>metres<1000?Math.round(metres)+' 米':(metres/1000).toFixed(1)+' 公里'
 const tab=ref(0),follow=ref(true),zoom=ref(1.15),disconnected=ref(false)
@@ -516,6 +517,10 @@ onBeforeUnmount(()=>{
                 :style="{left:atlasX(xOf(town.p)),top:atlasY(yOf(town.p))}"
                 :title="town.name+' · '+world.society.counts[i].people+' 人'"
                 @click="lookAtTile(town.p)">{{i+1}}</button>
+              <button v-for="(st,si) in world.society.civic?.settlements??[]" v-show="!personal||known(world,st.p)" :key="'st-'+st.p" class="town"
+                :style="{left:atlasX(xOf(st.p)),top:atlasY(yOf(st.p))}"
+                :title="(st.name??'驿路新村')+' · '+(st.people??st.homes*4)+' 人 · '+st.homes+' 栋'"
+                @click="lookAtTile(st.p)">{{(net?.towns.length??0)+si+1}}</button>
             </template>
             <template v-else>
             <button v-for="(region,i) in regions" v-show="!personal||known(world,region.center)" :key="i" :class="{known:world.lands[i].visits,here:i===area}"
@@ -528,6 +533,9 @@ onBeforeUnmount(()=>{
             <div class="towns">
               <button v-for="(town,i) in net?.towns" v-show="!personal||known(world,town.p)" :key="town.p" @click="lookAtTile(town.p)">
                 {{i+1}}　{{town.name}}　{{world.society.counts[i].people}} 人
+              </button>
+              <button v-for="(st,si) in world.society.civic?.settlements??[]" v-show="!personal||known(world,st.p)" :key="'stl-'+st.p" @click="lookAtTile(st.p)">
+                {{(net?.towns.length??0)+si+1}}　{{st.name??'驿路新村'}}　{{st.people??st.homes*4}} 人
               </button>
             </div>
           </template>
@@ -748,6 +756,7 @@ onBeforeUnmount(()=>{
         <WorldEvents v-else-if="tab===4" :world="world" :enabled="!!snapshot.canSuggest&&!disconnected"
           @look="lookAtTile" @send="listener.postMessage($event)"/>
         <WorldAbyss v-else-if="tab===6" :world="world" @look="lookAtTile"/>
+        <WorldCiv v-else-if="tab===7" :world="world" @look="lookAtTile"/>
         <template v-else>
           <template v-if="local">
             <h2>镜头所在地 · {{activeRoom?.place.kind??local.c.habitat}}</h2>

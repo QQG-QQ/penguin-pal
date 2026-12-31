@@ -107,6 +107,20 @@ fn valid_city(c: &Value) -> bool {
             }
         }
     }
+    if let Some(extra) = city.get("extra") {
+        let Some(arr) = extra.as_array() else { return false };
+        let mut seen = std::collections::HashSet::with_capacity(arr.len());
+        for e in arr {
+            if !e.is_object()
+                || e["p"].as_u64().is_none_or(|p| p >= 196_608 || !seen.insert(p))
+                || !e["kind"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 24)
+                || e["level"].as_u64().is_none_or(|l| l < 1 || l >= (1 << 53))
+                || e.get("hp").is_some_and(|v| v.as_u64().is_none_or(|hp| hp >= 100))
+            {
+                return false;
+            }
+        }
+    }
     true
 }
 
@@ -201,7 +215,7 @@ fn valid_society(data: &Value) -> bool {
         bounded(&c["people"], 5000)
             && valid_city(c)
             && bounded(&c["stores"], 200)
-            && bounded(&c["farms"], 14)
+            && bounded(&c["farms"], 512)
             && matches!(c["event"].as_str(), Some("平年" | "洪水" | "干旱" | "丰收"))
     }) && valid_registry(s, counts, day)
         && history.len() <= 180
@@ -347,10 +361,10 @@ fn valid_civic(data: &Value) -> bool {
         && cash.len() <= 2100 && b["cash"]["pet"] == data["bag"]["coin"]
         && b["regions"].as_array().is_some_and(|a| a.len() == regions.len())
         && b["workers"].as_object().is_some_and(|v| v.len() <= 1800)
-        && b["titles"].as_object().is_some_and(|v| v.len() <= 1024)
+        && b["titles"].as_object().is_some_and(|v| v.len() <= 65536)
         && [("lines", 40), ("post", 48), ("contracts", 180), ("cases", 48),
-            ("entries", 96), ("history", 128), ("years", 100), ("policies", 128),
-            ("settlements", 8)].into_iter().all(bounded)
+            ("entries", 96), ("history", 128), ("years", 100), ("policies", 128)].into_iter().all(bounded)
+        && b["settlements"].is_array()
         && valid_escrow(b)
         && data["job"].get("ride").is_none_or(|id| id.is_u64()
             && b["lines"].as_array().is_some_and(|a| a.iter().any(|l| l["id"] == *id)))
@@ -684,6 +698,7 @@ fn valid_expansion(data: &Value) -> bool {
             if built.is_none_or(|arr| !arr.iter().any(|x| x.as_str() == Some(k.as_str())))
                 || !m.is_object()
                 || m["hp"].as_u64().is_none_or(|hp| hp > 100)
+                || m.get("p").is_some_and(|v| v.as_u64().is_none_or(|p| p >= 196_608))
                 || m.get("kind").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48))
                 || m.get("name").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 64))
                 || m.get("level").is_some_and(|v| v.as_u64().is_none_or(|lv| lv == 0 || lv >= (1 << 53)))
@@ -762,6 +777,8 @@ fn valid_expansion(data: &Value) -> bool {
             || o.get("buildOp").is_some_and(|v| !matches!(v.as_str(), Some("none" | "new" | "upgrade" | "repair" | "repurpose" | "demolish")))
             || o.get("buildTarget").is_some_and(|v| !short_ok(v, 48))
             || o.get("buildTo").is_some_and(|v| !short_ok(v, 48))
+            || o.get("buildPlace").is_some_and(|v| !matches!(v.as_str(), Some("home" | "water" | "woods" | "town" | "outpost" | "here")))
+            || o.get("civBuy").is_some_and(|v| !matches!(v.as_str(), Some("none" | "gear" | "vehicle")))
             || o.get("animalKind").is_some_and(|v| !short_ok(v, 24))
             || o.get("mountId").is_some_and(|v| !v.is_u64())
             || o.get("eventId").is_some_and(|v| v.as_u64().is_none_or(|n| n == 0))
@@ -799,6 +816,99 @@ fn valid_expansion(data: &Value) -> bool {
     true
 }
 
+fn valid_civ(data: &Value) -> bool {
+    let Some(c) = data.get("civ") else {
+        return true;
+    };
+    let Some(counts) = data["society"]["counts"].as_array() else {
+        return false;
+    };
+    let ok_u64 = |v: &Value, hi: u64| v.as_u64().is_some_and(|n| n <= hi);
+    if !c.is_object()
+        || c["version"] != 1
+        || !c["day"].is_u64()
+        || c["nextId"].as_u64().is_none_or(|n| n < 1)
+        || !c["exiles"].is_u64()
+        || !c["totalMacroPop"].is_u64()
+        || c["towns"].as_array().is_none_or(|a| a.len() != counts.len())
+        || !c["facilities"].is_array()
+        || !c["energyLinks"].is_array()
+        || !c["zones"].is_array()
+        || !c["gangs"].is_array()
+        || !c["units"].is_array()
+        || !c["battles"].is_array()
+        || !c["groupAdapt"].is_object()
+        || !c["logs"].is_array()
+    {
+        return false;
+    }
+    let pet = &c["pet"];
+    if !pet.is_object()
+        || !ok_u64(&pet["knownEra"], 6)
+        || !ok_u64(&pet["gearEra"], 6)
+        || !pet["weapon"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48)
+        || !pet["armor"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48)
+        || pet.get("vehicleId").is_some_and(|v| !v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 32))
+        || !ok_u64(&pet["vehicleFuel"], 100)
+        || !pet["battlesSeen"].is_u64()
+        || !pet["bounties"].is_u64()
+        || !ok_u64(&pet["wanted"], 100)
+    {
+        return false;
+    }
+    for (idx, t) in c["towns"].as_array().unwrap().iter().enumerate() {
+        if !t.is_object()
+            || t["town"].as_u64() != Some(idx as u64)
+            || !t["demo"].is_object()
+            || !ok_u64(&t["demo"]["stage"], 4)
+            || !t["stock"].is_object()
+            || !t["forces"].is_object()
+            || !t["gov"].is_object()
+            || !t["gov"]["prison"].is_object()
+            || !ok_u64(&t["gov"]["prison"]["p"], 196_607)
+            || !ok_u64(&t["gov"]["prison"]["era"], 6)
+        {
+            return false;
+        }
+    }
+    if let Some(ch) = c.get("chaos") {
+        let ok_unit = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n));
+        let valid_chain = |bc: &Value| {
+            bc.is_object()
+                && bc["id"].as_u64().is_some_and(|n| n >= 1)
+                && ok_u64(&bc["originTown"], counts.len().saturating_sub(1) as u64)
+                && matches!(bc["originKind"].as_str(), Some("pet" | "npc" | "wildlife" | "infra"))
+                && matches!(bc["status"].as_str(), Some("active" | "settled" | "fizzled"))
+                && bc["intensity"].as_u64().is_some_and(|n| (1..=3).contains(&n))
+                && bc["nextDay"].is_u64()
+                && bc["steps"].as_array().is_some_and(|arr| {
+                    !arr.is_empty()
+                        && arr.len() <= 6
+                        && arr.iter().all(|st| {
+                            st.is_object()
+                                && st["day"].is_u64()
+                                && ok_u64(&st["town"], counts.len().saturating_sub(1) as u64)
+                                && matches!(st["domain"].as_str(), Some("grid" | "supply" | "market" | "tech" | "order" | "route" | "geo" | "ecology"))
+                                && ok_u64(&st["p"], 196_607)
+                                && st["title"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 64)
+                                && st["effect"].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 256)
+                        })
+                })
+        };
+        if !ch.is_object()
+            || !ok_unit(&ch["x"])
+            || !ok_unit(&ch["y"])
+            || !ok_u64(&ch["tension"], 100)
+            || !ch["lastDay"].is_u64()
+            || ch["chains"].as_array().is_none_or(|a| a.len() > 8 || !a.iter().all(valid_chain))
+            || ch["history"].as_array().is_none_or(|a| a.len() > 24 || !a.iter().all(valid_chain))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
@@ -812,6 +922,7 @@ fn validate(data: &Value) -> Result<(), String> {
         || !valid_scars(data)
         || !valid_animals(data)
         || !valid_abyss(data)
+        || !valid_civ(data)
         || !valid_expansion(data)
         || data["time"] != stamp
         || stamp >= 8_640_000_000_000_000

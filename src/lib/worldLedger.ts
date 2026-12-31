@@ -37,6 +37,11 @@ export type Run={id:number;link:number;from:number;to:number;mode:number;depart:
   fresh?:[age:number,origin:number]
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
+export type Settlement={
+  id?:number;p:number;town:number;year:number;homes:number;empty:number;spur:number[];yards?:number[]
+  name?:string;people?:number;kinds?:string[];refugee?:boolean
+  wall?:number;techEra?:number;alert?:number;underSiege?:boolean;fallen?:boolean;raidsRepelled?:number
+}
 export type Civic={
   attendance?:import('./worldSociety').Attendance
   visitors?:Record<number,{town:number;at:number;until:number;purpose:'出差'|'探亲';host:number}>
@@ -47,12 +52,37 @@ export type Civic={
   cases:Docket[];policies:[number,number,number,number][];history:[number,number,string][];mode:0|1|2
   lines:Run[];arrivals:Record<number,number>;post:[number,number,Report][];roads:number[];bridges:number[];letters:number[];delivered:number[]
   knowledge:Knowledge;garden:{seed:number;water:number;manure:number;tools:number;fed:number;cut:number[]}
-  years:[number,number,number,number,number][];settlements:{p:number;town:number;year:number;homes:number;empty:number;spur:number[];yards?:number[]}[]
+  years:[number,number,number,number,number][];settlements:Settlement[]
   losses:number;issued:number;resolved:number;stall?:{town:number;units:number;sold:number;revenue:number}
 }
-export const outpostKinds=['驿路客栈','粮仓','货栈','诊所']
-export function outpostLots(site:Civic['settlements'][number]){
-  return (site.yards??[site.p]).map((p,j)=>({p,id:'out'+site.town+(j?'_'+j:''),kind:outpostKinds[j]}))
+export const outpostKinds=[
+  '驿路客栈','粮仓','货栈','诊所','民居','木工坊','菜市场','学校','巡防所','医院',
+  '面包店','图书馆','科研站','公园','电力站','银行','应急中心','冶炼厂','餐厅','剧院'
+]
+const townNameA=['青岚','松溪','望海','白杨','石桥','明川','风鸣','星野','晨露','云杉','翠谷','芦洲','赤岩','暖泉','霜林','新禾','晴沙','碧湾','安澜','栖霞','南坡','北渡','清河','远帆']
+const townNameB=['村','镇','庄','集','湾','坪','里','堡','营','渡']
+export function settlementName(seed:number,p:number,existing:Set<string>,refugee=false){
+  const bPool=refugee?['避难营','新镇','安居村','栖霞庄','望川堡','明灯镇']:townNameB
+  for(let k=0;k<townNameA.length*bPool.length;k++){
+    const a=townNameA[Math.abs(seed+p*7+k*13)%townNameA.length]
+    const b=bPool[Math.abs(Math.floor(p/17)+k*5)%bPool.length]
+    const name=refugee&&b.length>1?a.slice(0,1)+b:a+b
+    if(!existing.has(name))return name
+  }
+  return '新垦镇'
+}
+export function settlementTier(site:Settlement){
+  const h=site.homes,pop=site.people??h*4
+  if(h>=10||pop>=48)return '独立新城'
+  if(h>=6||pop>=24)return '成长小镇'
+  if(h>=3||pop>=12)return '新兴村落'
+  return site.refugee?'避难营地':'拓荒营地'
+}
+export function outpostLots(site:Settlement){
+  const baseId=site.id!==undefined?'s'+site.id:'out'+site.town
+  return (site.yards??[site.p]).map((p,j)=>({
+    p,id:baseId+(j?'_'+j:''),kind:site.kinds?.[j]??outpostKinds[j%outpostKinds.length]
+  }))
 }
 export const person=(id:number)=>'r'+id
 export const firm=(town:number,sector:number)=>'f'+town+'_'+sector

@@ -13,11 +13,11 @@ function compile(name,deps,env={}){
 }
 const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
-  'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
+  'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
-  'worldAbyssData','worldAbyss','worldAbyssSave',
+  'worldAbyssData','worldAbyss','worldAbyssSave','worldCivSim','worldCivSave',
   'worldTransit','worldJourney','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
-  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldWilderness','worldArchitecture','worldBuildings',
+  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
@@ -2432,4 +2432,274 @@ test('AI 逐单拍板：严格企鹅视野、预读与思考等待、全行为�
 
   assert.doesNotMatch(read('components/PetWorld.vue'),/直接控制一次|陪伴建议|设为坐骑/)
   assert.doesNotMatch(read('components/WorldEvents.vue'),/给企鹅一个建议/)
+})
+
+test('城镇自由外扩街区、自然开垦/避难新建多座独立城镇，且深渊怪物与巢穴去数字编号',()=>{
+  const dev=deps['./worldDevelopment'],places=deps['./worldPlaces'],abyssMod=deps['./worldAbyss'],ledger=deps['./worldLedger'],{api}=setup()
+  const start=new Date(2026,4,1,9,0).getTime()
+  const w=createWorld(24680,start,mind)
+  const net=civ.civilization(w.seed)
+  engine.initializeCivic(w)
+  abyssMod.ensureAbyss(w)
+
+  assert.ok(w.abyss.groups.every(g=>!/#\d+$/.test(g.name)))
+  assert.ok(w.abyss.sites.every(s=>!/#\d+$/.test(s.name)))
+  const legacyNum=structuredClone(w)
+  legacyNum.abyss.groups[0].name='腐雾孢潮#17'
+  legacyNum.abyss.sites[0].name='潮汐湾深脉新窟#22'
+  legacyNum.abyss.pet.tamed.push({id:legacyNum.abyss.nextId++,clade:'fungal',name:'菌灵幼崽#99',bond:40,tamedDay:1})
+  const cleaned=api.parseWorld(JSON.stringify(legacyNum))
+  assert.ok(cleaned)
+  assert.ok(!/#\d+$/.test(cleaned.abyss.groups[0].name))
+  assert.ok(!/#\d+$/.test(cleaned.abyss.sites[0].name))
+  assert.ok(!/#\d+$/.test(cleaned.abyss.pet.tamed[0].name))
+
+  const plan0=net.layout.districts[0],city0=w.society.counts[0].city,origPeople=w.society.counts[0].people
+  city0.levels=plan0.parcels.map(()=>2)
+  w.society.counts[0].people=plan0.parcels.length*6+30
+  w.society.counts[0].stores=120
+  assert.equal(dev.expandSuburb(net,w.society,0),true)
+  assert.equal(dev.expandSuburb(net,w.society,0),true)
+  assert.equal(city0.extra.length,2)
+  assert.ok(town.cityLots(plan0,city0).length>=plan0.parcels.length+2)
+  assert.ok(places.spaces(w).some(p=>p.id==='te0_0'))
+  assert.equal(town.damageExtraLot(city0,0,120),0)
+  assert.equal(town.repairExtraLot(city0,0),true)
+  assert.equal(town.repurposeExtraLot(city0,0,'科研站'),true)
+  assert.equal(city0.extra[0].kind,'科研站')
+  assert.equal(town.demolishExtraLot(city0,1),true)
+  assert.equal(city0.extra.length,1)
+  w.society.counts[0].people=origPeople
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+
+  w.society.civic.regions[0].stock.木材=120
+  w.society.civic.regions[0].stock.工具=60
+  const created=[]
+  for(let k=0;k<10;k++){
+    const st=dev.foundRefugeeSettlement(net,w.society,0,2026+k,12,[])
+    if(st)created.push(st)
+  }
+  assert.ok(created.length>=9)
+  assert.ok(w.society.civic.settlements.length>=9)
+  const growSite=created[0]
+  assert.ok(growSite.name&&!/#\d+$/.test(growSite.name))
+  for(let step=0;step<6;step++)dev.expandOutpost(net,w.society,growSite)
+  assert.ok(growSite.homes>=6)
+  assert.equal(growSite.yards.length,growSite.homes)
+  assert.equal(growSite.kinds.length,growSite.homes)
+  assert.equal(ledger.settlementTier(growSite),'成长小镇')
+  assert.ok(places.spaces(w).some(p=>p.id==='s'+growSite.id+'_5'))
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+})
+
+test('大文明全系统：分时代建筑渐进翻新、企鹅时代家园、人口转型曲线、49种细分材料与能源设施、深层采矿惊动深渊、三类载具、个人与组织武装、犯罪黑帮监狱8级刑法、实时编队与实景战斗',()=>{
+  const civData=deps['./worldCivData'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave']
+  const abyssMod=deps['./worldAbyss'],exp=deps['./worldExpansion'],{api}=setup()
+  const start=new Date(2026,4,1,9,0).getTime()
+  const w=createWorld(42,start,mind)
+  const net=civ.civilization(w.seed)
+  engine.initializeCivic(w)
+  abyssMod.ensureAbyss(w)
+  const c=civSim.ensureCiv(w)
+
+  assert.equal(civData.civGoodGroups.length,6)
+  assert.ok(civData.civGoods.length>=46)
+  assert.ok(civData.energySpecs.length>=20)
+  assert.equal(civData.penaltyOrder.length,8)
+  assert.equal(civData.personalVehicleSpecs.length,7)
+  assert.equal(civData.personalGearSpecs.length,7)
+  assert.ok(c.facilities.length>=net.towns.length)
+  assert.ok(c.zones.some(z=>z.kind==='farm_belt')&&c.zones.some(z=>z.kind==='pasture'))
+  assert.ok(civSave.validCiv(w))
+
+  w.society.civic.regions[0].upkeep.power=false
+  w.society.civic.regions[0].tech=1
+  w.abyss.towns[0].techEra=1
+  civSim.stepCivDay(net,w.society,w.abyss,w)
+  assert.ok((c.towns[0].stock.肉类??0)>0&&(c.towns[0].stock.有机肥??0)>0&&(c.towns[0].stock.冷兵器甲胄??0)>0)
+
+  w.abyss.towns[0].techEra=3
+  w.abyss.towns[1].techEra=4
+  c.towns[0].demo.total=2400
+  c.towns[0].stock.砖瓦水泥=120;c.towns[0].stock.钢材=120;c.towns[0].stock.原油=60;c.towns[0].stock.煤炭=120
+  c.towns[1].stock.特种合金=80;c.towns[1].stock.电力=120;c.towns[1].stock.稀土矿=60
+  const baseDay=w.society.day
+  for(let d=0;d<45;d++){
+    w.society.day=baseDay+d+1
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+  }
+  assert.ok(c.towns[0].demo.total>2400)
+  assert.ok(c.towns[0].demo.capacity>500)
+  assert.ok(w.society.counts[0].farms>14)
+  assert.ok(c.energyLinks.some(e=>e.kind==='power')&&c.energyLinks.some(e=>e.kind==='pipeline'))
+  const renovated=Object.values(w.society.counts[0].city.kinds??{}).some(k=>/红砖公寓|机械厂|食品加工厂|医院|兵工厂/.test(k))
+  assert.ok(renovated)
+  assert.ok(town.service(net.layout.districts[0],w.society.counts[0],'民居')>0)
+  assert.ok(c.towns[0].gov.prison.era>=3)
+
+  const coinDelta=2000-w.bag.coin
+  w.bag.coin=2000
+  w.society.civic.cash.pet=2000
+  w.society.civic.supply+=coinDelta
+  w.job.route=[net.towns[1].p]
+  civSim.stepCivRealtime(w,net,600000)
+  assert.equal(c.pet.knownEra,4)
+  assert.equal(c.pet.gearEra,4)
+  assert.equal(c.pet.vehicleId,'ev_pickup')
+  assert.equal(w.bag.coin,2000-150-165)
+  assert.equal(w.bag.coin,w.society.civic.cash.pet)
+  assert.ok(exp.customBlueprints.some(bp=>bp.era===4&&bp.kind==='智能温室群'))
+  const idxEra4=exp.pickPetBlueprintIndex(w,0,false,0.95)
+  assert.ok((exp.customBlueprints[idxEra4].era??0)<=4)
+
+  const aiTestW=createWorld(55123,start,mind)
+  engine.initializeCivic(aiTestW)
+  abyssMod.ensureAbyss(aiTestW)
+  civSim.ensureCiv(aiTestW)
+  aiTestW.built.push('house')
+  aiTestW.bag.wood=80;aiTestW.bag.stone=80;aiTestW.bag.iron=20;aiTestW.bag.fruit=40
+  const addCoin=500-aiTestW.bag.coin
+  aiTestW.bag.coin=500;aiTestW.society.civic.cash.pet=500;aiTestW.society.civic.supply+=addCoin
+  aiTestW.abyss.towns[1].techEra=2
+  aiTestW.job.route=[civ.civilization(aiTestW.seed).towns[1].p]
+  aiTestW.job.thought=engine.aiThinkingThought
+  aiTestW.aiPlan={day:1,at:start,wish:'builder',focus:['build'],thought:'先看看城镇再决定。',stepsLeft:1}
+  aiTestW.aiOrder={day:1,at:start,act:'build',region:0,buildOp:'new',buildTarget:'智能温室群',buildPlace:'home',thought:'试试看高时代温室。'}
+  assert.equal(engine.applyPendingAiOrder(aiTestW,mind),true)
+  assert.ok(aiTestW.job.thought.includes('时代工艺'))
+  civSim.stepCivRealtime(aiTestW,civ.civilization(aiTestW.seed),600000)
+  assert.equal(aiTestW.civ.pet.knownEra,2)
+  assert.equal(aiTestW.civ.pet.gearEra,0)
+  assert.equal(aiTestW.civ.pet.vehicleId,undefined)
+  aiTestW.job.thought=engine.aiThinkingThought
+  aiTestW.aiOrder={day:1,at:start,act:'build',region:0,buildOp:'new',buildTarget:'library',buildPlace:'water',civBuy:'vehicle',thought:'先买辆自行车，再回溪谷水边修座河畔书屋。'}
+  assert.equal(engine.applyPendingAiOrder(aiTestW,mind),true)
+  assert.equal(aiTestW.civ.pet.vehicleId,'bicycle')
+  assert.ok(aiTestW.bag.coin<=500-42&&aiTestW.bag.coin>=440)
+  assert.equal(aiTestW.bag.coin,aiTestW.society.civic.cash.pet)
+  assert.equal(aiTestW.job.act,'build')
+  assert.equal(aiTestW.job.project,'library')
+  const chosenLibTile=aiTestW.job.route[aiTestW.job.route.length-1]
+  assert.equal(map.regionOf(chosenLibTile),0)
+  assert.notEqual(chosenLibTile,exp.defaultProjectLocation(aiTestW,'library'))
+  engine.advance(aiTestW,aiTestW.job.end+1000,mind,false,true)
+  assert.ok(aiTestW.built.includes('library'))
+  assert.equal(aiTestW.landmarkMods?.library?.p,chosenLibTile)
+  assert.equal(exp.projectLocation(aiTestW,'library'),chosenLibTile)
+  assert.ok(deps['./worldPlaces'].spaces(aiTestW).some(sp=>sp.id==='b1'&&sp.p===chosenLibTile))
+  aiTestW.society.civic.day=aiTestW.society.day
+  aiTestW.stamp=aiTestW.time
+  delete aiTestW.job.march
+  aiTestW.job.start=aiTestW.time;aiTestW.job.end=aiTestW.time+60000;aiTestW.job.route=[aiTestW.home]
+  if(aiTestW.events)aiTestW.events.next=Math.max(aiTestW.events.next,aiTestW.time+60000)
+  const restoredAi=api.parseWorld(JSON.stringify(aiTestW))
+  assert.ok(restoredAi)
+  assert.equal(restoredAi.landmarkMods?.library?.p,chosenLibTile)
+
+  const hiddenBefore=w.abyss.sites.find(s=>!s.discovered&&!s.surface)
+  if(hiddenBefore){
+    c.facilities.push({id:c.nextId++,town:0,kind:'uranium_mine',p:hiddenBefore.p,era:4,hp:100,active:true})
+    c.towns[0].stock.电力=500;c.towns[0].stock.机械零件=100
+    for(let d=0;d<60&&!hiddenBefore.discovered;d++){
+      w.society.day++
+      civSim.stepCivDay(net,w.society,w.abyss,w)
+    }
+    assert.equal(hiddenBefore.discovered,true)
+    assert.ok(c.towns[0].deepBreaches>=1)
+  }
+
+  c.towns[0].gov.crimeRate=78
+  c.towns[0].gov.order=32
+  c.towns[0].gov.prison.powerLost=true
+  const gangId=c.nextId++
+  c.gangs.push({
+    id:gangId,name:'断桥匪帮',kind:'bandit',town:0,p:net.towns[0].p+10,era:3,
+    members:12,weapons:8,vehicles:2,funds:120,hp:100,discovered:true,notoriety:50,raidedDay:0
+  })
+  c.units.push({
+    id:c.nextId++,kind:'army',name:'扫黑远征军',faction:'civil',town:0,targetId:gangId,mission:'raid_gang',era:3,
+    fromP:net.towns[0].p,toP:net.towns[0].p+10,p:net.towns[0].p,progress:0,speed:0.5,
+    strength:160,maxStrength:160,morale:90,armed:20,vehicles:3,supplies:100,fuel:100,state:'moving',bornAt:w.time
+  })
+  let sawLiveBattle=false,sawEscort=false
+  for(let step=0;step<25;step++){
+    w.time+=600000
+    civSim.stepCivRealtime(w,net,600000)
+    if(c.battles.some(b=>b.status==='active'&&b.kind==='gang_raid'))sawLiveBattle=true
+    if(c.units.some(u=>u.mission==='escort_prisoner'&&(u.prisoners??0)>0))sawEscort=true
+  }
+  assert.ok(sawLiveBattle)
+  assert.ok(sawEscort||c.towns[0].gov.prison.inmates>0)
+
+  w.society.civic.day=w.society.day
+  w.stamp=w.time
+  delete w.job.march
+  w.job.start=w.time
+  w.job.end=w.time+60000
+  w.job.route=[w.home]
+  if(w.events)w.events.next=Math.max(w.events.next,w.time+60000)
+  assert.equal(civSave.validCiv(w),true)
+  const restored=api.parseWorld(JSON.stringify(w))
+  assert.ok(restored)
+  assert.equal(restored.civ.pet.vehicleId,'ev_pickup')
+  assert.ok(restored.civ.totalMacroPop>2000)
+})
+
+test('混沌蝴蝶效应：初值敏感分岔、真实跨系统多步因果链、潜伏期零剧透与存档校验',()=>{
+  const civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],abyssMod=deps['./worldAbyss'],{api}=setup()
+  const start=new Date(2026,5,1,9,0).getTime()
+  const wA=createWorld(88421,start,mind),wB=createWorld(88421,start,mind)
+  engine.initializeCivic(wA);engine.initializeCivic(wB)
+  abyssMod.ensureAbyss(wA);abyssMod.ensureAbyss(wB)
+  civSim.ensureCiv(wA);civSim.ensureCiv(wB)
+  const net=civ.civilization(wA.seed)
+  wB.harvest+=1
+  for(let d=1;d<=25;d++){
+    wA.society.day++;wA.civ.day=wA.society.day
+    wB.society.day++;wB.civ.day=wB.society.day
+    civSim.stepChaosDay(net,wA.society,wA.abyss,wA.civ,wA)
+    civSim.stepChaosDay(net,wB.society,wB.abyss,wB.civ,wB)
+  }
+  assert.ok(Math.abs(wA.civ.chaos.x-wB.civ.chaos.x)>0.02||Math.abs(wA.civ.chaos.y-wB.civ.chaos.y)>0.02)
+
+  wA.abyss.towns[0].techEra=3
+  wA.abyss.towns[1].techEra=4
+  let calmFizzled=0,calmDeep=0
+  for(let d=0;d<220;d++){
+    wA.society.day++;wA.civ.day=wA.society.day
+    const beforeLen=wA.civ.chaos.history.length
+    const prevTop=wA.civ.chaos.history[beforeLen-1]?.id
+    civSim.stepChaosDay(net,wA.society,wA.abyss,wA.civ,wA)
+    const newest=wA.civ.chaos.history[wA.civ.chaos.history.length-1]
+    if(newest&&newest.id!==prevTop){
+      if(newest.status==='fizzled')calmFizzled++
+      else if(newest.steps.length>=4)calmDeep++
+    }
+  }
+  assert.ok(calmFizzled>calmDeep)
+
+  wA.civ.chaos.tension=88
+  wA.civ.towns[0].powerDeficit=35
+  wA.civ.towns[0].gov.crimeRate=72
+  for(let d=0;d<90;d++){
+    wA.society.day++
+    civSim.stepCivDay(net,wA.society,wA.abyss,wA)
+  }
+  const allChains=[...wA.civ.chaos.chains,...wA.civ.chaos.history]
+  assert.ok(allChains.length>=2)
+  const multiStep=allChains.find(ch=>ch.steps.length>=2)
+  assert.ok(multiStep)
+  assert.notEqual(multiStep.steps[0].domain,multiStep.steps[1].domain)
+  assert.ok(allChains.every(ch=>ch.steps.every(st=>!st.title.includes('深渊')&&!st.effect.includes('深渊'))))
+  assert.ok(wA.civ.logs.every(l=>!l.text.includes('未酿成连锁')))
+
+  wA.society.civic.day=wA.society.day
+  wA.stamp=wA.time
+  delete wA.job.march
+  wA.job.start=wA.time;wA.job.end=wA.time+60000;wA.job.route=[wA.home]
+  if(wA.events)wA.events.next=Math.max(wA.events.next,wA.time+60000)
+  assert.equal(civSave.validCiv(wA),true)
+  const restored=api.parseWorld(JSON.stringify(wA))
+  assert.ok(restored)
+  assert.ok(restored.civ.chaos.chains.length+restored.civ.chaos.history.length>=2)
 })

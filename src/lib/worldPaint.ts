@@ -1,5 +1,7 @@
 import {footPosition} from './worldJourney'
 import {drawAbyssLayer,drawTamedMonsters} from './worldAbyssArt'
+import {drawCivLayer,drawPetPersonalGear,drawPetPersonalVehicle} from './worldCivArt'
+import {petPersonalVehicle} from './worldCivSim'
 import {customPlotMature,isLandmarkDemolished,landmarkMod,projectLocation} from './worldExpansion'
 import {cropArt,produceStand} from './worldFarmArt'
 import {daylight,oceanClock} from './worldCalendar'
@@ -11,7 +13,7 @@ import {varieties} from './worldProduction'
 import {fleet,infrastructure} from './worldVehicleArt'
 import {eventPoint,eventRegion,marin,type Kind} from './worldEventData'
 import {inMarin} from './worldEarth'
-import {civilization,locality,projectSite} from './worldCivilization'
+import {civilization,locality} from './worldCivilization'
 import {fieldDay,localTravelers,resident} from './worldSociety'
 import {cityTile,offsets,type District} from './worldTown'
 import {rules} from './worldClimate'
@@ -338,7 +340,7 @@ function landmarks(r:Brush,w:World){
   const [fx,fy]=at(sites.fish)
   for(let j=0;j<5;j++){r(fx-6,fy-11+5*j,42,5,wood);r(fx-5,fy-11+5*j,41,3,'#e2a565')}
   const pm=landmarkMod(w,'pier')
-  if(w.built.includes('pier')&&!pm?.demolished&&pm?.hp!==0){
+  if(w.built.includes('pier')&&!pm?.demolished&&pm?.hp!==0&&pm?.p===undefined){
     if(pm?.kind)projectModel(r,sites.fish,pm.kind,0,calendar(w).night)
     else{
       for(const d of [-6,28])r(fx+d,fy-29,4,35,ink)
@@ -353,9 +355,9 @@ function landmarks(r:Brush,w:World){
   const [ax,ay]=at(sites.feed)
   fence(r,ax-20,ay+17,6)
   const cm=landmarkMod(w,'coop'),bm=landmarkMod(w,'barn'),bem=landmarkMod(w,'beacon')
-  if(w.built.includes('coop')&&!cm?.demolished&&cm?.hp!==0)projectModel(r,sites.feed,cm?.kind??'鸡舍',0,calendar(w).night)
-  if(w.built.includes('barn')&&!bm?.demolished&&bm?.hp!==0)projectModel(r,sites.feed+3,bm?.kind??'牛棚',0,calendar(w).night)
-  if(w.built.includes('beacon')&&!bem?.demolished&&bem?.hp!==0){
+  if(w.built.includes('coop')&&!cm?.demolished&&cm?.hp!==0&&cm?.p===undefined)projectModel(r,sites.feed,cm?.kind??'鸡舍',0,calendar(w).night)
+  if(w.built.includes('barn')&&!bm?.demolished&&bm?.hp!==0&&bm?.p===undefined)projectModel(r,sites.feed+3,bm?.kind??'牛棚',0,calendar(w).night)
+  if(w.built.includes('beacon')&&!bem?.demolished&&bem?.hp!==0&&bem?.p===undefined){
     if(bem?.kind)projectModel(r,sites.beacon,bem.kind,0,calendar(w).night)
     else{
       const x=X(sites.beacon)+12,y=Y(sites.beacon)-8
@@ -653,11 +655,18 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
       if(site.empty)overgrown(r,lot.p,Math.min(100,site.empty*20))
     }
   }
-  for(const [n,[id,kind]] of works.entries()){
+  for(const [id,kind] of [['pier','河畔凉亭'],['coop','鸡舍'],['barn','牛棚'],['beacon','山顶灯塔']] as const){
+    if(!w.built.includes(id))continue
+    const m=landmarkMod(w,id)
+    if(!m||m.p===undefined||m.demolished||m.hp===0)continue
+    if(!visible(m.p))continue
+    projectModel(r,m.p,m.kind??kind,t,calendar(w).night)
+  }
+  for(const [, [id,kind]] of works.entries()){
     if(!w.built.includes(id))continue
     const m=landmarkMod(w,id)
     if(m?.demolished||m?.hp===0)continue
-    const p=projectSite(w.seed,n)
+    const p=projectLocation(w,id)
     if(!visible(p))continue
     projectModel(r,p,m?.kind??kind,t,calendar(w).night)
   }
@@ -936,9 +945,11 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   const network=civilization(w.seed)
   if(w.society.civic)infrastructure(r,w,network,visible)
   expansionLayer(r,w,visible,t)
+  const cal=calendar(w)
   drawAbyssLayer(ctx,r,w,network,visible,t)
+  drawCivLayer(ctx,r,w,network,visible,t,cal.night,cal.season)
   populationLayer(r,w,t,visible,ctx)
-  if(w.society.civic)fleet(r,w,network,{t,night:calendar(w).night,visible})
+  if(w.society.civic)fleet(r,w,network,{t,night:cal.night,visible})
   for(const p of waterfalls(w.seed))if(visible(p)&&wet(terrain(w.seed,p)))cascade(r,X(p),Y(p)-10,t)
   const seat=w.society.civic?.lines.find(l=>l.id===w.job.ride&&w.time>=l.depart)
   if(seat)return {x,y:y-(seat.mode===3?39:7),walking:false,inTransit:true}
@@ -951,11 +962,17 @@ function surface(ctx:Ctx,w:World,cam:Camera,t:number,ground:ReturnType<typeof gr
   }
   if(terrain(w.seed,from)==='ferry'||terrain(w.seed,to)==='ferry')boat(r,x,y)
   const mount=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'?activeMount(w):undefined
+  const personalVeh=!air&&!seat&&terrain(w.seed,from)!=='ferry'&&terrain(w.seed,to)!=='ferry'&&(w.civ?.pet.vehicleFuel??0)>5?petPersonalVehicle(w):undefined
   const buddies=!air&&!seat?companionPets(w):[]
   for(const [idx,petBuddy] of buddies.entries()){
     drawPetBuddy(r,petBuddy,x-18-idx*15+Math.sin(t/420+idx)*2,y+4+idx*3,t)
   }
   if(!air&&!seat)drawTamedMonsters(ctx,r,w,x,y,t)
+  if(personalVeh&&walking&&(!mount||personalVeh.speed>=1.45)){
+    const bob=Math.sin(t/120)*1.4
+    drawPetPersonalVehicle(r,personalVeh.id,x,y+bob,xOf(from)>xOf(to),t)
+    return {x,y:y-7+bob,walking:false,inTransit:true}
+  }
   if(mount&&walking){
     const bob=Math.sin(t/120)*1.5
     drawMount(r,mount,x,y+bob)
@@ -1017,6 +1034,8 @@ export function painter(canvas:HTMLCanvasElement,atlas=atlasPainter()){
       ctx.imageSmoothingEnabled=false
     }
     if(!walking&&!inside&&!inTransit&&!camping)tool(ctx,w,x,y,t)
+    if(!inside&&!camping&&w.civ&&w.civ.pet.gearEra>0&&w.job.act!=='farm'&&w.job.act!=='sleep')
+      drawPetPersonalGear(r,w.civ.pet.gearEra,x,y,left)
     if(!inside)sky(ctx,w,t)
     const dy=Math.round(Math.sin(t/350)*2)
     for(let j=0;j<4;j++)r(x-6+j*2,y-51+j*2+dy,12-j*4,2,'#fff9d5')

@@ -17,7 +17,7 @@ export const modes=[
   {name:'列车',hours:[7,13,19],speed:96,seats:30,capacity:40,cost:3},
   {name:'飞艇',hours:[10],speed:115,seats:5,capacity:6,cost:8}
 ]
-type Frame=Pick<World,'society'|'time'|'events'|'weather'|'clock'|'stamp'>
+type Frame=Pick<World,'society'|'time'|'events'|'weather'|'clock'|'stamp'>&Partial<Pick<World,'abyss'|'civ'>>
 type Locations=(at:number)=>Pick<Map<number,number>,'get'>
 type Departure=Frame&{map:Network;locate?:Locations}
 export const passengers=(line:Run)=>line.guests?.length?line.riders.concat(line.guests):line.riders
@@ -262,7 +262,10 @@ function schedule(w:Departure,link:number,from:number,mode:number,traffic:number
   const drift=mode===1?1-.18*sea.current*Math.sign(xOf(map.towns[to].p)-xOf(p))+.25*Number(sea.tide<-.65):1
   const dispatch=grid?.signal&&staffed(s,from,'调度员')
   const sky=calendar(w).sky,weather=sky===3||sky===5?1.5:sky===4||sky===1?1.2:1
-  const speed=type.speed*(1+.03*Math.min(8,b.regions[from].tech))
+  const eraA=w.abyss?.towns[from]?.techEra??0,eraB=w.abyss?.towns[to]?.techEra??0
+  const routeEra=Math.max(eraA,eraB)
+  const eraSpeed=[1.0,1.1,1.25,1.45,1.85,2.4,3.2][routeEra]??1
+  const speed=type.speed*eraSpeed*(1+.03*Math.min(8,b.regions[from].tech))
   const time=metres*3600/speed*(b.bridges.includes(link)?.85:1)*drift*(1+damage/250)*weather
   const duration=Math.ceil(time)+(dispatch?0:traffic*300000)
   const line:Run={id:b.serial+1,link,from,to,mode,depart,duration,metres,track,elapsed:0,

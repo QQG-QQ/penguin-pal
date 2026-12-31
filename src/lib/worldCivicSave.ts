@@ -32,7 +32,7 @@ function books(b:Civic,w:World){
   if(!Object.values(b.workers).every(a=>list(a,9)&&a.length===9&&a.every(Number.isSafeInteger)&&a[0]>=-1&&a[0]<6))return false
   if(!w.society.registry.rows.every(([k,,,,,health])=>health===-1||b.workers[k]&&int(b.cash[person(k)])))return false
   if(!list(b.entries,96)||!b.entries.every(a=>list(a,5)&&int(a[0])&&text(a[1])&&text(a[2])&&int(a[3])&&text(a[4])))return false
-  return dict(b.titles,1024)&&Object.values(b.titles).every(t=>t&&[t.owner,t.user,t.tenant,t.manager].every(text))
+  return dict(b.titles,65536)&&Object.values(b.titles).every(t=>t&&[t.owner,t.user,t.tenant,t.manager].every(text))
 }
 function governance(b:Civic){
   const town=(i:number)=>int(i)&&i<b.regions.length
@@ -162,9 +162,21 @@ export function validCivic(w:World,map:Network){
   if(!k||!g||!numbers(k.cells,2048)||!numbers(k.roads,16)||!k.roads.every(i=>i<map.links.length)||!numbers(k.people,160)||
     !list(k.learned,320)||!k.learned.every(text)||!list(k.layers,32)||!k.layers.every(text)||!dict(k.locals,1800)||
     !Object.values(k.locals).every(a=>numbers(a,8))||!numbers(g.cut,48)||![g.seed,g.tools,g.water,g.manure].every(int)||!Number.isSafeInteger(g.fed))return false
-  if(!list(b.settlements,8)||!b.settlements.every(v=>v&&int(v.town)&&v.town<map.towns.length&&int(v.p)&&v.p<cols*rows&&int(v.homes)&&v.homes<=4&&numbers(v.spur,18)&&v.spur[v.spur.length-1]===v.p&&
-    (v.yards===undefined||numbers(v.yards,4)&&v.yards.length===v.homes&&v.yards[0]===v.p&&new Set(v.yards).size===v.homes&&
-      v.yards.every(p=>[0,4,8].includes(Math.abs(p-v.p))&&p<cols*rows))))return false
+  if(!Array.isArray(b.settlements)||!b.settlements.every(v=>v&&int(v.town)&&v.town<map.towns.length&&int(v.p)&&v.p<cols*rows&&int(v.homes)&&v.homes>=1&&
+    int(v.empty)&&numbers(v.spur,18)&&v.spur.length>=1&&v.spur[v.spur.length-1]===v.p&&
+    (v.id===undefined||int(v.id))&&
+    (v.name===undefined||typeof v.name==='string'&&v.name.length>0&&v.name.length<=24)&&
+    (v.people===undefined||int(v.people))&&
+    (v.refugee===undefined||typeof v.refugee==='boolean')&&
+    (v.wall===undefined||int(v.wall))&&
+    (v.techEra===undefined||int(v.techEra)&&v.techEra<=6)&&
+    (v.alert===undefined||int(v.alert)&&v.alert<=100)&&
+    (v.underSiege===undefined||typeof v.underSiege==='boolean')&&
+    (v.fallen===undefined||typeof v.fallen==='boolean')&&
+    (v.raidsRepelled===undefined||int(v.raidsRepelled))&&
+    (v.kinds===undefined||Array.isArray(v.kinds)&&v.kinds.length===v.homes&&v.kinds.every(k=>typeof k==='string'&&k.length>0&&k.length<=24))&&
+    (v.yards===undefined||Array.isArray(v.yards)&&v.yards.length===v.homes&&v.yards[0]===v.p&&new Set(v.yards).size===v.homes&&
+      v.yards.every(p=>int(p)&&p<cols*rows))))return false
   return b.regions.every(r=>r&&r.tech<=10&&inventory(r.stock)&&inventory(r.depot)&&facilities(r,b.regions.length)&&list(r.companies,6)&&r.companies.length===sectors.length&&
     r.companies.every(c=>c&&typeof c.closed==='boolean'&&[c.staff,c.value,c.revenue,c.expense,c.wage].every(int)&&Number.isSafeInteger(c.owner)&&Number.isSafeInteger(c.profit))&&
     (r.order===-1||int(r.order)&&!!recipes[r.order])&&(r.crop===-1||int(r.crop)&&!!varieties[r.crop])&&

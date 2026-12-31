@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import {computed,ref} from 'vue'
+import type {World} from '../lib/companionWorld'
+import {civilization} from '../lib/worldCivilization'
+import {techEras} from '../lib/worldAbyssData'
+import {
+  battleKindNames,chaosDomainNames,civGoodGroups,damageNames,demoStageNames,energySpecMap,fieldUnitNames,
+  gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,regimeNames,zoneNames
+} from '../lib/worldCivData'
+import {totalWorldPopulation} from '../lib/worldCivSim'
+
+const props=defineProps<{world:World}>()
+const emit=defineEmits<{look:[number]}>()
+
+const civ=computed(()=>props.world.civ)
+const net=computed(()=>civilization(props.world.seed))
+const selectedTown=ref(0)
+const activeTown=computed(()=>civ.value?.towns[selectedTown.value]??civ.value?.towns[0])
+const activeBattles=computed(()=>civ.value?.battles.filter(b=>b.status==='active')??[])
+const visibleGangs=computed(()=>civ.value?.gangs.filter(g=>g.discovered&&g.members>0)??[])
+const totalPop=computed(()=>totalWorldPopulation(props.world))
+const petVehicle=computed(()=>personalVehicleSpecs.find(v=>v.id===civ.value?.pet.vehicleId))
+const townFacs=computed(()=>civ.value?.facilities.filter(f=>f.town===selectedTown.value)??[])
+const townZones=computed(()=>civ.value?.zones.filter(z=>z.town===selectedTown.value)??[])
+const recentLogs=computed(()=>civ.value?.logs.slice().reverse().slice(0,30)??[])
+const chaos=computed(()=>civ.value?.chaos)
+const chaosLevel=computed(()=>{
+  const t=chaos.value?.tension??0
+  return t>=76?'连锁临界':t>=48?'敏感共振':t>=24?'微澜潜动':'表层平静'
+})
+const recentChains=computed(()=>chaos.value?.history.slice().reverse().slice(0,8)??[])
+const originLabel:Record<string,string>={pet:'企鹅顺手触发',npc:'居民小意外',wildlife:'动物扰动',infra:'设施小故障'}
+
+function fmtPop(n:number){
+  return n>=10000?(n/10000).toFixed(2)+'万':String(n)
+}
+</script>
+
+<template>
+  <section v-if="civ" class="civ">
+    <div class="banner">
+      <div class="row">
+        <b>大文明演化总览</b>
+        <span class="pill">总人口 {{fmtPop(totalPop)}}</span>
+      </div>
+      <small>
+        现役地图编队 {{civ.units.length}} 支 · 实景交火 {{activeBattles.length}} 处 · 跨城输能 {{civ.energyLinks.length}} 条 · 流放 {{civ.exiles}} 人
+      </small>
+    </div>
+
+    <details class="card" open>
+      <summary>企鹅个人武装与载具 · 见识 {{techEras[civ.pet.knownEra].name}}</summary>
+      <small>个人武装（{{techEras[civ.pet.gearEra].name}}）：<b>{{civ.pet.weapon}}</b> · {{civ.pet.armor}}</small>
+      <small>
+        个人载具：<b>{{petVehicle?petVehicle.name:'步行 / 活体坐骑'}}</b>
+        <template v-if="petVehicle">（油电 {{civ.pet.vehicleFuel}}% · 运力 {{petVehicle.cargo}}）</template>
+      </small>
+      <small>目击实景战役 {{civ.pet.battlesSeen}} 场 · 悬赏 {{civ.pet.bounties}} 次</small>
+    </details>
+
+    <details class="card" open>
+      <summary>混沌蝴蝶效应 · {{chaosLevel}}（张力 {{chaos?.tension??0}}）</summary>
+      <small v-if="!chaos?.chains.length">当前大陆表层平稳，微小扰动仍在混沌吸引子中潜伏累积。</small>
+      <div v-for="ch in chaos?.chains??[]" :key="ch.id" class="box">
+        <div class="row">
+          <b>连锁传导中 · {{originLabel[ch.originKind]??'微小扰动'}}</b>
+          <span class="tag danger">已传导 {{ch.steps.length}} 环</span>
+        </div>
+        <div v-for="(st,si) in ch.steps" :key="si" class="step">
+          <button class="link" @click="emit('look',st.p)">
+            {{si===0?'起风':'→ 第'+si+'环'}} · {{net.towns[st.town]?.name}} · {{st.title}}（{{chaosDomainNames[st.domain]}}）↗
+          </button>
+          <small>{{st.effect}}</small>
+        </div>
+      </div>
+      <details v-if="recentChains.length" class="sub">
+        <summary>历史蝴蝶因果链 · {{recentChains.length}} 条</summary>
+        <div v-for="ch in recentChains" :key="'h'+ch.id" class="box">
+          <small><b>{{originLabel[ch.originKind]??'微小扰动'}}</b> · {{ch.status==='fizzled'?'自然平息':'传导 '+ch.steps.length+' 环后落定'}}</small>
+          <div v-for="(st,si) in ch.steps" :key="si">
+            <button class="link" @click="emit('look',st.p)">
+              {{si===0?'起风':'→'}} {{st.title}}（{{net.towns[st.town]?.name}}）↗
+            </button>
+            <small>{{st.effect}}</small>
+          </div>
+        </div>
+      </details>
+    </details>
+
+    <details class="card" open>
+      <summary>实景动态战场 · {{activeBattles.length}} 处正在交火</summary>
+      <small v-if="!activeBattles.length">当前全大陆暂未爆发实时交火，巡逻队与商队正沿路移动。</small>
+      <div v-for="b in activeBattles" :key="b.id" class="box">
+        <div class="row">
+          <button class="link" @click="emit('look',b.p)">
+            {{battleKindNames[b.kind]}} · {{b.attackerName}} vs {{b.defenderName}} ↗
+          </button>
+          <span class="tag danger">第 {{b.rounds}} 轮 · {{damageNames[b.damageType]}}</span>
+        </div>
+        <small>攻方战力 {{b.attHp}}/{{b.attMax}} · 守方战力 {{b.defHp}}/{{b.defMax}} · {{techEras[b.era].name}}</small>
+      </div>
+    </details>
+
+    <details class="card" open>
+      <summary>地图实时移动编队 · {{civ.units.length}} 支</summary>
+      <small v-if="!civ.units.length">暂无在途编队，城镇将在跨天调度商队、巡逻队与军队。</small>
+      <div v-for="u in civ.units.slice(0,24)" :key="u.id" class="row item">
+        <button class="link" @click="emit('look',u.p)">
+          {{u.name}}（{{fieldUnitNames[u.kind]}}）↗
+        </button>
+        <small>
+          {{u.state==='fighting'?'交火中':u.state==='returning'?'返程':'行进 '+Math.round(u.progress*100)+'%'}}
+          · 战力 {{Math.round(u.strength)}}/{{Math.round(u.maxStrength)}}
+          <template v-if="u.vehicles"> · 载具{{u.vehicles}}</template>
+          <template v-if="u.prisoners"> · 押犯{{u.prisoners}}</template>
+        </small>
+      </div>
+    </details>
+
+    <details v-if="activeTown" class="card" open>
+      <summary>城镇大文明档案 · {{net.towns[activeTown.town]?.name}}</summary>
+      <div class="town-tabs">
+        <button
+          v-for="(t,idx) in civ.towns"
+          :key="t.town"
+          class="chip"
+          :class="{on:selectedTown===idx}"
+          @click="selectedTown=idx"
+        >{{net.towns[idx]?.name}} ({{fmtPop(t.demo.total)}})</button>
+      </div>
+      <div class="box">
+        <div class="row">
+          <b>人口曲线 · {{demoStageNames[activeTown.demo.stage]}}</b>
+          <small>承载 {{fmtPop(activeTown.demo.capacity)}}</small>
+        </div>
+        <small>
+          人口 {{fmtPop(activeTown.demo.total)}}（幼 {{fmtPop(activeTown.demo.young)}} / 青壮 {{fmtPop(activeTown.demo.adult)}} / 老 {{fmtPop(activeTown.demo.elder)}}）
+        </small>
+        <small>
+          出生率 {{activeTown.demo.birthRate}}‰ · 死亡率 {{activeTown.demo.deathRate}}‰ · 预期寿命 {{activeTown.demo.lifeExp}} 岁
+          <template v-if="activeTown.demo.babyBoom>0"> · 战后婴儿潮</template>
+        </small>
+      </div>
+      <div class="box">
+        <b>组织武装与后勤</b>
+        <small>
+          {{orgNames.militia}}{{activeTown.forces.militia}} · {{orgNames.army}}{{activeTown.forces.army}} · {{orgNames.adventurer}}{{activeTown.forces.adventurer}} · {{orgNames.coalition}}{{activeTown.forces.coalition}} · 军载具{{activeTown.forces.vehicles}}
+        </small>
+        <small>
+          民兵持械 {{activeTown.citizenArmedPct}}% · 士气 {{activeTown.forces.morale}} · 军粮 {{activeTown.forces.rationSupply}}% · 弹药 {{activeTown.forces.ammoSupply}}% · 油电 {{activeTown.forces.fuelSupply}}%
+        </small>
+      </div>
+      <div class="box">
+        <div class="row">
+          <b>治理与刑法 · {{regimeNames[activeTown.gov.regime]}}</b>
+          <span class="tag" :class="{danger:activeTown.gov.order<45}">治安 {{activeTown.gov.order}}</span>
+        </div>
+        <small>
+          民意 {{activeTown.gov.approval}} · 犯罪率 {{activeTown.gov.crimeRate}} · 警力 {{activeTown.gov.police}} · 巡警无人机 {{activeTown.gov.drones}}
+          · {{activeTown.gov.gunControl?'禁武管控':'放开配械'}} · {{activeTown.gov.deathPenalty?'保留极刑':'废止死刑'}}
+        </small>
+        <button class="link" @click="emit('look',activeTown.gov.prison.p)">
+          监狱（{{techEras[activeTown.gov.prison.era].name}} · 在押 {{activeTown.gov.prison.inmates}} / 无期 {{activeTown.gov.prison.lifeInmates}} / 劳役 {{activeTown.gov.prison.laborInmates}}{{activeTown.gov.prison.powerLost?' · 断电高危':''}}）↗
+        </button>
+        <small>
+          累计判决：{{penaltyOrder.filter(k=>activeTown!.gov.penalties[k]>0).map(k=>penaltyNames[k]+activeTown!.gov.penalties[k]).join(' · ')||'暂无重案'}}
+        </small>
+      </div>
+      <div class="box">
+        <b>能源设施与城郊农牧工区（发电 {{activeTown.powerGen}} / 需求 {{activeTown.powerDemand}} · 深井惊渊 {{activeTown.deepBreaches}} 次）</b>
+        <div class="inline-links">
+          <button v-for="f in townFacs" :key="'f'+f.id" class="chip" @click="emit('look',f.p)">
+            {{energySpecMap.get(f.kind)?.name}}({{f.hp}}%) ↗
+          </button>
+          <button v-for="z in townZones" :key="'z'+z.id" class="chip" @click="emit('look',z.p)">
+            {{zoneNames[z.kind]}}{{z.livestock?'·畜'+z.livestock:''}} ↗
+          </button>
+        </div>
+      </div>
+      <details v-for="grp in civGoodGroups" :key="grp.id" class="sub">
+        <summary>{{grp.name}}（{{grp.goods.filter(g=>(activeTown!.stock[g]??0)>0).length}}/{{grp.goods.length}}）</summary>
+        <small>
+          {{grp.goods.map(g=>`${g} ${activeTown!.stock[g]??0}`).join(' · ')}}
+        </small>
+      </details>
+    </details>
+
+    <details class="card">
+      <summary>跨城电网与油管（{{civ.energyLinks.length}}）· 已探明黑帮据点（{{visibleGangs.length}}）</summary>
+      <div v-for="e in civ.energyLinks" :key="'el'+e.id" class="row item">
+        <button class="link" @click="emit('look',net.towns[e.from].p)">
+          {{net.towns[e.from]?.name}} ↔ {{net.towns[e.to]?.name}} · {{e.kind==='power'?'高压电网':'输油管道'}} ↗
+        </button>
+        <span class="tag" :class="{danger:e.broken}">{{e.broken?'已炸断':'输送 '+e.flow+'/'+e.capacity}}</span>
+      </div>
+      <div v-for="g in visibleGangs" :key="'g'+g.id" class="row item">
+        <button class="link" @click="emit('look',g.p)">
+          {{g.name}}（{{gangKindNames[g.kind]}} · {{techEras[g.era].name}}）↗
+        </button>
+        <small>成员 {{g.members}} · 武装 {{g.weapons}} · 载具 {{g.vehicles}} · 完整度 {{g.hp}}%</small>
+      </div>
+      <small v-if="!civ.energyLinks.length&&!visibleGangs.length">暂无跨城能源线路或已探明黑帮据点。</small>
+    </details>
+
+    <details class="card">
+      <summary>文明动态纪要 · {{civ.logs.length}} 条</summary>
+      <div v-for="(l,idx) in recentLogs" :key="l.day+'-'+idx" class="item">
+        <small>第 {{l.day}} 天</small>
+        <button v-if="l.p!==undefined" class="link" @click="emit('look',l.p!)">{{l.text}} ↗</button>
+        <small v-else>{{l.text}}</small>
+      </div>
+    </details>
+  </section>
+</template>
+
+<style scoped>
+.civ{display:grid;gap:8px;margin-top:8px}
+.banner{background:#e7eff5;border:1px solid #8fb1c9;border-radius:8px;padding:8px 10px;display:grid;gap:2px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.pill,.tag{font-size:11px;padding:1px 6px;border-radius:10px;background:#d6e4ef;color:#234359}
+.tag.danger{background:#e7b7ab;color:#7e1f14}
+.card{border-bottom:1px solid #e7d4af;padding-bottom:6px}
+.card summary{font-weight:600;color:#41566a;cursor:pointer;margin:4px 0}
+.sub summary{font-size:11px;font-weight:600;color:#684e34;cursor:pointer;margin:3px 0}
+.box,.item{border-top:1px dashed #e2cca2;padding:5px 0;display:grid;gap:2px}
+.town-tabs,.inline-links{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
+button{border:0;font:inherit;color:inherit;cursor:pointer;background:transparent}
+.chip{font-size:11px;padding:2px 7px;border-radius:10px;background:#efe2c6;color:#5a3e24}
+.chip.on{background:#3e6782;color:#fff}
+.link{padding:2px 0;color:#2c5673;text-align:left;font-size:12px;font-weight:600;line-height:1.4}
+.link:hover{text-decoration:underline}
+small{font-size:11px;color:#6f583c;line-height:1.45}
+</style>

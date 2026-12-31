@@ -849,6 +849,19 @@ def valid_city(city):
         if (not isinstance(removed, list) or len(set(removed)) != len(removed)
                 or any(type(i) is not int or not 0 <= i < len(levels) for i in removed)):
             return False
+    if "extra" in city:
+        extra = city["extra"]
+        if not isinstance(extra, list):
+            return False
+        seen = set()
+        for e in extra:
+            if (not isinstance(e, dict)
+                    or type(e.get("p")) is not int or not 0 <= e["p"] < 196608 or e["p"] in seen
+                    or not isinstance(e.get("kind"), str) or not 0 < len(e["kind"].encode("utf-16-le")) <= 48
+                    or type(e.get("level")) is not int or not 1 <= e["level"] < 2**53
+                    or "hp" in e and (type(e["hp"]) is not int or not 0 <= e["hp"] < 100)):
+                return False
+            seen.add(e["p"])
     return True
 
 
@@ -903,7 +916,7 @@ def validate_society(data, previous):
     for c in counts:
         if (not isinstance(c, dict) or not bounded(c.get("people"), 5000)
                 or "city" in c and not valid_city(c["city"])
-                or not bounded(c.get("stores"), 200) or not bounded(c.get("farms"), 14)
+                or not bounded(c.get("stores"), 200) or not bounded(c.get("farms"), 512)
                 or c.get("event") not in ("平年", "洪水", "干旱", "丰收")):
             raise ValueError("invalid census")
     for key, limit in (("homes", len(counts) - 1), ("bonds", 1000)):
@@ -991,15 +1004,16 @@ def validate_civic(data, previous):
         return
     book = society["civic"]
     limits = {"lines": 40, "post": 48, "contracts": 180, "cases": 48, "entries": 96,
-              "history": 128, "years": 100, "policies": 128, "settlements": 8}
+              "history": 128, "years": 100, "policies": 128}
     if (not isinstance(book, dict) or book.get("version") != 1 or book.get("day") != society["day"]
             or type(book.get("mode")) is not int or book["mode"] not in range(3)
             or type(book.get("serial")) is not int or not 0 <= book["serial"] < 2**53
             or prior and book["serial"] < prior["serial"]
             or not isinstance(book.get("regions"), list) or len(book["regions"]) != len(society["counts"])
+            or not isinstance(book.get("settlements"), list)
             or any(not isinstance(book.get(k), list) or len(book[k]) > n for k, n in limits.items())
             or any(not isinstance(book.get(k), dict) or len(book[k]) > n
-                   for k, n in (("cash", 2100), ("workers", 1800), ("titles", 1024)))):
+                   for k, n in (("cash", 2100), ("workers", 1800), ("titles", 65536)))):
         raise ValueError("invalid civic state")
     cash = book["cash"]
     if (any(type(v) is not int or not 0 <= v < 2**53 for v in cash.values())
@@ -1201,6 +1215,7 @@ def validate_world(data, previous):
         for k, m in mods.items():
             if (k not in data.get("built", []) or not isinstance(m, dict)
                     or type(m.get("hp")) is not int or not 0 <= m["hp"] <= 100
+                    or "p" in m and (type(m["p"]) is not int or not 0 <= m["p"] < 196608)
                     or "kind" in m and (not isinstance(m["kind"], str) or not 0 < len(m["kind"].encode("utf-16-le")) <= 96)
                     or "name" in m and (not isinstance(m["name"], str) or not 0 < len(m["name"].encode("utf-16-le")) <= 128)
                     or "level" in m and (type(m["level"]) is not int or not 1 <= m["level"] < 2**53)
@@ -1258,6 +1273,8 @@ def validate_world(data, previous):
                 or "buildOp" in o and o["buildOp"] not in ("none", "new", "upgrade", "repair", "repurpose", "demolish")
                 or "buildTarget" in o and not short_ok(o["buildTarget"], 96)
                 or "buildTo" in o and not short_ok(o["buildTo"], 96)
+                or "buildPlace" in o and o["buildPlace"] not in ("home", "water", "woods", "town", "outpost", "here")
+                or "civBuy" in o and o["civBuy"] not in ("none", "gear", "vehicle")
                 or "animalKind" in o and not short_ok(o["animalKind"], 48)
                 or "mountId" in o and (type(o["mountId"]) is not int or o["mountId"] < 0)
                 or "eventId" in o and (type(o["eventId"]) is not int or o["eventId"] < 1)
@@ -1282,6 +1299,66 @@ def validate_world(data, previous):
                 or type(cb.get("p")) is not int or not 0 <= cb["p"] < 196608
                 or "id" in cb and (type(cb["id"]) is not int or cb["id"] not in build_ids)):
             raise ValueError("invalid custom build job")
+    if "civ" in data:
+        c = data["civ"]
+        counts = data.get("society", {}).get("counts", [])
+        if (not isinstance(c, dict) or c.get("version") != 1
+                or type(c.get("day")) is not int or c["day"] < 0
+                or type(c.get("nextId")) is not int or c["nextId"] < 1
+                or type(c.get("exiles")) is not int or c["exiles"] < 0
+                or type(c.get("totalMacroPop")) is not int or c["totalMacroPop"] < 0
+                or not isinstance(c.get("towns"), list) or len(c["towns"]) != len(counts)
+                or any(not isinstance(c.get(k), list) for k in ("facilities", "energyLinks", "zones", "gangs", "units", "battles", "logs"))
+                or not isinstance(c.get("groupAdapt"), dict) or not isinstance(c.get("pet"), dict)):
+            raise ValueError("invalid civ state")
+        pet = c["pet"]
+        if (type(pet.get("knownEra")) is not int or not 0 <= pet["knownEra"] <= 6
+                or type(pet.get("gearEra")) is not int or not 0 <= pet["gearEra"] <= 6
+                or not isinstance(pet.get("weapon"), str) or not 0 < len(pet["weapon"].encode("utf-16-le")) <= 96
+                or not isinstance(pet.get("armor"), str) or not 0 < len(pet["armor"].encode("utf-16-le")) <= 96
+                or "vehicleId" in pet and (not isinstance(pet["vehicleId"], str) or not 0 < len(pet["vehicleId"].encode("utf-16-le")) <= 64)
+                or type(pet.get("vehicleFuel")) is not int or not 0 <= pet["vehicleFuel"] <= 100
+                or type(pet.get("battlesSeen")) is not int or pet["battlesSeen"] < 0
+                or type(pet.get("bounties")) is not int or pet["bounties"] < 0
+                or type(pet.get("wanted")) is not int or not 0 <= pet["wanted"] <= 100):
+            raise ValueError("invalid civ pet")
+        for idx, t in enumerate(c["towns"]):
+            if (not isinstance(t, dict) or t.get("town") != idx
+                    or not isinstance(t.get("demo"), dict) or not isinstance(t.get("stock"), dict)
+                    or not isinstance(t.get("forces"), dict) or not isinstance(t.get("gov"), dict)
+                    or not isinstance(t["gov"].get("prison"), dict)
+                    or type(t["gov"]["prison"].get("p")) is not int or not 0 <= t["gov"]["prison"]["p"] < 196608
+                    or type(t["gov"]["prison"].get("era")) is not int or not 0 <= t["gov"]["prison"]["era"] <= 6):
+                raise ValueError("invalid civ town")
+        if "chaos" in c:
+            ch = c["chaos"]
+            valid_domains = {"grid", "supply", "market", "tech", "order", "route", "geo", "ecology"}
+            def ok_chain(bc):
+                if (not isinstance(bc, dict) or type(bc.get("id")) is not int or bc["id"] < 1
+                        or type(bc.get("originTown")) is not int or not 0 <= bc["originTown"] < len(counts)
+                        or bc.get("originKind") not in ("pet", "npc", "wildlife", "infra")
+                        or bc.get("status") not in ("active", "settled", "fizzled")
+                        or type(bc.get("intensity")) is not int or not 1 <= bc["intensity"] <= 3
+                        or type(bc.get("nextDay")) is not int or bc["nextDay"] < 0
+                        or not isinstance(bc.get("steps"), list) or not 1 <= len(bc["steps"]) <= 6):
+                    return False
+                return all(
+                    isinstance(st, dict) and type(st.get("day")) is int and st["day"] >= 0
+                    and type(st.get("town")) is int and 0 <= st["town"] < len(counts)
+                    and st.get("domain") in valid_domains
+                    and type(st.get("p")) is int and 0 <= st["p"] < 196608
+                    and isinstance(st.get("title"), str) and 0 < len(st["title"].encode("utf-16-le")) <= 128
+                    and isinstance(st.get("effect"), str) and 0 < len(st["effect"].encode("utf-16-le")) <= 512
+                    for st in bc["steps"]
+                )
+            if (not isinstance(ch, dict)
+                    or not isinstance(ch.get("x"), (int, float)) or isinstance(ch.get("x"), bool) or not 0.0 <= float(ch["x"]) <= 1.0
+                    or not isinstance(ch.get("y"), (int, float)) or isinstance(ch.get("y"), bool) or not 0.0 <= float(ch["y"]) <= 1.0
+                    or type(ch.get("tension")) is not int or not 0 <= ch["tension"] <= 100
+                    or type(ch.get("lastDay")) is not int or ch["lastDay"] < 0
+                    or not isinstance(ch.get("chains"), list) or len(ch["chains"]) > 8 or not all(ok_chain(bc) for bc in ch["chains"])
+                    or not isinstance(ch.get("history"), list) or len(ch["history"]) > 24 or not all(ok_chain(bc) for bc in ch["history"])):
+                raise ValueError("invalid civ chaos")
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     if not modern and len(encoded.encode()) > 65536:
         raise ValueError("oversized world snapshot")

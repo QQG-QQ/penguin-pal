@@ -183,6 +183,8 @@ function worldInput(request){
       buildOp:{...string,enum:['none','new','upgrade','repair','repurpose','demolish']},
       buildTarget:string,
       buildTo:string,
+      buildPlace:{...string,enum:['home','water','woods','town','outpost','here']},
+      civBuy:{...string,enum:['none','gear','vehicle']},
       animalKind:string,
       mountId:{type:'integer'},
       eventId:{type:'integer'},
@@ -202,6 +204,8 @@ function worldOutput(output){
   if(typeof output?.buildOp==='string')out.buildOp=output.buildOp
   if(typeof output?.buildTarget==='string')out.buildTarget=output.buildTarget
   if(typeof output?.buildTo==='string')out.buildTo=output.buildTo
+  if(typeof output?.buildPlace==='string')out.buildPlace=output.buildPlace
+  if(typeof output?.civBuy==='string')out.civBuy=output.civBuy
   if(typeof output?.animalKind==='string')out.animalKind=output.animalKind
   if(Number.isInteger(output?.mountId))out.mountId=output.mountId
   if(Number.isInteger(output?.eventId))out.eventId=output.eventId

@@ -1,5 +1,6 @@
 import type {World} from './companionWorld'
 import {activeMount,mountLoadFactor,mountSpeedFactor} from './worldAnimals'
+import {petPersonalVehicle} from './worldCivSim'
 import {civilization,nearTown} from './worldCivilization'
 import {adjust,firm,fits,petPay,shopOpen} from './worldLedger'
 import {calendar,dayLength,timeLabel} from './worldCalendar'
@@ -78,7 +79,9 @@ export function planWalk(w:World,route:number[],flight=0):March{
   const {sky}=calendar(w)
   const load=Math.min(1,(w.bag.ore+w.bag.stone+w.bag.wood)/80)*mountLoadFactor(w)
   const bonus=w.built.includes('boardwalk')?.15:0
-  const rawSpeed=walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0))*mountSpeedFactor(w,sky)
+  const veh=petPersonalVehicle(w)
+  const vehBoost=veh&&(w.civ?.pet.vehicleFuel??0)>5?veh.speed:1
+  const rawSpeed=walkingSpeed(30,false,sky)*(8+bonus*10-load-(w.energy<36?1:0))*Math.max(mountSpeedFactor(w,sky),vehBoost)
   const speed=Math.max(10,Math.min(50,Math.round(rawSpeed)))
   const offset=new Date(w.time).getTimezoneOffset()
   const table=timetable(w.seed,route,w.time,{speed,offset})

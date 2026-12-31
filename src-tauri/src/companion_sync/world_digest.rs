@@ -159,6 +159,55 @@ fn abyss_summary(data: &Value) -> Option<String> {
     Some(notes.join("，"))
 }
 
+fn civ_summary(data: &Value) -> Option<String> {
+    let civ = data.get("civ")?;
+    let pet = civ.get("pet")?;
+    let weapon = scrub(pet["weapon"].as_str().unwrap_or(""), 24);
+    let armor = scrub(pet["armor"].as_str().unwrap_or(""), 24);
+    let pop = civ["totalMacroPop"].as_u64().unwrap_or(0);
+    let units = civ["units"].as_array().map(|a| a.len()).unwrap_or(0);
+    let active_battles = civ["battles"]
+        .as_array()
+        .map(|a| a.iter().filter(|b| b["status"] == "active").count())
+        .unwrap_or(0);
+    let mut notes = Vec::new();
+    if !weapon.is_empty() && !armor.is_empty() {
+        notes.push(format!("随身装备{weapon}与{armor}"));
+    }
+    if let Some(vid) = pet.get("vehicleId").and_then(Value::as_str) {
+        let vname = match vid {
+            "canoe" => "独木舟",
+            "wagon" => "双轮篷马车",
+            "bicycle" => "自行车",
+            "motorbike" => "燃油摩托",
+            "ev_pickup" => "电动皮卡",
+            "hoverbike" => "悬浮摩托",
+            "shuttle" => "个人穿梭艇",
+            _ => "个人载具",
+        };
+        notes.push(format!("拥有个人载具「{vname}」"));
+    }
+    if pop > 0 {
+        notes.push(format!("周边文明总人口约{pop}人"));
+    }
+    if active_battles > 0 {
+        notes.push(format!("各地有{active_battles}处实景交火、{units}支在途编队"));
+    }
+    if let Some(chains) = civ.get("chaos").and_then(|ch| ch["chains"].as_array()) {
+        if let Some(last_title) = chains
+            .first()
+            .and_then(|c| c["steps"].as_array())
+            .and_then(|s| s.last())
+            .and_then(|st| st["title"].as_str())
+            .map(|s| scrub(s, 24))
+            .filter(|s| !s.is_empty())
+        {
+            notes.push(format!("近来各地出现连锁异动（如「{last_title}」）"));
+        }
+    }
+    if notes.is_empty() { None } else { Some(notes.join("，")) }
+}
+
 fn animals_summary(data: &Value) -> Option<String> {
     let animals = data.get("animals")?;
     let mut items: Vec<String> = Vec::new();
@@ -286,6 +335,9 @@ pub(crate) fn summarize_world(data: &Value) -> Option<String> {
 
     if let Some(animals) = animals_summary(data) {
         parts.push(animals);
+    }
+    if let Some(civ_line) = civ_summary(data) {
+        parts.push(civ_line);
     }
     if let Some(abyss) = abyss_summary(data) {
         parts.push(abyss);

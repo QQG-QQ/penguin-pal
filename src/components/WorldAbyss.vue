@@ -2,6 +2,8 @@
 import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import {civilization} from '../lib/worldCivilization'
+import {settlementTier} from '../lib/worldLedger'
+import {effectiveTownPopulation} from '../lib/worldCivSim'
 import {regions} from '../lib/worldMap'
 import {
   abyssStages,clades,habitatNames,materialNames,outcomeMeta,petPathNames,relationNames,
@@ -26,6 +28,8 @@ const vMonster={
 
 const abyss=computed(()=>props.world.abyss)
 const net=computed(()=>civilization(props.world.seed))
+const dynamicSettlements=computed(()=>props.world.society.civic?.settlements??[])
+const totalTownCount=computed(()=>(abyss.value?.towns.length??0)+dynamicSettlements.value.length)
 const stageMeta=computed(()=>abyssStages.find(s=>s.id===abyss.value?.stage)??abyssStages[0])
 const outcome=computed(()=>abyss.value?outcomeMeta[abyss.value.outcome]:outcomeMeta.evolving)
 const visibleSites=computed(()=>abyss.value?.sites.filter(s=>s.surface||s.discovered)??[])
@@ -82,11 +86,11 @@ function canLocateLog(p?:number){
     </details>
 
     <details class="card" open>
-      <summary>地上文明防线与科技 · {{abyss.towns.length}} 城</summary>
+      <summary>地上文明防线与科技 · {{totalTownCount}} 城<template v-if="dynamicSettlements.length">（含新垦 {{dynamicSettlements.length}} 处）</template></summary>
       <div v-for="(td,i) in abyss.towns" :key="td.town" class="town-box">
         <div class="row">
           <button class="link" @click="emit('look',net.towns[i].p)">
-            {{net.towns[i].name}}（{{world.society.counts[i]?.people??0}}人）↗
+            {{net.towns[i].name}}（{{effectiveTownPopulation(world,i)}}人<template v-if="world.society.counts[i]?.city?.extra?.length"> · 外扩{{world.society.counts[i].city!.extra!.length}}区</template>）↗
           </button>
           <span class="tag" :class="{danger:td.fallen||td.underSiege,ok:td.truceWith>0}">
             {{td.fallen?'已陷落':td.underSiege?'围城中':td.truceWith>0?'有限共存':td.alert>=45?'高警戒':'正常'}}
@@ -106,6 +110,19 @@ function canLocateLog(p?:number){
         </small>
         <small v-if="td.materials.chitin+td.materials.core+td.materials.spore+td.materials.ectoplasm>0">
           战利材料：{{Object.entries(td.materials).filter(([,v])=>v>0).map(([k,v])=>materialNames[k as keyof typeof materialNames]+v).join(' · ')}}
+        </small>
+      </div>
+      <div v-for="st in dynamicSettlements" :key="'st-'+(st.id??st.p)" class="town-box">
+        <div class="row">
+          <button class="link" @click="emit('look',st.p)">
+            {{st.name??'驿路新村'}}（{{settlementTier(st)}} · {{st.people??st.homes*4}}人 · {{st.homes}}栋）↗
+          </button>
+          <span class="tag" :class="{danger:st.fallen||st.underSiege||st.empty>0,ok:!st.fallen&&!st.empty&&st.homes>=6}">
+            {{st.fallen||st.empty>0?'荒废':st.underSiege?'围城中':st.refugee?'避难新建':'发展中'}}
+          </span>
+        </div>
+        <small>
+          科技：<b>{{techEras[st.techEra??0].name}}</b> · 城墙 {{st.wall??4}} · 击退 {{st.raidsRepelled??0}} · 建于 {{st.year}} 年
         </small>
       </div>
     </details>

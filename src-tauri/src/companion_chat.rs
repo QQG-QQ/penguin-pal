@@ -1193,11 +1193,16 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                     "repurpose" => "改建", "demolish" => "拆除", _ => return None,
                 };
                 let target = o.get("target").and_then(Value::as_str).filter(|s| safe_short_token(s, 24))?;
+                let label = o.get("label").and_then(Value::as_str).filter(|s| safe_short_token(s, 32));
                 let w_cost = o.get("wood").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
                 let s_cost = o.get("stone").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
                 let i_cost = o.get("iron").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
                 let c_cost = o.get("coin").and_then(Value::as_u64).filter(|n| *n <= 10000).unwrap_or(0);
-                Some(format!("{op}({op_cn}) target={target} 耗木{w_cost}石{s_cost}铁{i_cost}币{c_cost}"))
+                let named = match label {
+                    Some(l) => format!("{target}({l})"),
+                    None => target.to_string(),
+                };
+                Some(format!("{op}({op_cn}) target={named} 耗木{w_cost}石{s_cost}铁{i_cost}币{c_cost}"))
             }).collect();
             if !items.is_empty() {
                 text.push_str(&format!(" 建造候选:[{}]。", items.join("；")));
@@ -1252,6 +1257,55 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 text.push_str(&format!(" 近期见闻:[{}]。", items.join("；")));
             }
         }
+        let era_names = ["原始时代", "冷兵器时代", "火器时代", "工业时代", "信息时代", "未来时代", "星际科技时代"];
+        if let Some(ke) = opt_num("knownEra", 6) {
+            let era_cn = era_names[ke as usize];
+            let mut civ_parts = vec![format!("见识时代:{era_cn}")];
+            if let Some(gear) = data.get("personalGear").and_then(Value::as_str).filter(|s| safe_short_token(s, 48)) {
+                civ_parts.push(format!("随身武装:{gear}"));
+            }
+            if let Some(veh) = data.get("personalVehicle").and_then(Value::as_str).filter(|s| safe_short_token(s, 32)) {
+                let fuel = opt_num("vehicleFuel", 100).unwrap_or(100);
+                civ_parts.push(format!("个人载具:{veh}(油电{fuel}%)"));
+            }
+            text.push_str(&format!(" 文明与装备:{}。", civ_parts.join("，")));
+        }
+        let nb = opt_num("nearbyBattles", 64).unwrap_or(0);
+        let battle_desc: Vec<String> = data.get("nearbyBattleDesc").and_then(Value::as_array)
+            .map(|a| a.iter().take(2).filter_map(|v| v.as_str().filter(|s| safe_short_token(s, 48)).map(String::from)).collect())
+            .unwrap_or_default();
+        let unit_list: Vec<String> = data.get("nearbyUnits").and_then(Value::as_array)
+            .map(|a| a.iter().take(4).filter_map(|v| v.as_str().filter(|s| safe_short_token(s, 32)).map(String::from)).collect())
+            .unwrap_or_default();
+        let chaos_list: Vec<String> = data.get("nearbyChaos").and_then(Value::as_array)
+            .map(|a| a.iter().take(2).filter_map(|v| v.as_str().filter(|s| safe_short_token(s, 64)).map(String::from)).collect())
+            .unwrap_or_default();
+        if nb > 0 || !unit_list.is_empty() || !chaos_list.is_empty() {
+            let mut scene = Vec::new();
+            if nb > 0 {
+                let detail = if battle_desc.is_empty() { String::new() } else { format!("({})", battle_desc.join("；")) };
+                scene.push(format!("附近正爆发{nb}场实景交火{detail}"));
+            }
+            if !unit_list.is_empty() {
+                scene.push(format!("周边行进编队:[{}]", unit_list.join("、")));
+            }
+            if !chaos_list.is_empty() {
+                scene.push(format!("附近莫名风波:[{}]", chaos_list.join("；")));
+            }
+            text.push_str(&format!(" 眼前动向:{}。", scene.join("，")));
+        }
+        if let Some(shops) = data.get("shopOptions").and_then(Value::as_array) {
+            let items: Vec<String> = shops.iter().take(2).filter_map(|o| {
+                let kind = o.get("kind").and_then(Value::as_str).filter(|k| matches!(*k, "gear" | "vehicle"))?;
+                let label = o.get("label").and_then(Value::as_str).filter(|s| safe_short_token(s, 40))?;
+                let cost = o.get("cost").and_then(Value::as_u64).filter(|n| *n <= 100000)?;
+                let kind_cn = if kind == "gear" { "武装" } else { "载具" };
+                Some(format!("civBuy={kind}({kind_cn}:{label}·{cost}贝币)"))
+            }).collect();
+            if !items.is_empty() {
+                text.push_str(&format!(" 可购置升级:[{}]。", items.join("；")));
+            }
+        }
         let seen_nests = opt_num("seenNests", 64).unwrap_or(0);
         let seen_surface = opt_num("seenSurfaceNests", 64).unwrap_or(0);
         let seen_monsters = opt_num("seenMonsters", 64).unwrap_or(0);
@@ -1298,7 +1352,7 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             text.push_str(&format!(" 当前心愿:{wish}。"));
         }
     }
-    text.push_str(" 请亲自决定下一步具体做什么，顺着刚才的经历、心里记挂的小目标、眼前物资、天气时辰与兴致自然往下过日子；背景经历仅作心里有数，不要每次都挂在嘴边反复复述旧事（例如别反复念叨救援了几次或以前建过什么）。返回严格 JSON：act(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/tame/livestock/visit/trade/rest/sleep/decorate/event)；reply 选心愿(garden/angler/builder/wander/friends/ranch)；region 选已知地区编号0~11、12探索未知方向或-1留在原地；balloon 布尔(是否乘热气球)；buildOp(none/new/upgrade/repair/repurpose/demolish)；buildTarget 填建造候选中的 target 或 none；buildTo 改建目标建筑名或 none；animalKind 选驯兽或添养动物英文代号或 none；mountId 填已驯坐骑id、0步行或-1不变；eventId 填待回应见闻id或0；eventResponse(none/观察/帮忙/调查/记录/社交/避险)；abyssPath(auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat，未感知威胁选auto)；goal 用24字以内写下当前记挂的跨步小目标（可沿用或更新，达成或不想做时填none）；thought 用12~30字自然口语的第一人称自言自语写出眼前念头，像真人平时心里想的那样随性自然，不要写工作汇报，换个说法别和上次重复，不夹杂英文术语，不自称AI或桌宠。");
+    text.push_str(" 请亲自决定下一步具体做什么，顺着刚才的经历、心里记挂的小目标、眼前物资、天气时辰与兴致自然往下过日子；背景经历仅作心里有数，不要每次都挂在嘴边反复复述旧事（例如别反复念叨救援了几次或以前建过什么）。返回严格 JSON：act(farm/fish/mine/wood/forage/build/cook/feed/craft/explore/tame/livestock/visit/trade/rest/sleep/decorate/event)；reply 选心愿(garden/angler/builder/wander/friends/ranch)；region 选已知地区编号0~11、12探索未知方向或-1留在原地（建造时选要把建筑修在哪个已知地区）；balloon 布尔(是否乘热气球)；buildOp(none/new/upgrade/repair/repurpose/demolish)；buildTarget 填建造候选中的 target 或 none；buildTo 改建目标建筑名或 none；buildPlace 建造选址偏好(home家门口/water临水/woods林边/town近镇/outpost外围前哨/here就地)；civBuy 顺道购置升级(none/gear换武装/vehicle买载具)；animalKind 选驯兽或添养动物英文代号或 none；mountId 填已驯坐骑id、0步行或-1不变；eventId 填待回应见闻id或0；eventResponse(none/观察/帮忙/调查/记录/社交/避险)；abyssPath(auto/ranch/adventurer/crafter/defender/tamer/refugee/diplomat，未感知威胁选auto)；goal 用24字以内写下当前记挂的跨步小目标（可沿用或更新，达成或不想做时填none）；thought 用12~30字自然口语的第一人称自言自语写出眼前念头，像真人平时心里想的那样随性自然，不要写工作汇报，换个说法别和上次重复，不夹杂英文术语，不自称AI或桌宠。");
     Ok(text)
 }
 
@@ -1393,6 +1447,16 @@ fn parse_world_plan(result: &Value) -> Result<Value, String> {
     if let Some(to) = result.get("buildTo").and_then(Value::as_str).map(str::trim) {
         if to != "none" && safe_short_token(to, 48) {
             out.insert("buildTo".into(), json!(to));
+        }
+    }
+    if let Some(bp) = result.get("buildPlace").and_then(Value::as_str).map(str::trim) {
+        if matches!(bp, "home" | "water" | "woods" | "town" | "outpost" | "here") {
+            out.insert("buildPlace".into(), json!(bp));
+        }
+    }
+    if let Some(cb) = result.get("civBuy").and_then(Value::as_str).map(str::trim) {
+        if matches!(cb, "gear" | "vehicle") {
+            out.insert("civBuy".into(), json!(cb));
         }
     }
     if let Some(ak) = result.get("animalKind").and_then(Value::as_str).map(str::trim) {
@@ -1783,10 +1847,13 @@ mod tests {
             "nearbyPlots":12,"nearbyMature":3,"nearbyDamaged":1,"customBuilds":2,
             "mounts":[{"id":1,"kind":"horse","active":true}],
             "livestockCount":4,"livestockKinds":["chicken","cow"],
-            "localWildlife":["fox","horse"],
-            "buildOptions":[{"op":"repair","target":"c1","wood":3,"stone":2,"iron":0,"coin":0}]
+            "localWildlife":["fox","horse"]
         });
         let extra = game.as_object_mut().unwrap();
+        extra.insert("buildOptions".into(), json!([
+            {"op":"repair","target":"c1","wood":3,"stone":2,"iron":0,"coin":0},
+            {"op":"new","target":"library","label":"河畔书屋","wood":18,"stone":12,"iron":4,"coin":0}
+        ]));
         extra.insert("chronicle".into(), json!([
             {"day":8,"lastDay":8,"kind":"home_destroyed","region":0,"weight":5,"count":1},
             {"day":12,"lastDay":15,"kind":"friend_lost","region":0,"weight":5,"count":2},
@@ -1815,6 +1882,15 @@ mod tests {
             ("nearbyFriends", json!(1)),
             ("companions", json!([{"kind":"fox","bond":72}])),
             ("recentLife", json!(["终于建好了商队驿站！","https://bad.example/leak"])),
+            ("knownEra", json!(4)),
+            ("personalGear", json!("智能突击步枪/复合战术甲")),
+            ("personalVehicle", json!("电动越野皮卡")),
+            ("vehicleFuel", json!(85)),
+            ("nearbyBattles", json!(1)),
+            ("nearbyBattleDesc", json!(["扫黑远征军交战断桥匪帮"])),
+            ("nearbyUnits", json!(["风车原武装商队","溪谷镇巡防警队"])),
+            ("nearbyChaos", json!(["邮差装反了两城调货信封·货栈按错单连夜装车"])),
+            ("shopOptions", json!([{"kind":"gear","label":"等离子脉冲枪+外骨骼动力甲","cost":260,"town":"风车原"}])),
             ("prevFocus", json!(["wood","build","bad_act"])), ("abyssStage", json!("warfare")), ("activeWars", json!(9)),
         ] { extra.insert(k.into(), v); }
         let prompt = world_prompt(&game).unwrap();
@@ -1824,7 +1900,10 @@ mod tests {
         assert!(prompt.contains("已驯坐骑:[1:野马(当前)]"));
         assert!(prompt.contains("可添养(需2果蔬):[chicken:母鸡,cow:奶牛]"));
         assert!(prompt.contains("附近可寻访驯服动物:[fox:赤狐,horse:野马]"));
-        assert!(prompt.contains("建造候选:[repair(修复) target=c1 耗木3石2铁0币0]"));
+        assert!(prompt.contains("建造候选:[repair(修复) target=c1 耗木3石2铁0币0；new(新建) target=library(河畔书屋) 耗木18石12铁4币0]"));
+        assert!(prompt.contains("文明与装备:见识时代:信息时代，随身武装:智能突击步枪/复合战术甲，个人载具:电动越野皮卡(油电85%)。"));
+        assert!(prompt.contains("眼前动向:附近正爆发1场实景交火(扫黑远征军交战断桥匪帮)，周边行进编队:[风车原武装商队、溪谷镇巡防警队]，附近莫名风波:[邮差装反了两城调货信封·货栈按错单连夜装车]。"));
+        assert!(prompt.contains("可购置升级:[civBuy=gear(武装:等离子脉冲枪+外骨骼动力甲·260贝币)]。"));
         assert!(prompt.contains("可乘热气球远航(balloon=true)"));
         assert!(prompt.contains("上轮打算:心愿builder，行动build，上次刚说过「先把漏雨的木棚修补好。」"));
         assert!(prompt.contains("此刻感受:有点想找人聊聊天。"));
@@ -1849,6 +1928,8 @@ mod tests {
             "buildOp":"repair",
             "buildTarget":"c1",
             "buildTo":"none",
+            "buildPlace":"water",
+            "civBuy":"gear",
             "animalKind":"horse",
             "mountId":1,
             "eventId":7,
@@ -1866,6 +1947,8 @@ mod tests {
         assert_eq!(parsed["buildOp"], "repair");
         assert_eq!(parsed["buildTarget"], "c1");
         assert!(parsed.get("buildTo").is_none());
+        assert_eq!(parsed["buildPlace"], "water");
+        assert_eq!(parsed["civBuy"], "gear");
         assert_eq!(parsed["animalKind"], "horse");
         assert_eq!(parsed["mountId"], 1);
         assert_eq!(parsed["eventId"], 7);

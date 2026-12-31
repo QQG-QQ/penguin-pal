@@ -1,6 +1,7 @@
 import {noise} from './worldMap'
 import {X,Y,type Brush} from './worldScenery'
 import {cityLots,type City,type District} from './worldTown'
+import {buildingEraOf} from './worldCivData'
 
 import type {Region} from './worldLedger'
 import {specialBuilding,type Front} from './worldArchitecture'
@@ -92,10 +93,73 @@ function cottage({r,variant,level}:Front,h:number){
     for(let j=2;j<=14;j+=6)r(a+j,-3,3,3,variant%2?'#ffb652':'#ffe1b1')
   }
 }
+function eraStructure(f:Front,era:number){
+  const {r,kind,level,night,t,variant}=f
+  if(era===0){
+    const h=19+level*6
+    r(-22,-h,44,h+2,ink);r(-20,-h,40,h,'#a37b52')
+    for(let x=-18;x<=16;x+=11)r(x,-h,3,h,'#6b472b')
+    for(let j=0;j<6;j++){
+      const w=26-j*4
+      r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,j%2?'#c79a4c':'#dfb862')
+    }
+    r(-5,-14,10,15,ink);r(-4,-13,8,13,'#4a3223')
+    return true
+  }
+  if(era===3&&/红砖公寓|机械厂|化肥厂|食品加工厂|兵工厂|炼油厂|发电站|重工冶炼厂/.test(kind)){
+    const h=34+level*14,industrial=!/公寓/.test(kind)
+    r(-27,-h,54,h+2,ink);r(-25,-h,50,h,industrial?'#7f5951':'#a35143')
+    for(let y=12;y<h;y+=12)for(let x=-20;x<=14;x+=11){
+      r(x,-y,7,8,ink);r(x+1,-y+1,5,6,night&&(x+y+variant)%3?'#ffcf68':'#6e8f9e')
+    }
+    if(industrial){
+      for(let x=-24;x<20;x+=16){r(x,-h-8,14,8,'#4f5b66');r(x,-h-10,10,3,'#88b5c4')}
+      r(14,-h-26,7,28,'#544042');r(14,-h-20,7,3,cream)
+      const s=(t/105)%16;r(15+s*0.2,-h-30-s,6,5,'#57535c88')
+    }else{
+      r(-27,-h-4,54,5,'#56626e');r(-25,-h-3,50,2,stone)
+    }
+    return true
+  }
+  if(era===4&&/现代高层|自动化工厂|电子晶圆厂|冷链物流|科研中心|无人机港|智能温室群|光伏电站阵|精密合金厂/.test(kind)){
+    const h=44+level*16
+    r(-25,-h,50,h+2,ink);r(-23,-h,46,h,'#51738f')
+    for(let y=10;y<h-4;y+=10)for(let x=-19;x<=13;x+=10){
+      r(x,-y,7,7,night&&(x+y+variant)%2?'#9ef2ff':'#7cc2db')
+      r(x,-y,7,2,'#d9f7ff')
+    }
+    r(-24,-h-4,48,5,'#374c5e');r(-16,-h-9,14,5,'#235a9c');r(12,-h-22,2,18,slate);r(11,-h-24,4,3,night?'#ff5252':'#7af0ff')
+    return true
+  }
+  if(era===5&&/生态塔楼|机甲工坊|垂直农塔|医疗舱中心|量子实验室|聚变电站|晶核反应堆|纳米制造厂|细胞蛋白工厂/.test(kind)){
+    const h=52+level*16
+    r(-23,-h,46,h+2,'#36495c');r(-21,-h+2,42,h-2,'#e3f1f8')
+    for(let y=12;y<h-4;y+=12){
+      r(-17,-y,34,4,'#60d9f0')
+      r(-19,-y+4,5,5,'#57b85e');r(14,-y+4,5,5,'#57b85e')
+    }
+    r(-18,-h-7,36,8,'#b8d8e8');r(-10,-h-13,20,6,'#73f2ff')
+    return true
+  }
+  if(era===6&&/穹顶社区|自主机械工厂|轨道发射港|行星防卫中枢|反物质能源核|轨道船坞|生态补给库|行星医疗中枢/.test(kind)){
+    const h=46+level*14
+    r(-26,-h,52,h+2,'#2c3b52');r(-24,-h+2,48,h-2,'#d8ebfa')
+    for(let j=0;j<5;j++){
+      const w=26-j*4
+      r(-w,-h-j*4,w*2,4,j%2?'#78ecff':'#c4f6ff')
+    }
+    r(-22,-h+10,44,3,'#78ecff');r(-22,-h+26,44,3,'#ff82ef')
+    r(-2,-h-34,4,22,'#8df2ff')
+    return true
+  }
+  return false
+}
 function building(f:Front){
   const {r,kind,level,variant}=f
   r(-26,-5,57,10,'#402c3552')
   if(['公园','水井','水塔'].includes(kind))return square(f)
+  const era=buildingEraOf(kind)
+  if(eraStructure(f,era))return
   if(specialBuilding(f))return
   const h=24+17*(level-1)
   r(-27,-18,57,23,'#7754353f')

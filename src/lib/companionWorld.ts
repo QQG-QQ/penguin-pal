@@ -2,7 +2,9 @@ import {fieldWater,footPosition,planWalk,prepare,travelCost,type March,type Pack
 import {attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
-import {buildDisplayName,customBlueprints,customPlotMature,demolishCustomBuild,demolishLandmark,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
+import type {CivState} from './worldCivData'
+import {buyPetCivUpgrade,ensureCiv,petPersonalVehicle,stepCivRealtime} from './worldCivSim'
+import {buildDisplayName,customBlueprints,customPlotMature,defaultProjectLocation,demolishCustomBuild,demolishLandmark,findBuildTileForPlace,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
@@ -12,7 +14,7 @@ import {knowsRegion,learn,sight,trace} from './worldKnowledge'
 import {blocked,catalog,closures,marin,responses,risky,type EventBook,type Response} from './worldEventData'
 import {eventBook,progressEvents} from './worldEvents'
 import {listen} from './worldNews'
-import {civilization,districtTown,nearTown,openLand,projectSite} from './worldCivilization'
+import {civilization,districtTown,nearTown,openLand} from './worldCivilization'
 import {encounter,foundSociety,landUse,resident,type Society} from './worldSociety'
 import {rules} from './worldClimate'
 import {culture} from './worldCommunity'
@@ -70,6 +72,7 @@ export interface World {
   scars?:TerrainScar[]
   animals?:AnimalBook
   abyss?:AbyssState
+  civ?:CivState
   customPlots?:CustomPlot[]
   customBuilds?:CustomBuild[]
   landmarkMods?:Record<string,LandmarkMod>
@@ -207,6 +210,7 @@ export function createWorld(seed:number,now:number,mind:Mind):World{
   w.bag.wood=2
   initializeCivic(w)
   ensureAbyss(w)
+  ensureCiv(w)
   if(calendar(w).hour>=6)morning(w,mind)
   w.job=decide(w,mind)
   progressSpaces(w)
@@ -304,7 +308,7 @@ function target(w:World,act:Action,project?:Project){
     const area=regionOf(destination(w))
     const shelter=area===island?'hut':area===2?'lodge':area===6?'camp':area===7?'caravan':undefined
     if(shelter&&w.built.includes(shelter)){
-      const lodge=projectSite(w.seed,workIndex(shelter))
+      const lodge=projectLocation(w,shelter)
       if(distance(lodge,destination(w))<=30)return lodge
     }
     return area&&nearTown(civilization(w.seed),destination(w))<0?destination(w):w.home
@@ -318,12 +322,7 @@ function target(w:World,act:Action,project?:Project){
     return known.length?pick(w,known).home:sites.visit
   }
   if(act==='build'){
-    const slot=workIndex(project!)
-    if(slot>=0)return projectSite(w.seed,slot)
-    if(project==='bridge'||project==='beacon')return sites[project]
-    if(project==='pier')return sites.fish
-    if(project==='barn'||project==='coop')return sites.feed
-    return w.home
+    return projectLocation(w,project!)
   }
   return sites[act]
 }
@@ -507,7 +506,7 @@ function chooseRegion(w:World,m:Mind,act:Action){
     const town=knowsRegion(w,i)?districtTown(net,i):undefined,land=w.lands[i]
     if((act==='visit'||act==='trade')&&!town)return 0
     if(act==='mine'&&!openLand(w.seed,sights[i][0].p))return 0
-    let weight=land.visits?1:3
+    let weight=land.visits?1:petPersonalVehicle(w)?5:3
     if(i===here)weight*=5
     else if(w.time-land.last<3600000)weight*=.25
     if(aiRegion===i)weight*=4
@@ -654,26 +653,48 @@ function aiBuildResolution(w:World,order:WorldAiOrder):{project?:Project;custom?
     }
     return {shortage:'目前没有可改建的建筑。'}
   }
+  const pickPlace=()=>{
+    const exiled=!!w.abyss?.pet.exiled
+    const targetRegion=order.region!==undefined&&unlocked(order.region,w.built)?order.region
+      :order.buildPlace==='here'?regionOf(from)
+      :order.buildPlace==='home'?0
+      :order.buildPlace?regionOf(from)
+      :exiled?regionOf(from):0
+    const place=order.buildPlace??(targetRegion===0?'home':order.region!==undefined?'town':'here')
+    return {targetRegion,place}
+  }
   if(t&&Object.prototype.hasOwnProperty.call(projects,t)&&!w.built.includes(t as Project)){
     const key=t as Project,slot=workIndex(key)
-    if(slot>=0&&(!w.built.includes('house')||!unlocked(workRegion(slot),w.built)))return {shortage:'那处工地所在区域尚未通达，暂无法动工。'}
+    const {targetRegion,place}=pickPlace()
+    if(slot>=0&&(!w.built.includes('house')||!unlocked(targetRegion,w.built)))return {shortage:'得先建好木屋且目标区域通达才能动工。'}
     if(key==='loft'&&!w.built.includes('house'))return {shortage:'得先建好木屋才能加建阁楼。'}
     const [name,cost]=projects[key] as readonly [string,Costs]
-    return checkCost(cost,'新建'+name)??{project:key,cost,p:target(w,'build',key),title:'新建'+name}
+    const fail=checkCost(cost,'新建'+name)
+    if(fail)return fail
+    const fixed=key==='house'||key==='loft'||key==='bridge'
+    const p=fixed?defaultProjectLocation(w,key):(findBuildTileForPlace(w,targetRegion,place,from)??defaultProjectLocation(w,key))
+    return {project:key,cost,p,title:'新建'+name}
   }
   const bpIdx=t?customBlueprints.findIndex(b=>b.kind===t||b.name===t):-1
   if(bpIdx>=0){
     const spec=customBlueprints[bpIdx]
+    if((spec.era??0)>(w.civ?.pet.knownEra??0))return {shortage:'这项时代工艺得先见识更高时代的城镇才能掌握。'}
     const fail=checkCost(spec.cost,'新建'+spec.name)
     if(fail)return fail
-    const p=findOpenBuildTile(w,from)??findOpenBuildTile(w,w.home)
-    if(p===undefined)return {shortage:'附近暂时找不到合适的建筑空地。'}
+    const {targetRegion,place}=pickPlace()
+    const p=findBuildTileForPlace(w,targetRegion,place,from)??findOpenBuildTile(w,targetRegion===0?w.home:from)
+    if(p===undefined)return {shortage:'所选区域暂时找不到合适的建筑空地。'}
     return {custom:{op:'new',bp:bpIdx,p},cost:spec.cost,p,title:'新建'+spec.name}
   }
   const fallbackProj=nextSite(w)
   if(fallbackProj){
     const [name,cost]=projects[fallbackProj] as readonly [string,Costs]
-    return checkCost(cost,'新建'+name)??{project:fallbackProj,cost,p:target(w,'build',fallbackProj),title:'新建'+name}
+    const fail=checkCost(cost,'新建'+name)
+    if(fail)return fail
+    const fixed=fallbackProj==='house'||fallbackProj==='loft'||fallbackProj==='bridge'
+    const {targetRegion,place}=pickPlace()
+    const p=fixed?defaultProjectLocation(w,fallbackProj):(findBuildTileForPlace(w,targetRegion,place,from)??defaultProjectLocation(w,fallbackProj))
+    return {project:fallbackProj,cost,p,title:'新建'+name}
   }
   return {shortage:'暂时还没确定具体要建哪座建筑。'}
 }
@@ -700,6 +721,10 @@ function executeAiOrder(w:World,m:Mind,order:WorldAiOrder):Job{
   if(order.abyssPath&&w.abyss&&!w.abyss.pet.ranchDestroyed&&!w.abyss.pet.exiled&&order.abyssPath!=='refugee'){
     w.abyss.pet.path=order.abyssPath
     w.abyss.pet.lastPathDay=w.abyss.day
+  }
+  if(order.civBuy==='gear'||order.civBuy==='vehicle'){
+    const purchased=buyPetCivUpgrade(w,order.civBuy,civilization(w.seed))
+    if(purchased.ok&&purchased.msg)note(w,purchased.msg,true)
   }
   const from=destination(w)
   const fallbackLabel=order.act==='tame'?'寻访驯兽':order.act==='livestock'?'添养家畜':order.act==='event'?'查看见闻':actions[order.act as Action]
@@ -846,7 +871,8 @@ function decide(w:World,m:Mind,aiControlled=false):Job{
   const project=nextSite(w)
   const customPlan=nextCustomBuild(w)
   const [act,reason,requested]=chooseAction(w,m,project,customPlan)
-  const useCustomBuild=act==='build'&&!!customPlan&&(!project||customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark'||customPlan.job.op==='demolish'||customPlan.job.op==='demolishLandmark'||reason.includes(customPlan.title))
+  const projectReady=!!project&&!missing(w,projects[project][1])
+  const useCustomBuild=act==='build'&&!!customPlan&&(!projectReady||customPlan.job.op==='repair'||customPlan.job.op==='repairLandmark'||customPlan.job.op==='demolish'||customPlan.job.op==='demolishLandmark'||reason.includes(customPlan.title))
   const plan=!requested&&act!=='sleep'&&eventPlan(w,m)
   if(plan)return plan
   if(act==='explore'||act==='trade'||act==='visit'){
@@ -1085,7 +1111,12 @@ function produce(w:World,act:Action){
       w.society.civic!.garden.fed=w.society.day;w.society.civic!.garden.manure++
       const yieldInfo=feedRanchAnimals(w)
       b.egg+=yieldInfo.eggs
-      if(yieldInfo.woolCoin)b.coin+=yieldInfo.woolCoin
+      if(yieldInfo.woolCoin){
+        if(!petPay(w,firm(0,2),-yieldInfo.woolCoin,'采购')){
+          b.coin+=yieldInfo.woolCoin
+          if(w.society.civic){w.society.civic.cash.pet+=yieldInfo.woolCoin;w.society.civic.supply+=yieldInfo.woolCoin}
+        }
+      }
       const who=yieldInfo.names.length?yieldInfo.names.join('、'):'小鸡'
       if(w.built.includes('barn')){
         b.milk+=Math.max(1,yieldInfo.milk)
@@ -1215,6 +1246,11 @@ function finish(w:World){
       if(customBuild)return finishCustomBuild(w,customBuild)
       if(project&&!w.built.includes(project)&&pay(w,projects[project][1])){
         w.built.push(project);property(w,project)
+        const builtAt=destination(w)
+        if(project!=='house'&&project!=='loft'&&project!=='bridge'&&builtAt!==defaultProjectLocation(w,project)){
+          w.landmarkMods??={}
+          w.landmarkMods[project]={...(w.landmarkMods[project]??{hp:100}),p:builtAt}
+        }
         if((project==='coop'||project==='barn')&&!w.aiPlan&&!w.aiOrder)stockRanch(w)
         while(w.beds.length<fieldCount(w.built))w.beds.push(newBed(w.beds.length))
         if(w.built.length>=7)w.nextBuild=w.time+3*3600000
@@ -1334,11 +1370,12 @@ export function finishTravel(w:World,now:number,m:Mind){
 export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=false){
   if(w.intent&&(now<w.time||now-w.time>offlineLimit&&now>w.intent.until))delete w.intent
   const before=w.job,previousTime=w.time,previousDay=w.society.day
-  let eventChange=!w.events||!w.society.civic||!w.abyss
+  let eventChange=!w.events||!w.society.civic||!w.abyss||!w.civ
   initializeCivic(w)
   const abyssBefore=w.abyss?.history.length??0
   const abyssLastDay=w.abyss?.history[abyssBefore-1]?.day??-1
   ensureAbyss(w)
+  ensureCiv(w)
   w.events??=eventBook(w.stamp)
   if(!offline)finishTravel(w,now,m)
   const resting=(w.job.act==='sleep'||!!w.job.march||!!w.job.ride)&&now<=w.job.end+offlineLimit
@@ -1400,6 +1437,12 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
     }else if(time===now)break
   }
   w.time=now
+  const civStep=300000
+  const startBucket=Math.floor(previousTime/civStep),endBucket=Math.floor(now/civStep)
+  const civTicks=Math.min(12,Math.max(0,endBucket-startBucket))
+  for(let k=0;k<civTicks;k++){
+    stepCivRealtime(w,civilization(w.seed),civStep,(endBucket-civTicks+k+1)*civStep)
+  }
   if(w.clock){
     w.clock.dayStart=calendar(w).dayStart
     w.clock.realAt+=Math.round((now-w.stamp)/w.clock.rate)

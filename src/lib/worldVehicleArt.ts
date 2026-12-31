@@ -6,7 +6,7 @@ import {lineMode,position} from './worldTransit'
 import {X,Y,type Brush} from './worldScenery'
 
 const ink='#302e40',ivory='#fff2cc',gold='#ffbf53',steel='#738595',red='#c44130',blue='#216074',glass='#91d5dc'
-type Vehicle={r:Brush;line:Run;t:number;night:boolean;dy:number}
+type Vehicle={r:Brush;line:Run;t:number;night:boolean;dy:number;era:number}
 function cabin({r,line,night}:Vehicle,x:number,y:number,n:number){
   for(let i=0;i<n;i++){
     const a=x+9*i
@@ -20,8 +20,19 @@ function parcel(r:Brush,x:number,y:number,mail:boolean){
   r(x+5,y+1,2,8,mail?red:gold);r(x+1,y+4,10,2,mail?red:gold)
 }
 function roadVehicle(v:Vehicle,rail:boolean,trailer:boolean){
-  const {r,line,dy}=v
-  const color=rail?blue:'#dc6738',head=dy<0?-1:1
+  const {r,line,dy,era}=v
+  if(era<=2&&!rail){
+    r(-18,-18,32,16,ink);r(-16,-16,28,12,'#c79d65');r(-14,-21,24,6,ivory)
+    r(-13,-2,6,6,ink);r(5,-2,6,6,ink)
+    if(!trailer){r(15,-12,9,9,'#8d5b37');r(21,-15,4,5,'#6a4227')}
+    return
+  }
+  if(era>=5){
+    const body=rail?'#e6f5ff':'#d4ebf7',trim=era===6?'#ff75f5':'#68ebff'
+    r(-22,-18,44,16,ink);r(-20,-16,40,12,body);r(-18,-12,36,4,'#7ddcf0');r(-18,-3,36,2,trim)
+    return
+  }
+  const color=era===4?(rail?'#2a84b8':'#3d9c7d'):rail?blue:'#dc6738',head=dy<0?-1:1
   if(dy){
     r(-12,-33,25,46,ink);r(-10,-31,21,41,color)
     r(-10,-28,21,28,ivory);r(-8,-26,17,24,steel)
@@ -50,13 +61,18 @@ function roadVehicle(v:Vehicle,rail:boolean,trailer:boolean){
   r(18,-6,5,4,line.held?red:gold)
 }
 function ferry(v:Vehicle){
-  const {r,t,line}=v
+  const {r,t,line,era}=v
   for(let j=0;j<4;j++){
     const x=-44+(Math.floor(t/240)+j*7)%14
     r(x,-3+j*4,14,2,'#ddffffab')
   }
+  if(era<=2){
+    r(-24,-6,48,11,ink);r(-22,-4,44,7,'#945e36')
+    r(-2,-38,3,34,'#6d4327');r(1,-36,16,22,ivory);r(-16,-32,14,18,'#f2dfb3')
+    return
+  }
   r(-28,-7,61,13,ink);r(-23,4,49,7,ink)
-  r(-26,-5,56,6,blue);r(-22,2,47,6,red);r(-29,-7,62,3,ivory)
+  r(-26,-5,56,6,era>=5?'#dceef7':blue);r(-22,2,47,6,era>=5?'#68ebff':red);r(-29,-7,62,3,ivory)
   r(-19,-23,38,16,ink);r(-17,-21,34,13,ivory)
   r(-12,-33,28,12,ink);r(-10,-31,24,10,ivory);r(-7,-29,18,5,blue)
   cabin(v,-13,-20,3)
@@ -65,8 +81,14 @@ function ferry(v:Vehicle){
   for(const x of [-19,17]){r(x,-6,8,8,ivory);r(x+2,-4,4,4,red)}
   if(line.contract)parcel(r,-29,-16,false)
 }
-function airship({r,t,line}:Vehicle){
+function airship({r,t,line,era}:Vehicle){
   r(-36,1,72,7,'#1a233944');r(-25,-2,50,11,'#23334737')
+  if(era>=4){
+    const col=era===6?'#eef7ff':era===5?'#d6eefc':'#c4d6e3',glow=era===6?'#ff75f5':'#68ebff'
+    r(-26,-62,52,14,ink);r(-24,-60,48,10,col);r(-12,-66,24,6,'#7fd8f0')
+    r(-32,-56,12,4,steel);r(20,-56,12,4,steel);r(-20,-49,40,2,glow)
+    return
+  }
   for(const d of [-1,1]){
     r(-41,-74+d*13,15,12,ink);r(-39,-72+d*13,12,8,red)
     for(let i=0;i<10;i++)r(14*d+i*d,-46-i*2,2,3,ink)
@@ -98,12 +120,13 @@ export function fleet(r:Brush,w:World,map:Network,view:{t:number;night:boolean;v
   const {t,night,visible}=view
   for(const line of w.society.civic!.lines){
     if(line.foot)continue
+    const era=Math.max(w.abyss?.towns[line.from]?.techEra??0,w.abyss?.towns[line.to]?.techEra??0)
     for(const gap of line.mode===2?[4,2,0]:[0]){
       const {p,q,fraction,dx,dy,progress}=position(w,map,line,gap)
       if(!visible(p)||gap&&!progress)continue
       const x=X(p)+(X(q)-X(p))*fraction,y=Y(p)+(Y(q)-Y(p))*fraction
       const local:Brush=(u,v,a,b,c)=>r(x+(dx<0?-u-a:u),y+v,a,b,c)
-      model({r:local,line,dy,t:line.held||w.time<line.depart?0:t,night},gap>0)
+      model({r:local,line,dy,t:line.held||w.time<line.depart?0:t,night,era},gap>0)
     }
   }
 }

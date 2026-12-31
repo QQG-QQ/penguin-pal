@@ -275,7 +275,15 @@ function maintain(s:Society,i:number,labor:number[]){
 }
 function factory(map:Network,s:Society,i:number,hands:number){
   const r=s.civic!.regions[i],c=s.counts[i],plan=map.layout.districts[i]
-  if(!hands||c.event==='洪水'||r.upkeep?.power===false)return
+  if(!hands||c.event==='洪水')return
+  const lowPower=r.upkeep?.power===false
+  if(lowPower&&r.tech>=5)return
+  const adaptedLot=(lot:Lot):Lot=>{
+    if(!lowPower||!lot.电力)return lot
+    const next:Lot={...lot}
+    delete next.电力
+    return next
+  }
   if(r.wear>=24){
     if(!adjust(s,i,{零件:-1,工具:-1})&&!adjust(s,i,{钢材:-2,木材:-1,电力:-1,废料:1})&&
       !adjust(s,i,{矿砂:-4,燃料:-2,废料:1})&&!adjust(s,i,{废料:-4,木材:-2,燃料:-1}))return
@@ -288,7 +296,7 @@ function factory(map:Network,s:Society,i:number,hands:number){
       +(j===2&&stock(s,i,'零件')<2||j===3&&stock(s,i,'工具')<4?20:0)-stock(s,i,wanted[j])
     const possible=recipes.map((_,j)=>j).filter(j=>(j!==6||stock(s,i,'肥料')<24||stock(s,i,'废料')>12)&&
       (j!==7||stock(s,i,'燃料')<12)&&(j!==0||stock(s,i,'矿砂')<36)&&recipes[j].sites.some(k=>service(plan,c,k))&&
-      (j!==0||r.ore>=6&&!r.protected)&&fits(s,i,recipes[j].lot))
+      (j!==0||r.ore>=6&&!r.protected)&&fits(s,i,adaptedLot(recipes[j].lot)))
     r.order=possible.sort((a,d)=>urgency(d)-urgency(a))[0]??-1
   }
   const recipe=recipes[r.order]
@@ -298,13 +306,14 @@ function factory(map:Network,s:Society,i:number,hands:number){
   }
   r.work+=Math.min(8,hands)+r.tech
   if(r.work<recipe.days*4)return
-  if(adjust(s,i,recipe.lot)){
+  const lot=adaptedLot(recipe.lot)
+  if(adjust(s,i,lot)){
     if(r.order===0)r.ore-=6
-    if(recipe.lot.工具){
-      industry(r).tools+=recipe.lot.工具
-      transfer(s.civic!,firm(i,0),firm(i,1),recipe.lot.工具*3,'采购')
+    if(lot.工具){
+      industry(r).tools+=lot.工具
+      transfer(s.civic!,firm(i,0),firm(i,1),lot.工具*3,'采购')
     }
-    r.pollution+=Number((recipe.lot.废料??0)>0)
+    r.pollution+=Number((lot.废料??0)>0)
     r.wear++;r.orders++
   }
   r.work=0;r.order=-1

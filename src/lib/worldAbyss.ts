@@ -2,6 +2,7 @@ import type {World} from './companionWorld'
 import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
+import {foundRefugeeSettlement} from './worldDevelopment'
 import {adjust,contract,firm,office,record,stock,transfer} from './worldLedger'
 import {cols,distance,noise,regionOf,regions,rows,sites,xOf,yOf} from './worldMap'
 import {applyWarCasualties,migrate,personName} from './worldPopulation'
@@ -51,11 +52,37 @@ function pickCladeForHabitat(seed:number,salt:number,habitat:SiteHabitat,depth:n
   return pool[Math.floor(rng(seed,salt,31)*pool.length)]??'swarm'
 }
 
+const groupAdjectives=['幽冥','深脉','暗岩','寒雾','赤渊','古窟','星沉','伏流','裂谷','霜脉','玄幽','荒寂']
+const caveAdjectives=['深脉','幽暗','古裂','玄岩','潜流','沉渊','赤脉','寒渊','断层','暗窟']
+const tamedCubNames:Record<MonsterClade,string[]>={
+  swarm:['小甲壳','绒蛛仔','萤虫仔'],
+  mineral:['小晶岩','圆石仔','星矿仔'],
+  fungal:['小菌灵','软孢仔','荧光菇仔'],
+  behemoth:['小岩兽','幼鳞仔','地脉幼兽'],
+  spectral:['小幽灵','微光灵','霜影仔'],
+  sapient:['小掘民','晶语童','地裔伙伴']
+}
+function naturalGroupName(clade:MonsterClade,site:UndergroundSite,id:number,seed:number){
+  const names=cladePrefixes[clade]
+  const base=names[id%names.length]
+  const adj=groupAdjectives[Math.abs(seed+id*7+site.region*3)%groupAdjectives.length]
+  return adj.slice(0,1)+base
+}
+function naturalSiteName(region:number,habitat:SiteHabitat,surface:boolean,id:number,seed:number){
+  if(surface)return `${regions[region].name}地表巢穴`
+  const adj=caveAdjectives[Math.abs(seed+id*5+region*11)%caveAdjectives.length]
+  const suf=siteSuffix[habitat][id%siteSuffix[habitat].length]
+  return `${regions[region].name}${adj}${suf}`
+}
+function naturalTamedName(clade:MonsterClade,id:number){
+  const pool=tamedCubNames[clade]
+  return pool[id%pool.length]
+}
+
 function makeGroup(a:AbyssState,seed:number,site:UndergroundSite,clade:MonsterClade,pop:number,day:number,faction?:number):MonsterGroup{
   const id=a.nextId++
   const spec=clades[clade]
-  const names=cladePrefixes[clade]
-  const name=names[id%names.length]+'#'+id
+  const name=naturalGroupName(clade,site,id,seed)
   const deepBonus=Math.max(0,site.depth-2)
   return {
     id,clade,name,siteId:site.id,pop:Math.max(1,Math.round(pop)),biomass:Math.round(pop*10),
@@ -107,7 +134,7 @@ export function createAbyss(seed:number,day:number,society:Society,home:number):
     const area=regionOf(entry.p)
     const suffixList=siteSuffix[entry.habitat]
     const prefix=entry.depth>=4?'深脉':'';
-    const name=regions[area].name+prefix+suffixList[idx%suffixList.length]+(idx>=12?`#${id}`:'')
+    const name=idx>=12?naturalSiteName(area,entry.habitat,false,id,seed):regions[area].name+prefix+suffixList[idx%suffixList.length]
     const temp=entry.habitat==='volcanic'?42+entry.depth*4:entry.habitat==='subriver'?10-entry.depth:16-entry.depth*2+Math.round((rng(seed,idx,9)-0.5)*14)
     seeds.push({
       id,name,habitat:entry.habitat,p:entry.p,region:area,depth:entry.depth,surface:false,
@@ -173,6 +200,19 @@ export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'|'chroni
       if(w.chronicle?.length){
         w.chronicle=w.chronicle.filter(e=>e.kind!=='monster_fought'&&e.kind!=='monster_seen')
       }
+    }
+    const siteMap=new Map(w.abyss.sites.map(st=>[st.id,st]))
+    for(const st of w.abyss.sites){
+      if(/#\d+$/.test(st.name))st.name=naturalSiteName(st.region,st.habitat,st.surface,st.id,w.seed)
+    }
+    for(const g of w.abyss.groups){
+      if(/#\d+$/.test(g.name)){
+        const st=siteMap.get(g.siteId)
+        g.name=st?naturalGroupName(g.clade,st,g.id,w.seed):g.name.replace(/#\d+$/,'')
+      }
+    }
+    for(const t of w.abyss.pet.tamed){
+      if(/#\d+$/.test(t.name))t.name=naturalTamedName(t.clade,t.id)
     }
   }
   return w.abyss
@@ -341,7 +381,7 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
           const newId=a.nextId++
           const nextSite:UndergroundSite={
             id:newId,
-            name:toSurface?`${regions[area].name}地表巢穴`:`${regions[area].name}深脉新窟#${newId}`,
+            name:naturalSiteName(area,toSurface?'burrow':site.habitat,toSurface,newId,seed),
             habitat:toSurface?'burrow':site.habitat,
             p:nextP,region:area,depth:newDepth,surface:toSurface,
             capacity:Math.max(25,(toSurface?60:50+newDepth*20)-nearbyCount*6),
@@ -809,7 +849,15 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
           evac.refugees+=fled
         }
         addLog(a,day,`${map.towns[i].name}防线崩毁，被${activeRaidTarget.name}攻陷！`,true,townPos)
-        if(s.civic)record(s.civic,i,'防线失守，城镇陷落')
+        if(s.civic){
+          record(s.civic,i,'防线失守，城镇陷落')
+          const avoid=a.sites.filter(st=>st.surface).map(st=>st.p)
+          const year=new Date(day*86400000).getUTCFullYear()
+          const camp=foundRefugeeSettlement(map,s,i,year,Math.max(8,td.refugees||10),avoid)
+          if(camp){
+            addLog(a,day,`${map.towns[i].name}幸存居民迁往安全地带，建立新聚落「${camp.name}」。`,true,camp.p)
+          }
+        }
       }
     }else{
       td.underSiege=false;td.siegeDays=0
@@ -874,6 +922,45 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
             addLog(a,day,`${map.towns[i].name}远征队清除了${targetSite.name}的${foe.name}，缴获${materialNames[drop]}。`,false,targetSite.p)
           }
         }
+      }
+    }
+  }
+
+  const surfaceSiteMap=new Map(a.sites.filter(st=>st.surface).map(st=>[st.id,st]))
+  if(s.civic?.settlements.length){
+    const maxEra=a.towns.reduce((m,t)=>Math.max(m,t.techEra),0)
+    for(const st of s.civic.settlements){
+      if(st.empty)continue
+      const parentEra=a.towns[st.town]?.techEra??0
+      const targetEra=Math.min(6,Math.max(st.techEra??0,st.homes>=6?Math.max(parentEra,maxEra-1):parentEra))
+      if((st.techEra??0)<targetEra&&rng(seed,st.p,day+611)<0.04)st.techEra=(st.techEra??0)+1
+      const threat=a.groups.find(g=>{
+        if(g.pop<=0||g.dormantUntil>day)return false
+        const gs=surfaceSiteMap.get(g.siteId)
+        return !!gs&&distance(gs.p,st.p)<=40
+      })
+      if(threat){
+        st.alert=Math.min(100,(st.alert??0)+12)
+        st.underSiege=true
+        const def=(st.wall??6)*1.4+(st.people??st.homes*4)*0.8*(1+(st.techEra??0)*0.35)
+        const foe=groupPower(threat)
+        const dmg=Math.max(1,Math.round(threat.pop*clamp(def/Math.max(1,foe)*0.35,0.08,0.65)))
+        threat.pop=Math.max(0,threat.pop-dmg);threat.losses+=dmg;a.totalMonsterLosses+=dmg
+        if(threat.pop<=0){
+          st.underSiege=false;st.raidsRepelled=(st.raidsRepelled??0)+1
+          addLog(a,day,`新兴城镇「${st.name??'驿路新村'}」击退了来袭的${threat.name}！`,false,st.p)
+        }else if(foe>def*1.5){
+          st.wall=Math.max(0,(st.wall??6)-4)
+          st.people=Math.max(0,(st.people??st.homes*4)-2)
+          if((st.people??0)===0){
+            st.fallen=true;st.underSiege=false;st.empty++
+            addLog(a,day,`新兴城镇「${st.name??'驿路新村'}」被${threat.name}攻陷荒废。`,true,st.p)
+          }
+        }
+      }else{
+        st.underSiege=false
+        st.alert=Math.max(0,(st.alert??0)-4)
+        if(!st.fallen&&(st.wall??0)<60&&a.surfaceNests>0&&rng(seed,st.p,day+619)<0.12)st.wall=(st.wall??4)+2
       }
     }
   }
@@ -1044,7 +1131,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
         const candidate=a.groups.find(g=>clades[g.clade].tameable&&g.pop>0&&(siteMap.get(g.siteId)?.discovered??false))
         if(candidate){
           const id=a.nextId++
-          const nick=clades[candidate.clade].name.slice(0,2)+'幼崽#'+id
+          const nick=naturalTamedName(candidate.clade,id)
           pet.tamed.push({id,clade:candidate.clade,name:nick,bond:20,tamedDay:day,...(candidate.traits[0]?{trait:candidate.traits[0]}:{})})
           addLog(a,day,`桌宠在野外安抚并收养了一只温顺的${nick}。`,true,siteMap.get(candidate.siteId)?.p)
           if(host)recordChronicle(host,day,'monster_tamed',regionOf(siteMap.get(candidate.siteId)?.p??home),4)

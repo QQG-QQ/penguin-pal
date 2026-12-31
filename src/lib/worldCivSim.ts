@@ -1,0 +1,1455 @@
+import type {World} from './companionWorld'
+import {civilization,type Network} from './worldCivilization'
+import type {Society} from './worldSociety'
+import type {AbyssState,MonsterMaterial,TechEra} from './worldAbyssData'
+import {clades,techEras} from './worldAbyssData'
+import {cols,distance,noise,passable,regionOf,rows,terrain,tile,wet,xOf,yOf} from './worldMap'
+import {firm,office,petPay,record,transfer} from './worldLedger'
+import {service} from './worldTown'
+import {expandSuburb,foundRefugeeSettlement} from './worldDevelopment'
+import {
+  civGoods,energySpecMap,energySpecs,eraHousingDensity,eraTargetKind,
+  gangKindNames,personalGearSpecs,personalVehicleSpecs,regimeNames,
+  type AgroZone,type BattleKind,type ButterflyChain,type ButterflyStep,type ChaosDomain,type ChaosState,
+  type CivLog,type CivState,type CivStock,type DamageType,type DemoStage,
+  type EnergyFacility,type EnergyKind,type FieldUnit,
+  type GangKind,type GovernanceState,type LiveBattle,type OrgForces,type PenaltyKind,
+  type PetCivState,type TownCivState,type ZoneKind
+} from './worldCivData'
+
+const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v))
+const rng=(seed:number,a:number,b:number)=>noise(seed+a*7919+b*104729,a*31+b*17)
+function townEnvGeo(map:Network,i:number){
+  const t=map.towns[i],reg=regionOf(t.p)
+  const desert=reg===7||reg===8||t.water<0.32
+  const forest=reg===2||reg===3||t.resource>=0.48
+  const wind=reg===9||reg===6||t.harbor||t.soils>=0.5
+  return {cover:t.resource,vein:t.ore,desert,forest,wind,reg}
+}
+
+const gangPrefix=['黑岩','断桥','赤铁','暗潮','灰港','夜鸦','铁棘','残月','沙狼','雾巷','冷锋','红砂']
+const gangSuffix:Record<GangKind,string[]>={
+  bandit:['匪帮','马帮','劫掠团','山寨'],
+  street:['黑帮','社团','堂口','暗帮'],
+  smuggler:['走私会','辛迪加','暗市帮','密运团']
+}
+
+function naturalGangName(seed:number,id:number,kind:GangKind){
+  const a=gangPrefix[Math.abs(seed+id*7)%gangPrefix.length]
+  const pool=gangSuffix[kind]
+  const b=pool[Math.abs(seed*3+id*11)%pool.length]
+  return a+b
+}
+
+function emptyPenalties():Record<PenaltyKind,number>{
+  return {warn:0,fine:0,disbar:0,labor:0,prison:0,life:0,exile:0,death:0}
+}
+
+function addCivLog(c:CivState,day:number,text:string,kind:CivLog['kind'],p?:number){
+  c.logs.push({day,text,kind,...(p!==undefined?{p}:{})})
+  if(c.logs.length>180)c.logs.shift()
+}
+
+function addStock(st:CivStock,good:string,delta:number){
+  if(!delta)return
+  const next=Math.max(0,Math.min(999999,Math.round((st[good]??0)+delta)))
+  if(next>0)st[good]=next
+  else delete st[good]
+}
+
+function takeStock(st:CivStock,cost:Partial<Record<string,number>>):boolean{
+  for(const [k,v] of Object.entries(cost)){
+    if(!v||v<=0)continue
+    if((st[k]??0)<v)return false
+  }
+  for(const [k,v] of Object.entries(cost)){
+    if(v&&v>0)addStock(st,k,-v)
+  }
+  return true
+}
+
+function findOutskirtsTile(map:Network,salt:number,center:number,used:Set<number>,minR=8,maxR=24,preferWater=false):number{
+  const cx=xOf(center),cy=yOf(center),seed=map.seed
+  for(let r=minR;r<=maxR;r+=4){
+    for(let k=0;k<12;k++){
+      const ang=(k*Math.PI*2)/12+(salt%11)*0.17
+      const x=clamp(Math.round(cx+Math.cos(ang)*r),4,cols-5)
+      const y=clamp(Math.round(cy+Math.sin(ang)*r),4,rows-5)
+      const p=y*cols+x
+      if(used.has(p)||map.layout.land.has(p))continue
+      const tr=terrain(seed,p)
+      if(wet(tr)||!passable(tr,[]))continue
+      if(preferWater){
+        let nearW=false
+        for(const d of [1,-1,cols,-cols,2,-2,cols*2,-cols*2]){
+          const q=p+d
+          if(q>=0&&q<cols*rows&&wet(terrain(seed,q))){nearW=true;break}
+        }
+        if(!nearW)continue
+      }
+      let clash=false
+      for(const u of used)if(distance(u,p)<4){clash=true;break}
+      if(clash)continue
+      used.add(p)
+      return p
+    }
+  }
+  const fallback=clamp(center+minR,cols*4,cols*(rows-4))
+  used.add(fallback)
+  return fallback
+}
+
+function townEra(abyss:AbyssState|undefined,i:number):TechEra{
+  return (abyss?.towns[i]?.techEra??0) as TechEra
+}
+
+function damageTypeForEra(era:TechEra):DamageType{
+  if(era<=1)return 'melee'
+  if(era===2)return 'ballistic'
+  if(era===3)return 'explosive'
+  if(era===4)return 'ballistic'
+  return 'energy'
+}
+
+function initialStock(map:Network,i:number):CivStock{
+  const t=map.towns[i],{cover,vein}=townEnvGeo(map,i)
+  const st:CivStock={
+    薪柴:36,木炭:12,石材:24,黏土砂石:20,铁矿:Math.round(10+vein*24),铜矿:Math.round(6+vein*14),
+    原木:Math.round(24+cover*30),粮食:70,果蔬:28,饲料:24,纤维:16,草药:10,种子:24,水:50,
+    肉类:14,蛋奶:12,原皮羊毛:10,有机肥:12,耐储食品:18,基础工具:12,钢材:8,砖瓦水泥:8,冷兵器甲胄:8
+  }
+  if(t.harbor)st.鲜鱼=26
+  return st
+}
+
+function makeDemo(people:number,era:TechEra,cap:number):TownCivState['demo']{
+  const total=Math.max(people,1)
+  const young=Math.round(total*0.26),elder=Math.round(total*0.14),adult=Math.max(0,total-young-elder)
+  return {
+    total,young,adult,elder,births:0,deaths:0,
+    stage:(era<=1?1:era<=3?2:era===4?3:4) as DemoStage,
+    capacity:Math.max(cap,total+20),
+    birthRate:34,deathRate:28,lifeExp:46+era*10,babyBoom:0
+  }
+}
+
+function makeForces(people:number):OrgForces{
+  const base=Math.max(2,Math.round(Math.sqrt(people)*1.4))
+  return {
+    militia:base,army:Math.max(1,Math.floor(base*0.6)),adventurer:Math.max(1,Math.floor(base*0.4)),
+    coalition:0,vigilante:0,vehicles:0,morale:72,training:42,ammoSupply:80,rationSupply:85,fuelSupply:80
+  }
+}
+
+function makeGov(prisonP:number,era:TechEra,harbor:boolean):GovernanceState{
+  return {
+    regime:harbor?'merchant_guild':'rule_of_law',
+    order:76,approval:72,corruption:8,taxRate:12,
+    gunControl:era>=1,deathPenalty:era<=3,rationing:false,
+    police:4,drones:era>=4?2:0,crimeRate:6,
+    penalties:emptyPenalties(),
+    prison:{p:prisonP,era,hp:100,inmates:0,lifeInmates:0,laborInmates:0,security:72,powerLost:false}
+  }
+}
+
+function defaultPetCiv():PetCivState{
+  const g=personalGearSpecs[0]
+  return {knownEra:0,gearEra:0,weapon:g.weapon,armor:g.armor,vehicleFuel:100,battlesSeen:0,bounties:0,wanted:0}
+}
+
+function wrapChaos(v:number):number{
+  let u=v-Math.floor(v)
+  if(u<0.04)u=0.04+(0.04-u)
+  if(u>0.96)u=0.96-(u-0.96)
+  return Math.round(clamp(u,0.04,0.96)*1e6)/1e6
+}
+
+function makeChaos(seed:number,day:number):ChaosState{
+  return {
+    x:wrapChaos(0.17+rng(seed,37,1)*0.66),
+    y:wrapChaos(0.19+rng(seed,73,2)*0.64),
+    tension:14,
+    lastDay:day,
+    chains:[],
+    history:[]
+  }
+}
+
+export function createCiv(map:Network,s:Society,abyss?:AbyssState):CivState{
+  const used=new Set<number>()
+  let nextId=1
+  const towns:TownCivState[]=[]
+  const facilities:EnergyFacility[]=[]
+  const zones:AgroZone[]=[]
+
+  for(let i=0;i<s.counts.length;i++){
+    const t=map.towns[i],era=townEra(abyss,i)
+    const {cover}=townEnvGeo(map,i)
+    const prisonP=findOutskirtsTile(map,map.seed+i*13,t.p,used,9,22)
+    const cap=Math.max(t.capacity,24)*Math.max(1,Math.round(eraHousingDensity[era]/6))
+    towns.push({
+      town:i,demo:makeDemo(s.counts[i].people,era,cap),
+      stock:initialStock(map,i),forces:makeForces(s.counts[i].people),
+      gov:makeGov(prisonP,era,t.harbor),renovationDue:0,
+      powerGen:0,powerDemand:0,powerDeficit:0,foodOutput:0,livestockOutput:0,deepBreaches:0,citizenArmedPct:era===0?35:12
+    })
+    const initEnergy:EnergyKind=cover>0.38?'woodyard':t.water>0.45?'waterwheel':'windmill'
+    const ep=findOutskirtsTile(map,map.seed+i*29+3,t.p,used,8,22,initEnergy==='waterwheel')
+    facilities.push({id:nextId++,town:i,kind:initEnergy,p:ep,era:0,hp:100,active:true})
+    const fp=findOutskirtsTile(map,map.seed+i*41+5,t.p,used,8,22)
+    zones.push({id:nextId++,town:i,kind:'farm_belt',p:fp,era,scale:2,hp:100})
+    const pp=findOutskirtsTile(map,map.seed+i*53+7,t.p,used,10,24)
+    zones.push({id:nextId++,town:i,kind:'pasture',p:pp,era,scale:1,hp:100,livestock:16})
+  }
+
+  const totalMacroPop=towns.reduce((n,t)=>n+t.demo.total,0)
+  return {
+    version:1,day:s.day,nextId,towns,facilities,energyLinks:[],zones,
+    gangs:[],units:[],battles:[],groupAdapt:{},pet:defaultPetCiv(),logs:[],exiles:0,totalMacroPop,
+    chaos:makeChaos(map.seed,s.day)
+  }
+}
+
+export function ensureCiv(w:Pick<World,'seed'|'society'|'abyss'|'civ'>):CivState{
+  if(!w.civ){
+    w.civ=createCiv(civilization(w.seed),w.society,w.abyss)
+  }
+  const c=w.civ
+  if(c.towns.length<w.society.counts.length){
+    const fresh=createCiv(civilization(w.seed),w.society,w.abyss)
+    for(let i=c.towns.length;i<fresh.towns.length;i++)c.towns.push(fresh.towns[i])
+  }
+  if(!c.chaos)c.chaos=makeChaos(w.seed,c.day)
+  c.totalMacroPop=c.towns.reduce((n,t)=>n+t.demo.total,0)
+  return c
+}
+
+export function effectiveTownPopulation(w:Pick<World,'society'|'civ'>,town:number){
+  return Math.max(w.society.counts[town]?.people??0,w.civ?.towns[town]?.demo.total??0)
+}
+
+export function totalWorldPopulation(w:Pick<World,'society'|'civ'>){
+  let sum=0
+  for(let i=0;i<w.society.counts.length;i++)sum+=effectiveTownPopulation(w,i)
+  for(const st of w.society.civic?.settlements??[])if(!st.fallen&&!st.empty)sum+=st.people??st.homes*4
+  return sum
+}
+
+export function petPersonalVehicle(w:Pick<World,'civ'>){
+  const id=w.civ?.pet.vehicleId
+  return id?personalVehicleSpecs.find(v=>v.id===id):undefined
+}
+
+function townHousingCapacity(map:Network,s:Society,i:number,era:TechEra):number{
+  const plan=map.layout.districts[i],city=s.counts[i].city
+  let residential=4
+  if(city){
+    for(let k=0;k<city.levels.length;k++){
+      const kind=city.kinds?.[String(k)]??plan.parcels[k]?.kind??''
+      if(/民居|茅草屋|联排楼|公寓|高层|塔楼|穹顶社区/.test(kind))residential+=city.levels[k]
+    }
+    for(const ex of city.extra??[]){
+      if((ex.hp??100)>0&&/民居|茅草屋|联排楼|公寓|高层|塔楼|穹顶社区/.test(ex.kind))residential+=ex.level
+    }
+  }
+  const eraDensity=eraHousingDensity[era]
+  const urbanBoost=[0,0,400,2400,12000,45000,120000][era]??0
+  return Math.max(map.towns[i].capacity,residential*eraDensity+urbanBoost)
+}
+
+function stepDemographics(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,monthly:boolean){
+  const era=townEra(abyss,i),td=abyss?.towns[i],c=s.counts[i],r=s.civic?.regions[i],plan=map.layout.districts[i]
+  const d=tc.demo
+  d.capacity=townHousingCapacity(map,s,i,era)
+  const care=service(plan,c,'诊所')+2*service(plan,c,'医院')+(era>=5?4:era>=4?2:0)
+  const edu=(service(plan,c,'学校')+service(plan,c,'图书馆')+service(plan,c,'科研站'))*12+era*12
+  const foodAvail=(tc.stock.粮食??0)+(tc.stock.肉类??0)*1.5+(tc.stock.蛋奶??0)+(tc.stock.耐储食品??0)*2+c.stores*2
+  const foodRatio=clamp(foodAvail/Math.max(30,Math.sqrt(d.total)*8),0.15,2.2)
+  const pressure=(r?.food?.pressure??0)+(tc.powerDeficit>20?12:0)
+  const warShock=td?.underSiege?1.8:td?.fallen?4:1
+
+  const stage:DemoStage=era<=1?1:(era===2||(era===3&&edu<58))?2:era<=4?3:4
+  d.stage=stage
+  const baseBirth=stage===1?38:stage===2?34:stage===3?14:10
+  const baseDeath=stage===1?32:stage===2?11:stage===3?8:6
+  const boom=d.babyBoom>0?12:0
+  const crowd=clamp(1.25-d.total/Math.max(1,d.capacity*1.15),0.1,1.2)
+  const birthPermille=clamp(Math.round((baseBirth+boom)*crowd*clamp(foodRatio,0.25,1.25)-(td?.underSiege?10:0)),2,65)
+  const famineDeath=pressure>25?Math.round((pressure-20)*0.6):0
+  const medSave=Math.min(18,care*2.4+((tc.stock.现代医药??0)>0?5:0))
+  const deathPermille=clamp(Math.round((baseDeath-medSave*0.6+famineDeath+(c.event==='洪水'?8:0))*warShock),3,140)
+
+  d.birthRate=birthPermille
+  d.deathRate=deathPermille
+  d.lifeExp=clamp(Math.round(44+era*11+care*2.5-(famineDeath>10?10:0)),32,124)
+
+  if(d.babyBoom>0&&monthly)d.babyBoom--
+  if(td?.raidsRepelled&&td.raidsRepelled>0&&!td.underSiege&&d.babyBoom===0&&monthly&&rng(map.seed,i,civ.day)<0.08){
+    d.babyBoom=6
+  }
+
+  let births=Math.max(0,Math.floor(d.total*birthPermille/(1000*365)+rng(map.seed+7,i,civ.day)))
+  let deaths=Math.max(0,Math.floor(d.total*deathPermille/(1000*365)+rng(map.seed+19,i,civ.day)))
+  if(era>=2&&stage===2&&foodRatio>0.85&&d.total<d.capacity*0.88){
+    births+=Math.max(2,Math.floor(d.total*0.0045))
+  }
+  if(td?.fallen)deaths+=Math.max(1,Math.floor(d.total*0.015))
+  const nextTotal=Math.max(c.people,Math.min(950000,Math.max(0,d.total+births-deaths)))
+  d.births+=births
+  d.deaths+=deaths
+  d.total=nextTotal
+  const yRatio=stage===1?0.32:stage===2?0.35:stage===3?0.19:0.14
+  const eRatio=stage===1?0.09:stage===2?0.11:stage===3?0.23:0.31
+  d.young=Math.round(d.total*yRatio)
+  d.elder=Math.round(d.total*eRatio)
+  d.adult=Math.max(0,d.total-d.young-d.elder)
+
+  const targetFarms=clamp(Math.ceil(Math.sqrt(d.total)*1.4),c.people?2:0,512)
+  if(c.farms<targetFarms)c.farms=Math.min(512,c.farms+Math.max(1,Math.floor((targetFarms-c.farms)/4)))
+}
+
+function terrainSupports(map:Network,_seed:number,i:number,tType:string):boolean{
+  const t=map.towns[i],g=townEnvGeo(map,i)
+  if(tType==='any')return true
+  if(tType==='forest')return g.forest||g.cover>=0.28
+  if(tType==='river')return t.water>=0.42
+  if(tType==='wind')return g.wind
+  if(tType==='ore')return g.vein>=0.32
+  if(tType==='desert')return g.desert
+  if(tType==='coast')return t.harbor||g.reg>=10
+  if(tType==='volcanic')return g.reg===5||g.vein>=0.58
+  return true
+}
+
+function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,season:number,monthly:boolean){
+  const era=townEra(abyss,i),c=s.counts[i],r=s.civic?.regions[i],st=tc.stock,t=map.towns[i]
+  const {cover,vein}=townEnvGeo(map,i)
+  const scale=1+Math.log10(Math.max(10,tc.demo.total))*0.85
+
+  if(r){
+    const syncPairs:[string,keyof typeof r.stock][]=[
+      ['粮食','粮食'],['果蔬','果蔬'],['饲料','饲料'],['纤维','纤维'],['草药','药材'],['原木','木材'],
+      ['钢材','钢材'],['电力','电力'],['机械零件','零件'],['基础工具','工具'],['有机肥','肥料'],
+      ['工业废料','废料'],['日用成品','成品'],['鲜鱼','鱼'],['水','水'],['种子','种子']
+    ]
+    for(const [ck,rk] of syncPairs){
+      const rv=r.stock[rk]??0
+      if(rv>(st[ck]??0))st[ck]=rv
+    }
+  }
+  const td=abyss?.towns[i]
+  if(td){
+    st.甲壳=td.materials.chitin;st.晶核=td.materials.core;st.孢子=td.materials.spore;st.灵质=td.materials.ectoplasm
+  }
+
+  addStock(st,'水',Math.round((8+t.water*16)*scale))
+  addStock(st,'原木',Math.round((2+cover*10)*scale))
+  addStock(st,'石材',Math.round((2+vein*8)*scale))
+  addStock(st,'黏土砂石',Math.round((3+(1-vein)*6)*scale))
+  addStock(st,'铁矿',Math.round((1+vein*10)*(1+era*0.35)*scale))
+  addStock(st,'铜矿',Math.round((0.8+vein*7)*(1+era*0.3)*scale))
+  if(era>=3)addStock(st,'稀土矿',Math.round((0.5+vein*5)*scale))
+  if(t.harbor)addStock(st,'鲜鱼',Math.round(8*scale))
+
+  if(monthly&&civ.facilities.filter(f=>f.town===i).length<3+era*2){
+    const owned=new Set(civ.facilities.filter(f=>f.town===i).map(f=>f.kind))
+    const candidate=energySpecs.find(sp=>sp.era<=era&&!owned.has(sp.kind)&&terrainSupports(map,map.seed,i,sp.terrain))
+    if(candidate){
+      const used=new Set<number>([...civ.facilities.map(f=>f.p),...civ.zones.map(z=>z.p),...civ.towns.map(v=>v.gov.prison.p)])
+      const p=findOutskirtsTile(map,map.seed+civ.nextId*17,t.p,used,9,26,candidate.terrain==='river')
+      civ.facilities.push({id:civ.nextId++,town:i,kind:candidate.kind,p,era:candidate.era,hp:100,active:true})
+      addCivLog(civ,civ.day,`${t.name}建成能源设施「${candidate.name}」。`,'energy',p)
+    }
+  }
+
+  let powerGen=0,pollutionAdd=0
+  for(const fac of civ.facilities){
+    if(fac.town!==i)continue
+    if(fac.hp<=0){fac.active=false;continue}
+    const sp=energySpecMap.get(fac.kind)
+    if(!sp)continue
+    let mult=fac.hp/100
+    if(sp.weather==='water'&&c.event==='干旱')mult*=0.35
+    if(sp.weather==='sun'&&(season===3||c.event==='洪水'))mult*=0.55
+    if(sp.weather==='wind'&&c.event==='洪水')mult*=1.2
+    const ok=takeStock(st,sp.inputs)
+    fac.active=ok
+    if(!ok)continue
+    for(const [g,v] of Object.entries(sp.outputs)){
+      if(!v)continue
+      const qty=Math.max(1,Math.round(v*mult*scale))
+      addStock(st,g,qty)
+      if(g==='电力')powerGen+=qty
+    }
+    pollutionAdd+=sp.pollution
+    if(sp.deepRisk>0&&abyss){
+      const hidden=abyss.sites.filter(site=>!site.discovered&&!site.surface&&distance(site.p,fac.p)<110)
+        .sort((a,b)=>distance(a.p,fac.p)-distance(b.p,fac.p))[0]
+      if(hidden){
+        const dSite=distance(hidden.p,fac.p)
+        const breachProb=dSite<25?sp.deepRisk*0.65:sp.deepRisk*0.2
+        if(rng(map.seed+fac.id*43,i,civ.day)<breachProb){
+          hidden.discovered=true
+          abyss.seismic=clamp(abyss.seismic+14,0,100)
+          tc.deepBreaches++
+          for(const g of abyss.groups)if(g.siteId===hidden.id&&g.dormantUntil>abyss.day)g.dormantUntil=abyss.day
+          const msg=`${t.name}的${sp.name}深层掘进挖穿岩层，惊动了地下「${hidden.name}」！`
+          addCivLog(civ,civ.day,msg,'energy',hidden.p)
+          abyss.history.push({day:abyss.day,text:msg,major:true,p:hidden.p})
+          if(r)record(s.civic!,i,msg)
+        }
+      }
+    }
+  }
+
+  const winterHeat=season===3?Math.round(scale*6):0
+  if(winterHeat>0){
+    const heatGood=era<=1?'薪柴':era===2?'煤炭':era===3?'天然气':'电力'
+    addStock(st,heatGood,-Math.min(st[heatGood]??0,winterHeat))
+  }
+
+  if(monthly&&civ.zones.filter(z=>z.town===i).length<2+Math.floor(Math.log10(Math.max(10,tc.demo.total)))+era){
+    const used=new Set<number>([...civ.facilities.map(f=>f.p),...civ.zones.map(z=>z.p),...civ.towns.map(v=>v.gov.prison.p)])
+    const existingKinds=civ.zones.filter(z=>z.town===i).map(z=>z.kind)
+    const wantKind:ZoneKind=!existingKinds.includes('pasture')?'pasture'
+      :!existingKinds.includes('processing_park')&&era>=1?'processing_park'
+      :era>=5&&!existingKinds.includes('protein_lab')?'protein_lab'
+      :era>=5?'vertical_farm':era>=4?'greenhouse':existingKinds.length%2?'pasture':'farm_belt'
+    const zp=findOutskirtsTile(map,map.seed+civ.nextId*23,t.p,used,9,28)
+    civ.zones.push({id:civ.nextId++,town:i,kind:wantKind,p:zp,era,scale:1+Math.floor(era/2),hp:100,...(wantKind==='pasture'?{livestock:24+era*12}:{})})
+    addCivLog(civ,civ.day,`${t.name}城郊开辟新农牧加工区。`,'economy',zp)
+  }
+
+  let foodOut=0,liveOut=0
+  for(const z of civ.zones){
+    if(z.town!==i||z.hp<=0)continue
+    const eff=(z.hp/100)*z.scale*(1+era*0.45)*scale
+    if(z.kind==='farm_belt'||z.kind==='greenhouse'||z.kind==='vertical_farm'){
+      const fert=takeStock(st,{化肥:2})?1.75:takeStock(st,{有机肥:2})?1.4:1
+      const weatherMult=z.kind==='farm_belt'?(c.event==='干旱'?0.5:c.event==='洪水'?0.55:1):1.15
+      const grain=Math.max(2,Math.round(9*eff*fert*weatherMult))
+      const veg=Math.max(1,Math.round(4*eff*fert*weatherMult))
+      const feed=Math.max(2,Math.round(5*eff*fert))
+      addStock(st,'粮食',grain);addStock(st,'果蔬',veg);addStock(st,'饲料',feed)
+      addStock(st,'纤维',Math.max(1,Math.round(2.5*eff)));addStock(st,'草药',Math.max(1,Math.round(1.5*eff)))
+      foodOut+=grain+veg
+    }else if(z.kind==='pasture'||z.kind==='protein_lab'){
+      const fed=z.kind==='protein_lab'?takeStock(st,{电力:4,水:4}):(takeStock(st,{饲料:4})||takeStock(st,{粮食:4}))
+      const mult=fed?1.2:0.45
+      const meat=Math.max(1,Math.round(5*eff*mult))
+      const dairy=Math.max(1,Math.round(4*eff*mult))
+      addStock(st,'肉类',meat);addStock(st,'蛋奶',dairy)
+      if(z.kind==='pasture'){
+        addStock(st,'原皮羊毛',Math.max(1,Math.round(3*eff*mult)))
+        addStock(st,'有机肥',Math.max(2,Math.round(5*eff*mult)))
+        z.livestock=clamp((z.livestock??16)+(fed?2:-1),4,400)
+      }
+      liveOut+=meat+dairy
+    }else if(z.kind==='processing_park'){
+      if(takeStock(st,{粮食:4,肉类:2}))addStock(st,'耐储食品',Math.round(7*scale))
+      if(takeStock(st,{纤维:3}))addStock(st,'布匹成衣',Math.round(4*scale))
+      if(takeStock(st,{原皮羊毛:3}))addStock(st,'皮革制品',Math.round(4*scale))
+      if(era>=3&&takeStock(st,{天然气:3,电力:2}))addStock(st,'化肥',Math.round(8*scale))
+      if(era>=3&&takeStock(st,{草药:2,化工火药:1}))addStock(st,'现代医药',Math.round(5*scale))
+    }
+  }
+
+  const indPower=era<=2?true:(st.电力??0)>=2
+  if(indPower){
+    if(takeStock(st,{石材:3,黏土砂石:3}))addStock(st,'砖瓦水泥',Math.round(6*scale))
+    const fuelOk=era<=1?takeStock(st,{木炭:2}):era===2?takeStock(st,{煤炭:2}):takeStock(st,{煤炭:2,电力:2})
+    if(fuelOk&&takeStock(st,{铁矿:4})){addStock(st,'钢材',Math.round(5*scale));addStock(st,'工业废料',1)}
+    if(era>=2&&takeStock(st,{铜矿:3}))addStock(st,'铜材线缆',Math.round(4*scale))
+    if(era>=2&&takeStock(st,{煤炭:2,石材:1}))addStock(st,'化工火药',Math.round(4*scale))
+    if(takeStock(st,{原木:2,钢材:1}))addStock(st,'基础工具',Math.round(4*scale))
+    if(era>=3&&takeStock(st,{钢材:3,铜材线缆:2,电力:2}))addStock(st,'机械零件',Math.round(5*scale))
+    if(era>=4&&takeStock(st,{稀土矿:2,铜材线缆:2,电力:4}))addStock(st,'电子芯片',Math.round(4*scale))
+    if(takeStock(st,{钢材:2,原木:2,皮革制品:1}))addStock(st,'冷兵器甲胄',Math.round(4*scale))
+    if(era>=2&&takeStock(st,{钢材:2,铜材线缆:1,化工火药:2}))addStock(st,'热兵器弹药',Math.round(5*scale))
+    if(era>=4&&takeStock(st,{特种合金:2,电子芯片:2,高能晶胞:1}))addStock(st,'高能军备',Math.round(3*scale))
+    if((st.甲壳??0)>=1&&takeStock(st,{钢材:2})){
+      addStock(st,'甲壳',-1);addStock(st,'特种合金',Math.round(4*scale))
+      if(td&&td.materials.chitin>0)td.materials.chitin--
+    }
+    if((st.孢子??0)>=1&&takeStock(st,{草药:1})){
+      addStock(st,'孢子',-1);addStock(st,'现代医药',Math.round(6*scale));addStock(st,'有机肥',Math.round(6*scale))
+      if(td&&td.materials.spore>0)td.materials.spore--
+    }
+    if((st.晶核??0)>=1&&era>=4){
+      addStock(st,'晶核',-1);addStock(st,'高能晶胞',Math.round(5*scale))
+      if(td&&td.materials.core>0)td.materials.core--
+    }
+    if((st.灵质??0)>=1&&era>=5&&takeStock(st,{电子芯片:1})){
+      addStock(st,'灵质',-1);addStock(st,'高能军备',Math.round(4*scale))
+      if(td&&td.materials.ectoplasm>0)td.materials.ectoplasm--
+    }
+  }
+
+  const powerDemand=era<=2?0:Math.round((6+era*9)*scale+(tc.gov.drones*2))
+  tc.powerGen=Math.round(powerGen)
+  tc.powerDemand=powerDemand
+  tc.powerDeficit=Math.round(Math.max(0,powerDemand-(powerGen+(st.电力??0)*0.25)))
+  tc.foodOutput=foodOut
+  tc.livestockOutput=liveOut
+  if(r&&pollutionAdd>0)r.pollution=Math.min(100,r.pollution+Math.floor(pollutionAdd/3))
+  if(r){
+    if(foodOut+liveOut>10&&c.stores<180)c.stores=Math.min(200,c.stores+Math.min(12,Math.floor((foodOut+liveOut)/12)))
+    if((st.电力??0)>0&&r.upkeep)r.upkeep.power=tc.powerDeficit<powerDemand*0.65
+  }
+}
+
+function stepEnergyLinks(map:Network,abyss:AbyssState|undefined,civ:CivState,monthly:boolean){
+  if(monthly){
+    for(let idx=0;idx<map.links.length;idx++){
+      const l=map.links[idx]
+      if(l.sea)continue
+      const eraA=townEra(abyss,l.a),eraB=townEra(abyss,l.b)
+      if(Math.max(eraA,eraB)<3)continue
+      const hasPower=civ.energyLinks.some(e=>e.link===idx&&e.kind==='power')
+      if(!hasPower){
+        civ.energyLinks.push({id:civ.nextId++,kind:'power',from:l.a,to:l.b,link:idx,capacity:45+Math.max(eraA,eraB)*25,flow:0,hp:100,broken:false})
+        addCivLog(civ,civ.day,`${map.towns[l.a].name}与${map.towns[l.b].name}架通跨城高压输电网。`,'energy',map.towns[l.a].p)
+      }
+      const hasPipe=civ.energyLinks.some(e=>e.link===idx&&e.kind==='pipeline')
+      if(!hasPipe&&((civ.towns[l.a].stock.原油??0)>15||(civ.towns[l.b].stock.原油??0)>15)){
+        civ.energyLinks.push({id:civ.nextId++,kind:'pipeline',from:l.a,to:l.b,link:idx,capacity:30,flow:0,hp:100,broken:false})
+        addCivLog(civ,civ.day,`${map.towns[l.a].name}与${map.towns[l.b].name}铺设跨城输油管道。`,'energy',map.towns[l.a].p)
+      }
+    }
+  }
+  for(const e of civ.energyLinks){
+    if(e.broken||e.hp<=0){
+      e.flow=0;e.broken=true
+      if(monthly&&e.hp<100){
+        e.hp=Math.min(100,e.hp+35)
+        if(e.hp>=80){e.broken=false;addCivLog(civ,civ.day,`工程队修复了跨城${e.kind==='power'?'高压输电网':'输油管道'}。`,'energy',map.towns[e.from].p)}
+      }
+      continue
+    }
+    const ta=civ.towns[e.from],tb=civ.towns[e.to]
+    if(!ta||!tb)continue
+    const good=e.kind==='power'?'电力':'原油'
+    const sa=ta.stock[good]??0,sb=tb.stock[good]??0
+    const diff=Math.floor((sa-sb)/3)
+    const move=clamp(diff,-e.capacity,e.capacity)
+    e.flow=Math.abs(move)
+    if(move>0){addStock(ta.stock,good,-move);addStock(tb.stock,good,move);tb.powerDeficit=Math.max(0,Math.round(tb.powerDeficit-move))}
+    else if(move<0){addStock(tb.stock,good,move);addStock(ta.stock,good,-move);ta.powerDeficit=Math.max(0,Math.round(ta.powerDeficit+move))}
+  }
+}
+
+function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number){
+  const era=townEra(abyss,i),city=s.counts[i].city,plan=map.layout.districts[i]
+  if(!city||era===0)return
+  const matGood=era<=1?'原木':era<=3?'砖瓦水泥':'特种合金'
+  const fallbackGood=era<=3?'石材':'钢材'
+  let upgraded=0
+  for(let k=0;k<city.levels.length&&upgraded<2;k++){
+    const cur=city.kinds?.[String(k)]??plan.parcels[k]?.kind
+    if(!cur)continue
+    const next=eraTargetKind(cur,era)
+    if(!next||next===cur)continue
+    if(!takeStock(tc.stock,{[matGood]:4})&&!takeStock(tc.stock,{[fallbackGood]:4}))break
+    city.kinds=city.kinds??{}
+    city.kinds[String(k)]=next
+    upgraded++
+  }
+  for(const ex of city.extra??[]){
+    if(upgraded>=3)break
+    const next=eraTargetKind(ex.kind,era)
+    if(!next||next===ex.kind)continue
+    if(!takeStock(tc.stock,{[matGood]:4})&&!takeStock(tc.stock,{[fallbackGood]:4}))break
+    ex.kind=next
+    ex.level=Math.min(5,ex.level+1)
+    upgraded++
+  }
+  if(upgraded>0){
+    addCivLog(civ,civ.day,`${map.towns[i].name}按「${techEras[era].name}」标准渐进翻新了 ${upgraded} 处城区建筑。`,'economy',map.towns[i].p)
+  }
+  if(tc.gov.prison.era<era&&takeStock(tc.stock,{[fallbackGood]:4})){
+    tc.gov.prison.era=era
+  }
+  for(const z of civ.zones){
+    if(z.town!==i||z.era>=era)continue
+    z.era=era
+    if(z.kind==='farm_belt'&&era>=4)z.kind='greenhouse'
+    else if(z.kind==='greenhouse'&&era>=5)z.kind='vertical_farm'
+    else if(z.kind==='pasture'&&era>=5)z.kind='protein_lab'
+  }
+}
+
+function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,monthly:boolean){
+  const era=townEra(abyss,i),td=abyss?.towns[i],gov=tc.gov,f=tc.forces,st=tc.stock,t=map.towns[i]
+  const popScale=Math.max(1,Math.round(Math.sqrt(tc.demo.total)))
+  const warActive=!!(td?.underSiege||(td?.alert??0)>=35)
+  const localGangs=civ.gangs.filter(g=>g.town===i&&g.members>0)
+  const gangPower=localGangs.reduce((n,g)=>n+g.members,0)
+
+  const foodStress=s.civic?.regions[i]?.food?.pressure??0
+  const prisonPowerLost=era>=4&&tc.powerDeficit>12
+  gov.prison.powerLost=prisonPowerLost
+  gov.drones=era>=4&&tc.powerDeficit<12?Math.max(2,Math.floor(popScale*0.6)):0
+  gov.police=Math.max(2,Math.floor(popScale*(gov.regime==='martial_law'?0.9:0.55)))
+
+  const crimePush=Math.round(foodStress*0.45+(tc.powerDeficit>15?10:0)+(td?.refugees??0)*0.25+gangPower*0.7+gov.corruption*0.5-gov.police*1.2-gov.drones*2.2)
+  gov.crimeRate=clamp(Math.round(gov.crimeRate*0.75+clamp(crimePush,2,95)*0.25),1,98)
+  gov.order=clamp(100-gov.crimeRate+Math.min(18,gov.police+gov.drones)-Math.round(gov.corruption*0.4),5,100)
+  gov.approval=clamp(gov.approval+(gov.order>60&&foodStress<10?1:gov.order<35||foodStress>25?-2:0)-(gov.regime==='martial_law'?1:0),5,100)
+
+  if(td?.underSiege||td?.curfew){
+    gov.regime='martial_law';gov.rationing=true;gov.gunControl=false;gov.deathPenalty=true
+  }else if(gangPower>gov.police*2.6&&gov.order<30){
+    if(gov.regime!=='gang_rule'){
+      gov.regime='gang_rule'
+      addCivLog(civ,civ.day,`${t.name}治安崩坏，沦为黑帮实际控制的「${regimeNames.gang_rule}」！`,'crime',t.p)
+    }
+  }else{
+    gov.regime=t.harbor&&gov.order>=50?'merchant_guild':'rule_of_law'
+    gov.rationing=foodStress>25
+    gov.gunControl=era>=1&&!warActive
+    if(era>=4&&gov.regime==='rule_of_law'&&gov.order>=72)gov.deathPenalty=false
+  }
+
+  tc.citizenArmedPct=gov.gunControl?clamp(8+Math.floor(era*2),5,25):clamp(38+Math.floor(f.militia/2),25,75)
+
+  f.militia=Math.max(2,Math.round(popScale*(warActive?1.5:0.7)))
+  f.army=Math.max(2,Math.round(popScale*(warActive?1.3:0.65)*(gov.regime==='gang_rule'?0.3:1)))
+  f.adventurer=Math.max(1,Math.round(popScale*0.45))
+  f.coalition=warActive&&era>=2?Math.round(popScale*0.5):0
+  f.vigilante=gov.order<45||warActive?Math.round(popScale*0.4):0
+
+  const vehNeed=era>=2?Math.max(1,Math.floor(f.army/6)):0
+  const vehGood=era>=5?'高能军备':era>=3?'机械零件':'钢材'
+  if(f.vehicles<vehNeed&&takeStock(st,{[vehGood]:2}))f.vehicles++
+
+  const ammoGood=era<=1?'冷兵器甲胄':era<=4?'热兵器弹药':'高能军备'
+  const fuelGood=era<=2?'饲料':era===3?'燃油':era===4?'电力':'高能晶胞'
+  if(warActive){
+    f.ammoSupply=takeStock(st,{[ammoGood]:2})?Math.min(100,f.ammoSupply+8):Math.max(10,f.ammoSupply-12)
+    f.rationSupply=takeStock(st,{耐储食品:2})||takeStock(st,{粮食:3})?Math.min(100,f.rationSupply+8):Math.max(10,f.rationSupply-14)
+    f.fuelSupply=takeStock(st,{[fuelGood]:2})?Math.min(100,f.fuelSupply+8):Math.max(10,f.fuelSupply-14)
+  }else{
+    f.ammoSupply=Math.min(100,f.ammoSupply+4);f.rationSupply=Math.min(100,f.rationSupply+4);f.fuelSupply=Math.min(100,f.fuelSupply+4)
+  }
+  f.morale=clamp(Math.round(50+gov.approval*0.3+(f.rationSupply>40?10:-15)),15,100)
+
+  if(rng(map.seed+91,i,civ.day)<gov.crimeRate/220){
+    const severity=rng(map.seed+131,i,civ.day)
+    let penalty:PenaltyKind='warn'
+    if(severity<0.24)penalty='warn'
+    else if(severity<0.46)penalty='fine'
+    else if(severity<0.56)penalty='disbar'
+    else if(severity<0.70)penalty='labor'
+    else if(severity<0.85)penalty='prison'
+    else if(severity<0.92)penalty='life'
+    else if(severity<0.97)penalty='exile'
+    else penalty=gov.deathPenalty?'death':'life'
+
+    gov.penalties[penalty]++
+    if(penalty==='fine'&&s.civic)transfer(s.civic,office(i),office(i),0,'罚金')
+    if(penalty==='labor'){gov.prison.laborInmates++;if(td)td.wall=Math.min(200,td.wall+1)}
+    if(penalty==='prison')gov.prison.inmates++
+    if(penalty==='life')gov.prison.lifeInmates++
+    if(penalty==='exile'){
+      civ.exiles++
+      const band=localGangs[0]
+      if(band)band.members+=2
+    }
+    if(penalty==='death'&&gov.regime==='martial_law'&&rng(map.seed+173,i,civ.day)<0.18){
+      gov.approval=Math.max(10,gov.approval-12)
+      addCivLog(civ,civ.day,`${t.name}戒严极刑跳过复审酿成冤案，引发市民抗议。`,'law',t.p)
+    }
+  }
+
+  if(monthly&&gov.prison.inmates>0){
+    const released=Math.max(1,Math.floor(gov.prison.inmates*0.22))
+    gov.prison.inmates=Math.max(0,gov.prison.inmates-released)
+    if(gov.prison.laborInmates>0)gov.prison.laborInmates=Math.max(0,gov.prison.laborInmates-1)
+  }
+
+  if(monthly&&gov.crimeRate>=22&&localGangs.length<2&&civ.gangs.length<16){
+    const used=new Set<number>([...civ.facilities.map(fc=>fc.p),...civ.zones.map(z=>z.p),...civ.gangs.map(g=>g.p)])
+    const kind:GangKind=gov.rationing||warActive?'smuggler':rng(map.seed+211,i,civ.day)<0.55?'bandit':'street'
+    const gp=findOutskirtsTile(map,map.seed+civ.nextId*37,t.p,used,kind==='street'?6:15,kind==='street'?14:30)
+    const id=civ.nextId++
+    const name=naturalGangName(map.seed,id,kind)
+    civ.gangs.push({
+      id,name,kind,town:i,p:gp,era,members:6+Math.floor(gov.crimeRate/8),
+      weapons:4+era*2,vehicles:era>=3?1:0,funds:40,hp:100,
+      discovered:gov.order>=55||gov.drones>0,notoriety:18,raidedDay:0
+    })
+    addCivLog(civ,civ.day,`${t.name}周边滋生地下势力「${name}」（${gangKindNames[kind]}）。`,'crime',gp)
+  }
+  for(const g of localGangs){
+    g.era=Math.max(g.era,era) as TechEra
+    if(!g.discovered&&rng(map.seed+g.id,i,civ.day)<(gov.police+gov.drones*2)/90){
+      g.discovered=true
+      addCivLog(civ,civ.day,`${t.name}巡警探明了「${g.name}」的隐蔽据点。`,'law',g.p)
+    }
+    if(gov.order<50&&monthly){g.members=Math.min(80,g.members+2);g.funds+=15;if(era>=3&&g.vehicles<4)g.vehicles++}
+    else if(gov.order>78&&monthly&&g.members>0){g.members=Math.max(0,g.members-1)}
+  }
+}
+
+function spawnUnit(civ:CivState,spec:Omit<FieldUnit,'id'|'p'|'progress'|'bornAt'|'state'> & {state?:FieldUnit['state']},nowMs:number){
+  if(civ.units.length>=36)return undefined
+  const u:FieldUnit={
+    ...spec,id:civ.nextId++,p:spec.fromP,progress:0,
+    state:spec.state??'moving',bornAt:nowMs
+  }
+  civ.units.push(u)
+  return u
+}
+
+function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,nowMs:number){
+  for(let i=0;i<civ.towns.length;i++){
+    const tc=civ.towns[i],t=map.towns[i],era=townEra(abyss,i),td=abyss?.towns[i]
+    if(!s.counts[i].people)continue
+
+    const hasPatrol=civ.units.some(u=>u.town===i&&u.kind==='patrol')
+    if(!hasPatrol&&tc.gov.police>=2){
+      const fac=civ.facilities.find(fc=>fc.town===i)??civ.zones.find(z=>z.town===i)
+      const dest=fac?.p??tc.gov.prison.p
+      spawnUnit(civ,{
+        kind:'patrol',name:`${t.name}巡防警队`,faction:'civil',town:i,mission:'patrol',era,
+        fromP:t.p,toP:dest,speed:0.09+era*0.025,strength:24+tc.gov.police*4+era*12,maxStrength:24+tc.gov.police*4+era*12,
+        morale:82,armed:tc.gov.police,vehicles:era>=3?1:0,supplies:100,fuel:100
+      },nowMs)
+    }
+
+    const hasCaravan=civ.units.some(u=>u.town===i&&u.kind==='caravan')
+    if(!hasCaravan&&map.links.length&&rng(map.seed+301,i,civ.day)<0.45){
+      const link=map.links.find(l=>l.a===i||l.b===i)
+      if(link){
+        const to=link.a===i?link.b:link.a
+        const good=civGoods[Math.abs(map.seed+i*7+civ.day)%24]
+        const qty=Math.min(18,Math.floor((tc.stock[good]??0)/3))
+        if(qty>=2){
+          addStock(tc.stock,good,-qty)
+          spawnUnit(civ,{
+            kind:'caravan',name:`${t.name}武装商队`,faction:'civil',town:i,targetTown:to,mission:'trade',era,
+            fromP:t.p,toP:map.towns[to].p,speed:0.075+era*0.028,
+            strength:32+era*18,maxStrength:32+era*18,morale:78,armed:4+era*2,vehicles:1+Math.floor(era/2),
+            supplies:100,fuel:100,cargo:{[good]:qty}
+          },nowMs)
+        }
+      }
+    }
+
+    const discoveredGang=civ.gangs.find(g=>g.town===i&&g.discovered&&g.members>0&&!civ.units.some(u=>u.mission==='raid_gang'&&u.targetId===g.id))
+    if(discoveredGang&&tc.gov.order<85&&tc.forces.army>=2){
+      spawnUnit(civ,{
+        kind:'army',name:`${t.name}扫黑缉捕军`,faction:'civil',town:i,targetId:discoveredGang.id,mission:'raid_gang',era,
+        fromP:t.p,toP:discoveredGang.p,speed:0.095+era*0.025,
+        strength:48+tc.forces.army*4+era*24,maxStrength:48+tc.forces.army*4+era*24,
+        morale:tc.forces.morale,armed:tc.forces.army,vehicles:tc.forces.vehicles,
+        supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
+      },nowMs)
+    }
+
+    if(abyss){
+      const besiegedIdx=abyss.towns.findIndex((o,idx)=>idx!==i&&o.underSiege&&!o.fallen)
+      if(besiegedIdx>=0&&!td?.underSiege&&!civ.units.some(u=>u.town===i&&u.mission==='reinforce'&&u.targetTown===besiegedIdx)){
+        spawnUnit(civ,{
+          kind:'army',name:`${t.name}援城远征军`,faction:'civil',town:i,targetTown:besiegedIdx,mission:'reinforce',era,
+          fromP:t.p,toP:map.towns[besiegedIdx].p,speed:0.1+era*0.03,
+          strength:70+tc.forces.army*6+era*34,maxStrength:70+tc.forces.army*6+era*34,
+          morale:tc.forces.morale,armed:tc.forces.army+tc.forces.coalition,vehicles:Math.max(1,tc.forces.vehicles),
+          supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
+        },nowMs)
+      }
+
+      const activeNest=abyss.sites.find(site=>(site.surface||site.discovered)&&abyss.groups.some(g=>g.siteId===site.id&&g.pop>0)&&distance(site.p,t.p)<140)
+      if(activeNest&&!civ.units.some(u=>u.town===i&&u.targetId===activeNest.id&&(u.mission==='purge_nest'||u.mission==='explore_nest'))){
+        const isArmy=activeNest.surface||era>=2
+        spawnUnit(civ,{
+          kind:isArmy?'army':'adventurer',name:isArmy?`${t.name}清剿远征军`:`${t.name}冒险者小队`,
+          faction:'civil',town:i,targetId:activeNest.id,mission:isArmy?'purge_nest':'explore_nest',era,
+          fromP:t.p,toP:activeNest.p,speed:0.09+era*0.028,
+          strength:(isArmy?64:38)+tc.forces.adventurer*5+era*26,maxStrength:(isArmy?64:38)+tc.forces.adventurer*5+era*26,
+          morale:80,armed:tc.forces.adventurer+(isArmy?tc.forces.army:0),vehicles:isArmy?tc.forces.vehicles:0,
+          supplies:tc.forces.rationSupply,fuel:tc.forces.fuelSupply
+        },nowMs)
+      }
+    }
+
+    const boomOverflow=tc.demo.total>tc.demo.capacity*0.92&&tc.demo.stage>=2
+    const refugeeRush=!!(td?.underSiege||(td?.refugees??0)>=15)
+    if((boomOverflow||refugeeRush)&&!civ.units.some(u=>u.town===i&&u.kind==='refugee')&&rng(map.seed+409,i,civ.day)<0.35){
+      const used=new Set<number>(map.towns.map(v=>v.p))
+      const dest=findOutskirtsTile(map,map.seed+civ.nextId*59,t.p,used,26,48)
+      spawnUnit(civ,{
+        kind:'refugee',name:refugeeRush?`${t.name}避难迁徙队`:`${t.name}拓荒建城队`,
+        faction:'civil',town:i,mission:'migrate',era,fromP:t.p,toP:dest,speed:0.055+era*0.015,
+        strength:22+tc.forces.vigilante*2,maxStrength:22+tc.forces.vigilante*2,morale:68,
+        armed:Math.max(2,tc.forces.vigilante),vehicles:era>=3?1:0,supplies:80,fuel:80
+      },nowMs)
+    }
+  }
+
+  for(const g of civ.gangs){
+    if(g.members<=0||civ.units.some(u=>u.kind==='bandit'&&u.targetId===g.id))continue
+    if(rng(map.seed+503,g.id,civ.day)<0.38){
+      const tc=civ.towns[g.town]
+      const jailbreak=tc.gov.prison.powerLost&&(tc.gov.prison.inmates+tc.gov.prison.lifeInmates)>0
+      const targetCaravan=civ.units.find(u=>u.kind==='caravan'&&distance(u.p,g.p)<90)
+      const dest=jailbreak?tc.gov.prison.p:targetCaravan?targetCaravan.p:map.towns[(g.town+1)%map.towns.length].p
+      spawnUnit(civ,{
+        kind:'bandit',name:jailbreak?`${g.name}劫狱队`:g.kind==='smuggler'?`${g.name}黑市走私队`:`${g.name}劫掠队`,
+        faction:'gang',town:g.town,targetId:g.id,mission:jailbreak?'jailbreak':g.kind==='smuggler'?'smuggle':'ambush',
+        era:g.era,fromP:g.p,toP:dest,speed:0.095+g.era*0.022,
+        strength:20+g.members*3+g.weapons*2,maxStrength:20+g.members*3+g.weapons*2,
+        morale:70,armed:g.weapons,vehicles:g.vehicles,supplies:80,fuel:80
+      },nowMs)
+    }
+  }
+
+  if(abyss&&abyss.stage!=='dormant'&&abyss.stage!=='gestation'){
+    for(const site of abyss.sites){
+      if(!site.surface)continue
+      const grp=abyss.groups.find(g=>g.siteId===site.id&&g.pop>=8&&g.dormantUntil<=abyss.day)
+      if(!grp||civ.units.some(u=>u.kind==='monster_raid'&&u.targetId===grp.id))continue
+      let bestTown=0,bestD=Infinity
+      for(let ti=0;ti<map.towns.length;ti++){
+        const d=distance(site.p,map.towns[ti].p)
+        if(d<bestD){bestD=d;bestTown=ti}
+      }
+      if(bestD>180||rng(map.seed+607,grp.id,civ.day)>=0.32)continue
+      const power=Math.round(grp.pop*2.4+grp.tier*16)
+      spawnUnit(civ,{
+        kind:'monster_raid',name:grp.name,faction:'monster',town:bestTown,targetTown:bestTown,targetId:grp.id,
+        mission:'siege',era:0,fromP:site.p,toP:map.towns[bestTown].p,speed:0.085,
+        strength:power,maxStrength:power,morale:90,armed:grp.pop,vehicles:0,supplies:100,fuel:100,clade:grp.clade
+      },nowMs)
+    }
+  }
+}
+
+function neighborTownOf(map:Network,ti:number,seed:number,salt:number):number{
+  const linked=map.links.filter(l=>l.a===ti||l.b===ti).map(l=>l.a===ti?l.b:l.a)
+  if(linked.length)return linked[Math.floor(rng(seed,salt,ti+1)*linked.length)]
+  return (ti+1)%Math.max(1,map.towns.length)
+}
+
+function makeButterflySpark(
+  map:Network,abyss:AbyssState|undefined,civ:CivState,
+  w:(Pick<World,'home'>&Partial<Pick<World,'job'|'harvest'|'depth'>>)|undefined,
+  ti:number,nx:number,ny:number
+):{originKind:ButterflyChain['originKind'];step:ButterflyStep}{
+  const t=map.towns[ti],era=townEra(abyss,ti),other=map.towns[neighborTownOf(map,ti,map.seed,civ.day)]
+  const petP=w?.job?.route?.[w.job.route.length-1]??w?.home
+  const petNear=petP!==undefined&&distance(petP,t.p)<=36
+  if(petNear&&nx>0.58){
+    const act=w?.job?.act??'visit'
+    const petPool:[ChaosDomain,string,string][]=[
+      ['market','一笔随手交易被听岔',`企鹅在${t.name}顺手换货时的一句随口闲聊，被集市摊主当成内部行情传开。`],
+      ['route','路边拾物碰倒了指路牌',`企鹅在${t.name}郊外${act==='wood'?'伐木':'散步'}时无意碰歪路口木牌，后续车队开始走岔。`],
+      ['tech','随手带回的怪石进了工坊',`企鹅带进${t.name}的几块杂矿被学徒当成样品倒进炉子，炉火忽然泛出异色。`]
+    ]
+    const [domain,title,effect]=petPool[Math.floor(ny*petPool.length)%petPool.length]
+    return {originKind:'pet',step:{day:civ.day,town:ti,domain,p:t.p,title,effect}}
+  }
+  const pool:[ButterflyChain['originKind'],ChaosDomain,string,string][]=[
+    ['wildlife',era>=3?'grid':'supply',era>=3?'野猫钻进变电站碰跳主闸':'野鸭卡住水车进水闸',era>=3?`一只流浪野猫钻进${t.name}配电棚碰跳主闸，周边电压骤晃。`:`一群野鸭在${t.name}河道卡死水车闸门，磨坊与作坊被迫停转半日。`],
+    ['npc','supply','邮差装反了两城调货信封',`粗心邮差把${t.name}与${other.name}的物资调拨单装反了信封，货栈按错单连夜装车。`],
+    ['npc','market','账房先生多点了一位小数点',`${t.name}商行账房核对库存时误把小数点点偏一位，集市顿时人心浮动。`],
+    ['npc','tech','学徒把两桶废料倒混进熔炉',`${t.name}工坊学徒手滑把工业废料混进炉渣，意外烧出一块反常坚硬的试样。`],
+    ['npc','geo','矿工偏挖三尺打通旧风道',`${t.name}矿工喝迷糊掘偏三尺，撬开一道多年封存的地下旧裂隙。`],
+    ['wildlife','route','耕牛受惊撞翻桥头粮车',`一头受惊的耕牛冲上${t.name}山口撞翻货车与路牌，干道顿时堵成一团。`],
+    ['infra','market','粮仓屋檐漏水打湿三袋样品',`${t.name}粮仓夜里漏水打湿门口几袋陈粮，路人误以为全仓霉变四处传话。`],
+    ['wildlife',era>=4?'grid':'ecology',era>=4?'候鸟撞断路口通信塔线缆':'松鼠啃断山腰传信绳',era>=4?`南迁候鸟群掠过${t.name}撞断中继缆线，城郊信号与自动巡检短暂失灵。`:`几只松鼠啃断${t.name}山腰的报汛拉绳，误触发了半城警钟。`]
+  ]
+  const pick=pool[Math.floor((nx*17+ny*31+ti)%pool.length)]
+  return {originKind:pick[0],step:{day:civ.day,town:ti,domain:pick[1],p:t.p,title:pick[2],effect:pick[3]}}
+}
+
+function applyChaosHop(
+  map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,
+  ti:number,domain:ChaosDomain,intensity:1|2|3,nx:number,ny:number,nowMs:number
+):ButterflyStep{
+  const t=map.towns[ti],tc=civ.towns[ti],era=townEra(abyss,ti),td=abyss?.towns[ti]
+  const lucky=ny>0.74
+  if(domain==='grid'){
+    const link=civ.energyLinks.find(e=>!e.broken&&(e.from===ti||e.to===ti))
+    if(link&&!lucky){
+      link.hp=Math.max(0,link.hp-55)
+      if(link.hp<=20)link.broken=true
+      tc.powerDeficit+=14*intensity
+      if(era>=4)tc.gov.prison.powerLost=true
+      return {day:civ.day,town:ti,domain,p:t.p,title:'跨城电网连锁跳闸',effect:`扰动顺着线路波及${t.name}，跨城${link.kind==='power'?'高压电网':'输油管'}受损跳闸，局部断电停摆。`}
+    }
+    tc.powerDeficit=lucky?0:tc.powerDeficit+10*intensity
+    if(era>=4&&!lucky)tc.gov.prison.powerLost=true
+    if(lucky)addStock(tc.stock,'电力',18*intensity)
+    return {day:civ.day,town:ti,domain,p:t.p,title:lucky?'意外调平电网负荷':'城区配电波动停机',effect:lucky?`${t.name}抢修时顺手重接了老旧回路，电网冗余反倒不降反升。`:`${t.name}城区供电与工坊节奏被打乱，防务巡检短暂掉线。`}
+  }
+  if(domain==='supply'){
+    const peerIdx=neighborTownOf(map,ti,map.seed,civ.day+3)
+    const peer=civ.towns[peerIdx],peerName=map.towns[peerIdx].name
+    const good=era>=3?'钢材':era>=2?'煤炭':'粮食'
+    const qty=Math.min(24*intensity,Math.max(6,Math.floor((tc.stock[good]??12)*0.45)))
+    if(lucky){
+      addStock(peer.stock,good,qty);s.counts[peerIdx].stores=Math.min(200,s.counts[peerIdx].stores+12)
+      peer.gov.approval=clamp(peer.gov.approval+7,5,100)
+      return {day:civ.day,town:peerIdx,domain,p:map.towns[peerIdx].p,title:'错发物资阴差阳错救场',effect:`误发到${peerName}的一批${good}正好解了燃眉之急，市民拍手称奇。`}
+    }
+    addStock(tc.stock,good,-qty);addStock(peer.stock,good,qty)
+    return {day:civ.day,town:peerIdx,domain,p:map.towns[peerIdx].p,title:'跨城货流离奇错配',effect:`原本运往${t.name}的 ${qty} 份${good}阴差阳错全堆进了${peerName}货栈，两城价格双双异动。`}
+  }
+  if(domain==='market'){
+    const r=s.civic?.regions[ti]
+    if(lucky){
+      addStock(tc.stock,'耐储食品',14*intensity);addStock(tc.stock,'日用成品',10*intensity)
+      tc.gov.approval=clamp(tc.gov.approval+6,5,100)
+      return {day:civ.day,town:ti,domain,p:t.p,title:'流言反催出商贸热潮',effect:`传闻引来周边商贩涌入${t.name}比价淘货，集市成交意外火热、库存大涨。`}
+    }
+    if(r?.food)r.food.pressure=Math.min(100,r.food.pressure+14*intensity)
+    s.counts[ti].stores=Math.max(6,s.counts[ti].stores-12*intensity)
+    tc.gov.crimeRate=clamp(tc.gov.crimeRate+9*intensity,1,98)
+    spawnUnit(civ,{
+      kind:'caravan',name:`${t.name}套利快运队`,faction:'civil',town:ti,targetTown:neighborTownOf(map,ti,map.seed,civ.day+5),
+      mission:'trade',era,fromP:t.p,toP:map.towns[neighborTownOf(map,ti,map.seed,civ.day+5)].p,
+      speed:0.1+era*0.03,strength:36+era*16,maxStrength:36+era*16,morale:76,armed:4,vehicles:1,supplies:100,fuel:100,cargo:{粮食:10}
+    },nowMs)
+    return {day:civ.day,town:ti,domain,p:t.p,title:'集市恐慌挤兑囤货',effect:`谣言引发${t.name}抢购囤货，粮储骤紧，投机商队连夜加派货车跨城套利。`}
+  }
+  if(domain==='tech'){
+    if(td){
+      const delta=lucky||nx>0.38?(22+intensity*12):-(10+intensity*5)
+      td.techProgress=Math.max(0,td.techProgress+delta)
+      if(td.techProgress>=100&&td.techEra<6){
+        td.techEra=(td.techEra+1) as TechEra;td.techProgress=0
+        return {day:civ.day,town:ti,domain,p:t.p,title:'歪打正着催生时代跃迁',effect:`${t.name}工匠顺着意外试样反复攻关，竟提前跨入「${techEras[td.techEra].name}」！`}
+      }
+      return {day:civ.day,town:ti,domain,p:t.p,title:delta>0?'工坊偶得意外工艺突破':'试验失误拖慢科研步伐',effect:delta>0?`${t.name}从那次小意外里摸出新工艺，科研积累大幅跃进。`:`${t.name}盲目跟风改动产线导致返工，本轮研发进度小幅受挫。`}
+    }
+    addStock(tc.stock,'机械零件',8*intensity)
+    return {day:civ.day,town:ti,domain,p:t.p,title:'手工作坊试出巧法',effect:`${t.name}匠人顺势改良了工具配比，产能小幅攀升。`}
+  }
+  if(domain==='order'){
+    const gang=civ.gangs.find(g=>g.town===ti&&g.members>0)
+    if(lucky&&gang){
+      const caught=Math.max(2,Math.floor(gang.members*0.45))
+      gang.members=Math.max(0,gang.members-caught)
+      tc.gov.prison.inmates+=caught;tc.gov.order=clamp(tc.gov.order+12,5,100)
+      return {day:civ.day,town:ti,domain,p:gang.p,title:'堵路误抓一窝黑帮',effect:`「${gang.name}」趁乱撤离却堵在路障前，被赶来的${t.name}巡警撞个正着、押走 ${caught} 人！`}
+    }
+    tc.gov.order=clamp(tc.gov.order-14*intensity,5,100)
+    tc.gov.approval=clamp(tc.gov.approval-10*intensity,5,100)
+    tc.gov.crimeRate=clamp(tc.gov.crimeRate+12*intensity,1,98)
+    if(tc.gov.prison.powerLost&&(tc.gov.prison.inmates+tc.gov.prison.lifeInmates)>0&&!civ.gangs.some(g=>g.town===ti&&g.members>0)){
+      const freed=Math.min(5,tc.gov.prison.inmates)
+      tc.gov.prison.inmates=Math.max(0,tc.gov.prison.inmates-freed)
+      const id=civ.nextId++,gp=findOutskirtsTile(map,map.seed+id*41,t.p,new Set(),12,26)
+      const gName=naturalGangName(map.seed,id,'bandit')
+      civ.gangs.push({id,name:gName,kind:'bandit',town:ti,p:gp,era,members:6+freed,weapons:4+era,vehicles:0,funds:30,hp:100,discovered:true,notoriety:26,raidedDay:0})
+      return {day:civ.day,town:ti,domain,p:gp,title:'断电混乱诱发越狱建帮',effect:`${t.name}监狱借断电之乱走脱 ${freed} 名囚犯，逃至郊外拉起「${gName}」匪帮！`}
+    }
+    return {day:civ.day,town:ti,domain,p:t.p,title:'连锁风波冲击市政治安',effect:`${t.name}街面纠纷与怨气骤升，治安滑坡，黑市趁机抬头。`}
+  }
+  if(domain==='route'){
+    const dest=findOutskirtsTile(map,map.seed+civ.nextId*53,t.p,new Set(map.towns.map(v=>v.p)),24,46)
+    spawnUnit(civ,{
+      kind:'refugee',name:`${t.name}自发拓荒迁徙队`,faction:'civil',town:ti,mission:'migrate',era,
+      fromP:t.p,toP:dest,speed:0.065+era*0.015,strength:24,maxStrength:24,morale:72,armed:3,vehicles:era>=3?1:0,supplies:85,fuel:85
+    },nowMs)
+    return {day:civ.day,town:ti,domain,p:dest,title:'风波催生荒野迁徙潮',effect:`一批厌倦动荡或想抢占先机的${t.name}居民结队出走荒野，打算另起炉灶建新聚落。`}
+  }
+  if(domain==='geo'){
+    addStock(tc.stock,'铁矿',14*intensity);addStock(tc.stock,'煤炭',10*intensity)
+    if(abyss){
+      abyss.seismic=clamp(abyss.seismic+8*intensity,0,100)
+      const hidden=abyss.sites.find(st=>!st.discovered&&!st.surface&&distance(st.p,t.p)<120)
+      if(hidden&&!lucky&&intensity>=2){
+        hidden.discovered=true;tc.deepBreaches++
+        for(const g of abyss.groups)if(g.siteId===hidden.id&&g.dormantUntil>abyss.day)g.dormantUntil=abyss.day
+        return {day:civ.day,town:ti,domain,p:hidden.p,title:'掘进错位引发地鸣裂隙',effect:`${t.name}地下岩层发生连锁错动，新矿脉露头的同时深处传出持续闷响。`}
+      }
+    }
+    return {day:civ.day,town:ti,domain,p:t.p,title:'岩层微震震出新矿脉',effect:`${t.name}周边矿洞轻微塌方后意外露出富矿带，矿石产量短暂暴涨。`}
+  }
+  const zone=civ.zones.find(z=>z.town===ti&&z.kind==='pasture')
+  if(zone)zone.livestock=clamp((zone.livestock??16)+(lucky?8:-4),4,400)
+  addStock(tc.stock,lucky?'粮食':'饲料',lucky?16*intensity:10*intensity)
+  return {day:civ.day,town:ti,domain:'ecology',p:zone?.p??t.p,title:lucky?'兽群改道丰收季':'林野兽群受惊改道',effect:lucky?`受惊迁徙的野群绕开农田还踏松了荒坡，${t.name}农牧收成意外走高。`:`${t.name}郊外兽群受惊四散穿行牧场与林道，周边农牧临时改线看护。`}
+}
+
+function chooseNextChaosTarget(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,chain:ButterflyChain,nx:number,ny:number):{town:number;domain:ChaosDomain}{
+  const last=chain.steps[chain.steps.length-1]
+  const hopTown=nx>0.46?neighborTownOf(map,last.town,map.seed,civ.day+chain.id*11):last.town
+  const tc=civ.towns[hopTown],era=townEra(abyss,hopTown)
+  const scores:[ChaosDomain,number][]=[
+    ['grid',(era>=3?22:4)+tc.powerDeficit*1.4+(civ.energyLinks.some(e=>e.from===hopTown||e.to===hopTown)?16:0)],
+    ['supply',16+((tc.stock.粮食??0)<25?18:0)+(last.domain==='route'||last.domain==='grid'?14:0)],
+    ['market',16+(s.civic?.regions[hopTown]?.food?.pressure??0)*0.8+(last.domain==='supply'?14:0)],
+    ['tech',12+era*5+(last.domain==='supply'||last.domain==='geo'?12:0)],
+    ['order',10+tc.gov.crimeRate*0.6+(tc.gov.prison.powerLost?28:0)+(last.domain==='market'||last.domain==='grid'?14:0)],
+    ['route',12+(tc.demo.total>tc.demo.capacity*0.8?20:0)+(last.domain==='market'||last.domain==='order'?12:0)],
+    ['geo',10+(era>=2?10:0)+(civ.facilities.some(f=>f.town===hopTown&&energySpecMap.get(f.kind)?.deepRisk)?18:0)],
+    ['ecology',10+(last.domain==='geo'||last.domain==='route'?10:0)]
+  ]
+  const filtered=scores.filter(([d])=>d!==last.domain)
+  const jittered=filtered.map(([d,sc],idx)=>[d,sc*(0.6+rng(map.seed+chain.id*29,civ.day+idx,Math.round(ny*1000))*0.9)] as [ChaosDomain,number])
+  jittered.sort((a,b)=>b[1]-a[1])
+  return {town:hopTown,domain:jittered[0][0]}
+}
+
+export function stepChaosDay(
+  map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,
+  w?:Pick<World,'seed'|'home'>&Partial<Pick<World,'job'|'harvest'|'depth'>>,nowMs=civ.day*86400000
+){
+  const ch=civ.chaos??=makeChaos(map.seed,civ.day)
+  if(ch.lastDay===civ.day&&ch.chains.length>0&&civ.day>0)return ch
+  ch.lastDay=civ.day
+
+  const petNudge=w?(((w.job?.act?.charCodeAt(0)??0)*13+((w.harvest??0)%31)+((w.depth??0)%29)+((w.job?.route?.[w.job.route.length-1]??w.home)%97))%199)/199-0.5:0
+  const worldNudge=((civ.totalMacroPop%997)+civ.battles.length*37+civ.energyLinks.filter(e=>e.broken).length*53)%251/251-0.5
+  const r1=3.78+0.2*ch.y,r2=3.76+0.22*ch.x
+  ch.x=wrapChaos(r1*ch.x*(1-ch.x)+0.045*(ch.y-0.5)+petNudge*0.035)
+  ch.y=wrapChaos(r2*ch.y*(1-ch.y)+0.045*(ch.x-0.5)+worldNudge*0.035)
+
+  const fragility=Math.min(24,civ.battles.filter(b=>b.status==='active').length*3+
+    civ.energyLinks.filter(e=>e.broken).length*4+
+    Math.floor(civ.towns.reduce((n,t)=>n+t.powerDeficit+t.gov.crimeRate*0.15,0)/Math.max(1,civ.towns.length*10)))
+  const surge=ch.x>0.87&&ch.y>0.64?16:0
+  ch.tension=clamp(Math.round(ch.tension+(ch.x-0.44)*14+fragility*0.35+surge),4,100)
+
+  for(let idx=ch.chains.length-1;idx>=0;idx--){
+    const chain=ch.chains[idx]
+    if(chain.status!=='active'||civ.day<chain.nextDay)continue
+    const maxSteps=2+chain.intensity
+    const last=chain.steps[chain.steps.length-1]
+    const tc=civ.towns[last.town],td=abyss?.towns[last.town]
+    const localFrag=clamp(
+      Math.round(tc.powerDeficit*1.6+(s.civic?.regions[last.town]?.food?.pressure??0)*0.7+tc.gov.crimeRate*0.55+
+        (td?.underSiege?28:0)+(tc.gov.prison.powerLost?20:0)+
+        (civ.energyLinks.some(e=>e.broken&&(e.from===last.town||e.to===last.town))?16:0)),
+      0,100
+    )
+    const fizzleProb=chain.steps.length===1
+      ?clamp(0.86-ch.tension*0.0022-localFrag*0.0032,0.34,0.86)
+      :clamp(0.46-ch.tension*0.001+(chain.steps.length-2)*0.06,0.34,0.62)
+    if(chain.steps.length>=maxSteps||rng(map.seed+chain.id*67,civ.day,9)<fizzleProb){
+      chain.status=chain.steps.length===1?'fizzled':'settled'
+      ch.history.push(chain)
+      if(ch.history.length>16)ch.history.shift()
+      ch.chains.splice(idx,1)
+      continue
+    }
+    const {town:nextTown,domain:nextDomain}=chooseNextChaosTarget(map,s,abyss,civ,chain,ch.x,ch.y)
+    const step=applyChaosHop(map,s,abyss,civ,nextTown,nextDomain,chain.intensity,ch.x,ch.y,nowMs)
+    chain.steps.push(step)
+    chain.nextDay=civ.day+1+Math.floor(ch.y*3)
+    const logText=chain.steps.length===2
+      ?`【蝴蝶连锁】${chain.steps[0].title} → ${step.title}：${step.effect}`
+      :`【蝴蝶连锁 #${chain.steps.length}】${step.title}：${step.effect}`
+    addCivLog(civ,civ.day,logText,'chaos',step.p)
+    if(chain.steps.length>=maxSteps){
+      chain.status='settled'
+      ch.history.push(chain)
+      if(ch.history.length>16)ch.history.shift()
+      ch.chains.splice(idx,1)
+    }
+  }
+
+  const triggerProb=ch.tension>=76?0.26:ch.tension>=48?0.1:ch.x>0.91?0.12:0.04
+  if(ch.chains.length<3&&rng(map.seed+997,civ.day,Math.round(ch.x*1000))<triggerProb){
+    const ti=Math.floor(ch.y*civ.towns.length)%civ.towns.length
+    const {originKind,step}=makeButterflySpark(map,abyss,civ,w,ti,ch.x,ch.y)
+    const intensity=(ch.tension>=78?3:ch.tension>=48?2:1) as 1|2|3
+    const chain:ButterflyChain={
+      id:civ.nextId++,originTown:ti,originKind,status:'active',intensity,
+      nextDay:civ.day+1+Math.floor(ch.x*3),steps:[step]
+    }
+    ch.chains.push(chain)
+    ch.tension=Math.max(8,ch.tension-18*intensity)
+  }
+  return ch
+}
+
+export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'>&Partial<Pick<World,'job'|'harvest'|'depth'>>){
+  const civ=w?.civ??createCiv(map,s,abyss)
+  if(w&&!w.civ)w.civ=civ
+  civ.day=s.day
+  const date=new Date(s.day*86400000),monthly=date.getUTCDate()===1
+  const season=Math.floor(((date.getUTCMonth()+10)%12)/3)
+  const nowMs=w?.time??s.day*86400000
+
+  for(let i=0;i<civ.towns.length;i++){
+    const tc=civ.towns[i]
+    stepDemographics(map,s,abyss,civ,tc,i,monthly)
+    stepEnergyAndMaterials(map,s,abyss,civ,tc,i,season,monthly)
+    if(monthly)renovateTownBuildings(map,s,abyss,civ,tc,i)
+    stepForcesAndGovernance(map,s,abyss,civ,tc,i,monthly)
+    if(monthly&&tc.demo.total>tc.demo.capacity*0.85&&s.civic)expandSuburb(map,s,i)
+  }
+  stepEnergyLinks(map,abyss,civ,monthly)
+  spawnDailyFieldUnits(map,s,abyss,civ,nowMs)
+  stepChaosDay(map,s,abyss,civ,w,nowMs)
+
+  civ.gangs=civ.gangs.filter(g=>g.members>0||civ.day-g.raidedDay<45)
+  civ.totalMacroPop=civ.towns.reduce((n,t)=>n+t.demo.total,0)
+  return civ
+}
+
+function interpTile(fromP:number,toP:number,t:number){
+  const u=clamp(t,0,1)
+  const x=clamp(Math.round(xOf(fromP)+(xOf(toP)-xOf(fromP))*u),1,cols-2)
+  const y=clamp(Math.round(yOf(fromP)+(yOf(toP)-yOf(fromP))*u),1,rows-2)
+  return tile(x,y)
+}
+
+function startBattle(
+  civ:CivState,kind:BattleKind,p:number,town:number,era:TechEra,
+  attackerName:string,defenderName:string,
+  attackerKind:LiveBattle['attackerKind'],defenderKind:LiveBattle['defenderKind'],
+  attHp:number,defHp:number,nowMs:number,targetId?:number
+){
+  const existing=civ.battles.find(b=>b.status==='active'&&b.kind===kind&&distance(b.p,p)<8)
+  if(existing)return existing
+  const b:LiveBattle={
+    id:civ.nextId++,kind,p,town,era,damageType:damageTypeForEra(era),
+    attackerName,defenderName,attackerKind,defenderKind,
+    attHp:Math.max(10,Math.round(attHp)),attMax:Math.max(10,Math.round(attHp)),
+    defHp:Math.max(10,Math.round(defHp)),defMax:Math.max(10,Math.round(defHp)),
+    rounds:0,startedAt:nowMs,lastAt:nowMs,targetId,status:'active'
+  }
+  civ.battles.push(b)
+  if(civ.battles.length>24){
+    const doneIdx=civ.battles.findIndex(x=>x.status!=='active')
+    if(doneIdx>=0)civ.battles.splice(doneIdx,1)
+  }
+  return b
+}
+
+function reverseUnit(u:FieldUnit){
+  u.state='returning'
+  u.battleId=undefined
+  const tmp=u.fromP
+  u.fromP=u.toP
+  u.toP=tmp
+  u.progress=0
+}
+
+export interface PetShopOption {
+  kind:'gear'|'vehicle'
+  era:TechEra
+  label:string
+  cost:number
+  town:number
+  townName:string
+}
+
+export function petCivShopOptions(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'home'|'job'>,map=civilization(w.seed)):PetShopOption[]{
+  const civ=w.civ
+  if(!civ)return []
+  const petP=w.job.route[w.job.route.length-1]??w.home
+  const nearIdx=map.towns.findIndex(t=>distance(petP,t.p)<=24)
+  const targetEra:TechEra=(nearIdx>=0?Math.max(civ.pet.knownEra,townEra(w.abyss,nearIdx)):civ.pet.knownEra) as TechEra
+  const townIdx=nearIdx>=0?nearIdx:map.towns.findIndex((_,i)=>townEra(w.abyss,i)>=targetEra)
+  const resolvedTown=townIdx>=0?townIdx:0
+  const townName=map.towns[resolvedTown]?.name??'溪谷镇'
+  const out:PetShopOption[]=[]
+  if(civ.pet.gearEra<targetEra){
+    const spec=personalGearSpecs[targetEra]
+    out.push({kind:'gear',era:targetEra,label:`${spec.weapon}+${spec.armor}`,cost:spec.cost,town:resolvedTown,townName})
+  }
+  const nextVeh=personalVehicleSpecs[targetEra]
+  const curVeh=personalVehicleSpecs.find(v=>v.id===civ.pet.vehicleId)
+  if(nextVeh&&(!curVeh||curVeh.era<nextVeh.era)){
+    out.push({kind:'vehicle',era:targetEra,label:nextVeh.name,cost:nextVeh.cost,town:resolvedTown,townName})
+  }
+  return out
+}
+
+export function buyPetCivUpgrade(
+  w:Pick<World,'seed'|'society'|'abyss'|'civ'|'bag'|'home'|'job'>,
+  kind:'gear'|'vehicle',
+  map=civilization(w.seed)
+):{ok:boolean;msg?:string;cost?:number}{
+  const civ=ensureCiv(w)
+  const opt=petCivShopOptions(w,map).find(o=>o.kind===kind)
+  if(!opt)return {ok:false}
+  if(w.bag.coin<opt.cost)return {ok:false}
+  if(w.society.civic){
+    if(!petPay(w as World,firm(opt.town,1),opt.cost,'采购'))return {ok:false}
+  }else{
+    w.bag.coin-=opt.cost
+  }
+  if(kind==='gear'){
+    const spec=personalGearSpecs[opt.era]
+    civ.pet.gearEra=opt.era;civ.pet.weapon=spec.weapon;civ.pet.armor=spec.armor
+    const msg=`在${opt.townName}花费 ${opt.cost} 贝币购置个人武装：${spec.weapon} + ${spec.armor}。`
+    addCivLog(civ,civ.day,`桌宠${msg}`,'military',map.towns[opt.town].p)
+    return {ok:true,msg,cost:opt.cost}
+  }
+  const veh=personalVehicleSpecs[opt.era]
+  civ.pet.vehicleId=veh.id;civ.pet.vehicleFuel=100
+  const msg=`在${opt.townName}花费 ${opt.cost} 贝币购置个人载具「${veh.name}」。`
+  addCivLog(civ,civ.day,`桌宠${msg}`,'economy',map.towns[opt.town].p)
+  return {ok:true,msg,cost:opt.cost}
+}
+
+export function stepCivRealtime(w:Pick<World,'seed'|'society'|'abyss'|'civ'|'time'|'bag'|'home'|'job'|'aiOrder'|'aiPlan'>,map:Network,dtMs:number,tickAt=w.time){
+  const civ=ensureCiv(w)
+  const clampedMs=Math.min(Math.max(0,dtMs),3600000)
+  if(clampedMs<=0)return
+  const stepFrac=clampedMs/3600000
+  const nowMs=tickAt
+
+  const petP=w.job.route[w.job.route.length-1]??w.home
+  const aiControlled=!!(w.aiOrder||w.aiPlan)
+  for(let ti=0;ti<map.towns.length;ti++){
+    if(distance(petP,map.towns[ti].p)<=20){
+      const era=townEra(w.abyss,ti)
+      if(era>civ.pet.knownEra)civ.pet.knownEra=era
+      if(!aiControlled){
+        if(civ.pet.gearEra<era&&w.bag.coin>=personalGearSpecs[era].cost*2)buyPetCivUpgrade(w,'gear',map)
+        const nextVeh=personalVehicleSpecs[era]
+        const curVeh=personalVehicleSpecs.find(v=>v.id===civ.pet.vehicleId)
+        if(nextVeh&&(!curVeh||curVeh.era<nextVeh.era)&&w.bag.coin>=nextVeh.cost*2)buyPetCivUpgrade(w,'vehicle',map)
+      }
+      if(civ.pet.vehicleId&&civ.pet.vehicleFuel<80)civ.pet.vehicleFuel=100
+    }
+  }
+
+  for(let idx=civ.units.length-1;idx>=0;idx--){
+    const u=civ.units[idx]
+    if(u.strength<=0){civ.units.splice(idx,1);continue}
+    if(u.state==='fighting'){
+      const battle=civ.battles.find(b=>b.id===u.battleId&&b.status==='active')
+      if(!battle)reverseUnit(u)
+      continue
+    }
+
+    const supplyMult=(u.supplies>20&&u.fuel>20)?1:0.55
+    u.progress=Math.min(1,u.progress+u.speed*stepFrac*supplyMult*2.4)
+    u.p=interpTile(u.fromP,u.toP,u.progress)
+    u.supplies=Math.max(0,u.supplies-stepFrac*2)
+    if(u.vehicles>0)u.fuel=Math.max(0,u.fuel-stepFrac*2.5)
+
+    if(u.faction==='gang'&&u.state==='moving'){
+      const prey=civ.units.find(o=>o.faction==='civil'&&(o.kind==='caravan'||o.kind==='patrol'||o.kind==='refugee')&&o.state==='moving'&&distance(o.p,u.p)<=10)
+      if(prey){
+        const b=startBattle(civ,'ambush',u.p,u.town,Math.max(u.era,prey.era) as TechEra,u.name,prey.name,u.kind,prey.kind,u.strength,prey.strength,nowMs,u.targetId)
+        u.state='fighting';u.battleId=b.id;prey.state='fighting';prey.battleId=b.id
+        addCivLog(civ,civ.day,`${u.name}在商路伏击了${prey.name}，双方展开实时交火！`,'battle',u.p)
+        continue
+      }
+    }
+    if(u.faction==='monster'&&u.state==='moving'){
+      const blocker=civ.units.find(o=>o.faction==='civil'&&(o.kind==='army'||o.kind==='patrol'||o.kind==='adventurer')&&o.state==='moving'&&distance(o.p,u.p)<=12)
+      if(blocker){
+        const b=startBattle(civ,'siege',u.p,u.town,blocker.era,u.name,blocker.name,'monster_raid',blocker.kind,u.strength,blocker.strength,nowMs,u.targetId)
+        u.state='fighting';u.battleId=b.id;blocker.state='fighting';blocker.battleId=b.id
+        addCivLog(civ,civ.day,`${blocker.name}半路拦截${u.name}，展开实景迎战！`,'battle',u.p)
+        continue
+      }
+    }
+
+    if(u.progress<1)continue
+
+    if(u.state==='returning'){
+      const homeTown=civ.towns[u.town]
+      if(homeTown){
+        if(u.prisoners&&u.prisoners>0){
+          homeTown.gov.prison.inmates+=u.prisoners
+          addCivLog(civ,civ.day,`${u.name}押解 ${u.prisoners} 名罪犯返回${map.towns[u.town].name}监狱。`,'law',homeTown.gov.prison.p)
+        }
+        if(u.cargo){
+          for(const [g,qty] of Object.entries(u.cargo))if(qty)addStock(homeTown.stock,g,qty)
+        }
+      }
+      civ.units.splice(idx,1)
+      continue
+    }
+
+    if(u.mission==='trade'&&u.targetTown!==undefined){
+      const dest=civ.towns[u.targetTown]
+      if(dest&&u.cargo){
+        for(const [g,qty] of Object.entries(u.cargo))if(qty)addStock(dest.stock,g,qty)
+        u.cargo=undefined
+      }
+      reverseUnit(u)
+    }else if(u.mission==='patrol'||u.mission==='smuggle'){
+      if(u.mission==='smuggle'){
+        const gang=civ.gangs.find(g=>g.id===u.targetId)
+        if(gang)gang.funds+=35
+      }
+      reverseUnit(u)
+    }else if(u.mission==='migrate'){
+      if(w.society.civic){
+        const year=new Date(w.society.day*86400000).getUTCFullYear()
+        foundRefugeeSettlement(map,w.society,u.town,year,10)
+      }
+      civ.units.splice(idx,1)
+    }else if(u.mission==='raid_gang'){
+      const gang=civ.gangs.find(g=>g.id===u.targetId&&g.members>0)
+      if(gang){
+        const b=startBattle(civ,'gang_raid',gang.p,u.town,u.era,u.name,gang.name,'army','gang_base',u.strength,gang.members*5+gang.weapons*3,nowMs,gang.id)
+        u.state='fighting';u.battleId=b.id
+        addCivLog(civ,civ.day,`${u.name}抵达「${gang.name}」据点外围，打响扫黑清剿战！`,'battle',gang.p)
+      }else{
+        reverseUnit(u)
+      }
+    }else if(u.mission==='purge_nest'||u.mission==='explore_nest'){
+      const site=w.abyss?.sites.find(st=>st.id===u.targetId)
+      const groups=w.abyss?.groups.filter(g=>g.siteId===u.targetId&&g.pop>0)??[]
+      if(site&&groups.length){
+        const defPow=groups.reduce((n,g)=>n+g.pop*2.5+g.tier*14,0)
+        const b=startBattle(civ,'nest_purge',site.p,u.town,u.era,u.name,site.name,u.kind,'monster_nest',u.strength,defPow,nowMs,site.id)
+        u.state='fighting';u.battleId=b.id
+        addCivLog(civ,civ.day,`${u.name}推进至「${site.name}」外围，与守巢怪物展开激战！`,'battle',site.p)
+      }else{
+        reverseUnit(u)
+      }
+    }else if(u.mission==='reinforce'&&u.targetTown!==undefined){
+      const td=w.abyss?.towns[u.targetTown]
+      const activeSiege=civ.battles.find(b=>b.status==='active'&&b.kind==='siege'&&b.town===u.targetTown)
+      if(activeSiege){
+        activeSiege.defHp+=Math.round(u.strength*0.8)
+        activeSiege.defMax=Math.max(activeSiege.defMax,activeSiege.defHp)
+        u.state='fighting';u.battleId=activeSiege.id
+        addCivLog(civ,civ.day,`${u.name}火速驰援${map.towns[u.targetTown].name}，从侧翼投入解围战！`,'battle',activeSiege.p)
+      }else{
+        if(td){td.underSiege=false;td.raidsRepelled++}
+        reverseUnit(u)
+      }
+    }else if(u.mission==='siege'){
+      const ti=u.targetTown??u.town
+      const tc=civ.towns[ti],td=w.abyss?.towns[ti]
+      const defPow=40+(td?.wall??10)*1.5+tc.forces.army*5+tc.forces.militia*3
+      const b=startBattle(civ,'siege',map.towns[ti].p,ti,townEra(w.abyss,ti),u.name,`${map.towns[ti].name}城防`,'monster_raid','town_wall',u.strength,defPow,nowMs,u.targetId)
+      u.state='fighting';u.battleId=b.id
+      if(td)td.underSiege=true
+      addCivLog(civ,civ.day,`${u.name}逼近${map.towns[ti].name}城郊，攻城交火打响！`,'battle',b.p)
+    }else if(u.mission==='jailbreak'){
+      const tc=civ.towns[u.town]
+      const b=startBattle(civ,'prison_break',tc.gov.prison.p,u.town,tc.gov.prison.era,u.name,`${map.towns[u.town].name}监狱守卫`,'bandit','prison',u.strength,tc.gov.prison.security+tc.gov.police*6,nowMs,u.targetId)
+      u.state='fighting';u.battleId=b.id
+      addCivLog(civ,civ.day,`${u.name}突袭${map.towns[u.town].name}监狱企图劫狱，守卫展开反击！`,'battle',b.p)
+    }else{
+      civ.units.splice(idx,1)
+    }
+  }
+
+  for(const b of civ.battles){
+    if(b.status!=='active')continue
+    const roundsToRun=Math.max(1,Math.min(4,Math.floor((nowMs-b.lastAt)/240000)+Number(clampedMs>=120000)))
+    if(nowMs-b.lastAt<90000&&b.rounds>0)continue
+    b.lastAt=nowMs
+    const participants=civ.units.filter(u=>u.battleId===b.id)
+    for(let r=0;r<roundsToRun&&b.status==='active';r++){
+      b.rounds++
+      const eraBoost=techEras[b.era].powerBonus
+      let adaptMit=1
+      if(b.targetId!==undefined&&(b.kind==='nest_purge'||b.kind==='siege')){
+        const ad=civ.groupAdapt[String(b.targetId)]??={melee:0,ballistic:0,explosive:0,energy:0}
+        adaptMit=Math.max(0.42,1-ad[b.damageType]/180)
+        ad[b.damageType]=Math.min(95,ad[b.damageType]+2)
+      }
+      const attRoll=Math.max(4,Math.round((8+b.attMax*0.14)*(0.8+rng(w.seed+b.id,b.rounds,1)*0.4)))
+      const defRoll=Math.max(4,Math.round((8+b.defMax*0.14)*eraBoost*adaptMit*(0.8+rng(w.seed+b.id,b.rounds,2)*0.4)))
+      b.defHp=Math.max(0,b.defHp-attRoll)
+      b.attHp=Math.max(0,b.attHp-defRoll)
+
+      if(b.kind==='siege'&&b.rounds%2===0){
+        const link=civ.energyLinks.find(e=>!e.broken&&(e.from===b.town||e.to===b.town))
+        if(link&&rng(w.seed+b.id,b.rounds,7)<0.22){
+          link.hp=Math.max(0,link.hp-45)
+          if(link.hp<=0){link.broken=true;addCivLog(civ,civ.day,`战火炸断了${map.towns[b.town].name}的跨城${link.kind==='power'?'高压电网':'输油管'}！`,'energy',b.p)}
+        }
+        const fac=civ.facilities.find(f=>f.town===b.town&&f.hp>0)
+        if(fac&&rng(w.seed+b.id,b.rounds,9)<0.2)fac.hp=Math.max(0,fac.hp-25)
+      }
+
+      if(b.attHp<=0||b.defHp<=0||b.rounds>=10){
+        b.status=b.defHp<=0?'att_win':b.attHp<=0?'def_win':'retreat'
+        b.resolvedAt=nowMs
+      }
+    }
+
+    if(distance(petP,b.p)<=26&&b.rounds===1)civ.pet.battlesSeen++
+
+    if(b.status!=='active'){
+      resolveBattleOutcome(w,map,civ,b,participants)
+    }
+  }
+
+  civ.battles=civ.battles.filter(b=>b.status==='active'||(b.resolvedAt!==undefined&&nowMs-b.resolvedAt<12*3600000))
+}
+
+function resolveBattleOutcome(w:Pick<World,'society'|'abyss'>,map:Network,civ:CivState,b:LiveBattle,participants:FieldUnit[]){
+  const tc=civ.towns[b.town]
+  if(b.kind==='gang_raid'){
+    const gang=civ.gangs.find(g=>g.id===b.targetId)
+    if(gang&&b.status==='att_win'){
+      const captured=Math.max(2,Math.floor(gang.members*0.6))
+      gang.members=Math.max(0,gang.members-captured-2)
+      gang.hp=Math.max(0,gang.hp-65)
+      gang.raidedDay=civ.day
+      if(tc)tc.gov.order=Math.min(100,tc.gov.order+14)
+      for(const u of participants){
+        reverseUnit(u)
+        u.mission='escort_prisoner';u.prisoners=captured
+      }
+      addCivLog(civ,civ.day,`${b.attackerName}攻克「${gang.name}」据点，押解 ${captured} 名黑帮分子回狱！`,'battle',b.p)
+      return
+    }
+  }else if(b.kind==='nest_purge'&&w.abyss){
+    const groups=w.abyss.groups.filter(g=>g.siteId===b.targetId&&g.pop>0)
+    if(b.status==='att_win'){
+      let killed=0
+      const loot:Partial<Record<string,number>>={}
+      for(const g of groups){
+        const k=Math.max(2,Math.ceil(g.pop*0.65))
+        g.pop=Math.max(0,g.pop-k);g.losses+=k;killed+=k;w.abyss.totalMonsterLosses+=k
+        const dropKey=clades[g.clade].drop as MonsterMaterial
+        const dropMap:Record<MonsterMaterial,string>={chitin:'甲壳',core:'晶核',spore:'孢子',ectoplasm:'灵质'}
+        loot[dropMap[dropKey]]=(loot[dropMap[dropKey]]??0)+Math.max(1,Math.floor(k/3))
+        const td=w.abyss.towns[b.town]
+        if(td)td.materials[dropKey]+=Math.max(1,Math.floor(k/3))
+      }
+      for(const u of participants){
+        reverseUnit(u)
+        u.cargo=loot
+      }
+      addCivLog(civ,civ.day,`${b.attackerName}激战 ${b.rounds} 轮，歼敌 ${killed} 只并满载深渊材料凯旋！`,'battle',b.p)
+      return
+    }
+  }else if(b.kind==='siege'&&w.abyss){
+    const td=w.abyss.towns[b.town]
+    if(td){
+      td.underSiege=false
+      if(b.status==='def_win'||b.status==='retreat'){
+        td.raidsRepelled++
+        addCivLog(civ,civ.day,`${map.towns[b.town].name}历经 ${b.rounds} 轮城防激战，成功击退${b.attackerName}！`,'battle',b.p)
+      }else{
+        td.wall=Math.max(0,td.wall-12)
+        if(tc)tc.demo.deaths+=Math.max(2,Math.floor(tc.demo.total*0.02))
+        addCivLog(civ,civ.day,`${map.towns[b.town].name}城防在${b.attackerName}冲击下受损，正紧急抢修！`,'battle',b.p)
+      }
+    }
+  }else if(b.kind==='prison_break'&&tc){
+    if(b.status==='att_win'){
+      const freed=Math.min(6,tc.gov.prison.inmates+tc.gov.prison.lifeInmates)
+      tc.gov.prison.inmates=Math.max(0,tc.gov.prison.inmates-freed)
+      tc.gov.prison.hp=Math.max(20,tc.gov.prison.hp-30)
+      const gang=civ.gangs.find(g=>g.id===b.targetId)
+      if(gang)gang.members+=freed
+      addCivLog(civ,civ.day,`${b.attackerName}趁乱劫狱成功，救走 ${freed} 名囚犯！`,'crime',b.p)
+    }else{
+      addCivLog(civ,civ.day,`${map.towns[b.town].name}监狱守卫击溃了${b.attackerName}的劫狱企图！`,'law',b.p)
+    }
+  }
+
+  for(const u of participants){
+    u.battleId=undefined
+    if((u.faction==='monster'&&b.status==='def_win')||(u.faction==='gang'&&b.status==='def_win')){
+      u.strength=0
+    }else{
+      u.strength=Math.max(6,Math.round(u.strength*0.65))
+      reverseUnit(u)
+    }
+  }
+}

@@ -2,7 +2,9 @@ import {validCivic} from './worldCivicSave'
 import {availableLivestockKinds,regionalWildlifeKinds,validAnimals,validLivestockKinds,validTamedKinds} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import {validAbyss} from './worldAbyssSave'
-import {aiBuildOps,aiEventResponses,aiOrderActions,brainAbyssPaths,brainActions,brainCategories,brainRuinPolicies,countDamagedPetBuilds,customBlueprints,customDefenseBonus,customPlotMature,projectLocation,recordChronicle,validAiOrder,validAiPlan,validExpansion,type AiBuildOp,type AiEventResponse,type AiOrderAction,type BrainAbyssPath,type BrainAction,type BrainRuinPolicy,type BuildCategory,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
+import {ensureCiv,petCivShopOptions,petPersonalVehicle} from './worldCivSim'
+import {validCiv} from './worldCivSave'
+import {aiBuildOps,aiBuildPlaces,aiCivBuys,aiEventResponses,aiOrderActions,brainAbyssPaths,brainActions,brainCategories,brainRuinPolicies,countDamagedPetBuilds,customBlueprints,customDefenseBonus,customPlotMature,projectLocation,recordChronicle,validAiOrder,validAiPlan,validExpansion,type AiBuildOp,type AiBuildPlace,type AiCivBuy,type AiEventResponse,type AiOrderAction,type BrainAbyssPath,type BrainAction,type BrainRuinPolicy,type BuildCategory,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {validScars} from './worldTerrain'
 import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
 export {worldMindSyncEnabled,setWorldMindSync} from './worldBridge'
@@ -114,10 +116,11 @@ export function parseWorld(raw:string|null){
         if(unlocked(regionOf(end),w.built)&&passable(terrain(w.seed,end),w.built))j.route=[end]
       }
     }
-    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validExpansion(w))return
+    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validCiv(w)||!validExpansion(w))return
     initializeTowns(w.society,net)
     initializeCivic(w)
     ensureAbyss(w)
+    ensureCiv(w)
     return w
   }catch{return}
 }
@@ -310,41 +313,49 @@ function needsAiOrder(w:World,lastSig:string){
   return !w.aiOrder||brainSig(w)!==lastSig
 }
 function collectBuildOptions(w:World,region:number,pos:number,threat=0){
-  const list:{op:string;target:string;wood:number;stone:number;iron:number;coin:number}[]=[]
-  const push=(op:string,target:string,cost:{wood?:number;stone?:number;iron?:number;coin?:number})=>{
+  const list:{op:string;target:string;label?:string;wood:number;stone:number;iron:number;coin:number}[]=[]
+  const push=(op:string,target:string,cost:{wood?:number;stone?:number;iron?:number;coin?:number},label?:string)=>{
     if(list.length<8&&!list.some(item=>item.op===op&&item.target===target))
-      list.push({op,target,wood:cost.wood??0,stone:cost.stone??0,iron:cost.iron??0,coin:cost.coin??0})
+      list.push({op,target,...(label&&label!==target?{label}:{}),wood:cost.wood??0,stone:cost.stone??0,iron:cost.iron??0,coin:cost.coin??0})
   }
   for(const b of w.customBuilds??[]){
-    if(b.hp<100&&(regionOf(b.p)===region||distance(b.p,pos)<=45))push('repair','c'+b.id,{wood:3,stone:2})
+    if(b.hp<100&&(regionOf(b.p)===region||distance(b.p,pos)<=45))push('repair','c'+b.id,{wood:3,stone:2},b.name)
   }
   for(const k of Object.keys(w.landmarkMods??{})){
     const mod=w.landmarkMods![k]
     if(!mod.demolished&&mod.hp<100){
       const p=projectLocation(w,k)
-      if(regionOf(p)===region||distance(p,pos)<=45)push('repair',k,{wood:3,stone:2})
+      if(regionOf(p)===region||distance(p,pos)<=45)push('repair',k,{wood:3,stone:2},mod.name??(projects as Record<string,readonly [string,unknown]>)[k]?.[0])
     }
   }
   const site=nextSite(w)
-  if(site)push('new',site,projects[site][1])
+  if(site)push('new',site,projects[site][1],projects[site][0])
+  const knownEra=w.civ?.pet.knownEra??0
   const builtKinds=new Set((w.customBuilds??[]).map(b=>b.kind))
   const categories:BuildCategory[]=threat>0||list.some(o=>o.op==='repair')
     ?['defense','medical','home','craft','farm','trade','culture']
     :['home','farm','craft','trade','culture','defense','medical']
   const seed=calendar(w).day+region*7+(w.customBuilds?.length??0)*3
+  if(knownEra>0){
+    const eraPool=customBlueprints.filter(bp=>(bp.era??0)===knownEra&&!builtKinds.has(bp.kind))
+    if(eraPool.length){
+      const ep=eraPool[Math.abs(seed)%eraPool.length]
+      push('new',ep.kind,ep.cost,ep.name)
+    }
+  }
   for(let ci=0;ci<categories.length&&list.length<6;ci++){
     const cat=categories[(ci+(threat>0?0:seed))%categories.length]
-    const pool=customBlueprints.filter(bp=>bp.category===cat&&(!bp.regions||bp.regions.includes(region)))
+    const pool=customBlueprints.filter(bp=>bp.category===cat&&(bp.era??0)<=knownEra&&(!bp.regions||bp.regions.includes(region)))
     if(!pool.length)continue
     const fresh=pool.filter(bp=>!builtKinds.has(bp.kind))
     const pickPool=fresh.length?fresh:pool
     const bp=pickPool[Math.abs(seed+ci*5)%pickPool.length]
-    push('new',bp.kind,bp.cost)
+    push('new',bp.kind,bp.cost,bp.name)
   }
   const intact=(w.customBuilds??[]).find(b=>b.hp===100&&(regionOf(b.p)===region||distance(b.p,pos)<=45))
   if(intact){
-    push('upgrade','c'+intact.id,{wood:6+intact.level*2,stone:4+intact.level*2})
-    push('repurpose','c'+intact.id,{wood:4,stone:6})
+    push('upgrade','c'+intact.id,{wood:6+intact.level*2,stone:4+intact.level*2},intact.name)
+    push('repurpose','c'+intact.id,{wood:4,stone:6},intact.name)
   }
   return list
 }
@@ -424,6 +435,17 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
       const actEv=activeEvents.find(e=>e.id===h.id&&!e.choice)
       return {kind:h.kind,phase:h.phase,region:eventRegion(h.p),via:h.via,trust:h.trust,...(actEv?{id:h.id,options:responses(h.kind,w.energy)}:{})}
     }),
+    ...(w.civ?{
+      knownEra:w.civ.pet.knownEra,
+      gearEra:w.civ.pet.gearEra,
+      personalGear:`${w.civ.pet.weapon}/${w.civ.pet.armor}`,
+      ...(petPersonalVehicle(w)?{personalVehicle:petPersonalVehicle(w)!.name,vehicleFuel:w.civ.pet.vehicleFuel}:{}),
+      nearbyBattles:w.civ.battles.filter(b=>b.status==='active'&&distance(b.p,p.pos)<=45).length,
+      nearbyBattleDesc:w.civ.battles.filter(b=>b.status==='active'&&distance(b.p,p.pos)<=45).slice(0,2).map(b=>`${b.attackerName}交战${b.defenderName}`),
+      nearbyUnits:w.civ.units.filter(u=>distance(u.p,p.pos)<=40).slice(0,4).map(u=>u.name),
+      nearbyChaos:(w.civ.chaos?.chains??[]).map(ch=>ch.steps[ch.steps.length-1]).filter(st=>st&&(regionOf(st.p)===p.region||distance(st.p,p.pos)<=50)).slice(0,2).map(st=>`${st.title}·${st.effect.slice(0,24)}`),
+      shopOptions:petCivShopOptions(w,civilization(w.seed)).map(o=>({kind:o.kind,label:o.label,cost:o.cost,town:o.townName}))
+    }:{}),
     ...(a&&p.perceivedAbyss?{
       seenNests:p.seenNests,seenSurfaceNests:p.seenSurfaceNests,seenMonsters:p.seenMonsters,
       seenSieges:p.seenSieges,localThreat:p.localThreat,abyssPath:a.pet.path,
@@ -457,6 +479,8 @@ function normalizeAiDecision(raw:unknown,w:World):{plan:WorldBrainPlan;order:Wor
   const buildOp=typeof obj.buildOp==='string'&&(aiBuildOps as readonly string[]).includes(obj.buildOp)?obj.buildOp as AiBuildOp:undefined
   const buildTarget=typeof obj.buildTarget==='string'&&obj.buildTarget.trim()&&obj.buildTarget!=='none'?obj.buildTarget.trim().slice(0,48):undefined
   const buildTo=typeof obj.buildTo==='string'&&obj.buildTo.trim()&&obj.buildTo!=='none'?obj.buildTo.trim().slice(0,48):undefined
+  const buildPlace=typeof obj.buildPlace==='string'&&(aiBuildPlaces as readonly string[]).includes(obj.buildPlace)?obj.buildPlace as AiBuildPlace:undefined
+  const civBuy=typeof obj.civBuy==='string'&&obj.civBuy!=='none'&&(aiCivBuys as readonly string[]).includes(obj.civBuy)?obj.civBuy as AiCivBuy:undefined
   const animalKind=typeof obj.animalKind==='string'&&((validTamedKinds as Set<string>).has(obj.animalKind)||(validLivestockKinds as Set<string>).has(obj.animalKind))?obj.animalKind:undefined
   const mountId=typeof obj.mountId==='number'&&Number.isSafeInteger(obj.mountId)&&obj.mountId>=0?obj.mountId:undefined
   const eventId=typeof obj.eventId==='number'&&Number.isSafeInteger(obj.eventId)&&obj.eventId>=1?obj.eventId:undefined
@@ -477,6 +501,7 @@ function normalizeAiDecision(raw:unknown,w:World):{plan:WorldBrainPlan;order:Wor
     day,at:w.time,act,wish,thought,
     ...(region!==undefined?{region}:{}),...(exploreUnknown?{exploreUnknown:true}:{}),...(balloon?{balloon:true}:{}),
     ...(buildOp?{buildOp}:{}),...(buildTarget?{buildTarget}:{}),...(buildTo?{buildTo}:{}),
+    ...(buildPlace?{buildPlace}:{}),...(civBuy?{civBuy}:{}),
     ...(animalKind?{animalKind}:{}),...(mountId!==undefined?{mountId}:{}),
     ...(eventId!==undefined?{eventId}:{}),...(eventResponse?{eventResponse}:{}),
     ...(abyssPath?{abyssPath}:{}),...(goal?{goal}:{})

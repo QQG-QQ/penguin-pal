@@ -1,17 +1,26 @@
 import {cols,connected,distance,elevation,fields,noise,north,path,rows,sea,sightAt,sites,terrain,tile,west,xOf,yOf} from './worldMap'
 import {rules} from './worldClimate'
 import {works} from './worldRegions'
+import {renovationLadders} from './worldCivData'
 import type {Census,Town} from './worldCivilization'
 
+export type ExtraLot={p:number;kind:string;level:number;hp?:number}
 export type City={
   levels:number[];site:number;progress:number
   kinds?:Record<string,string>;ruins?:Record<string,number>;removed?:number[]
+  extra?:ExtraLot[]
 }
 export const townBlueprints=[
   '民居','粮仓','农场','面包店','餐厅','杂货铺','菜市场','鱼市','客栈','浴场',
   '诊所','医院','药草屋','巡防所','警察局','应急中心','消防站','通信站',
   '木工坊','冶炼厂','船坞','磨坊','装配厂','电力站','排水站','水塔','回收站',
-  '货栈','物流中心','邮局','银行','车站','学校','图书馆','剧院','公园','科研站','钟楼','公所'
+  '货栈','物流中心','邮局','银行','车站','学校','图书馆','剧院','公园','科研站','钟楼','公所',
+  '茅草屋','木棚','石器棚','篝火作坊','土窖','巫医草棚','木栅哨岗','木笼拘留营',
+  '砖木民居','铁匠铺','集市','私塾','石砌监牢','砖瓦联排楼','砖窑','火药工坊','商行','书院','兵营','砖石监牢',
+  '红砖公寓','机械厂','重工冶炼厂','化肥厂','食品加工厂','炼油厂','发电站','兵工厂','红砖监狱',
+  '现代高层','自动化工厂','精密合金厂','电子晶圆厂','冷链物流','科研中心','无人机港','现代矫正中心',
+  '生态塔楼','机甲工坊','纳米制造厂','垂直农塔','医疗舱中心','量子实验室','聚变电站','隔离矫正塔',
+  '穹顶社区','自主机械工厂','轨道船坞','生态补给库','行星医疗中枢','行星防卫中枢','轨道发射港','反物质能源核','力场拘留塔'
 ] as const
 export type Parcel={p:number;kind:string;wide?:boolean}
 export type Annex=Parcel&{parent:number;id:string}
@@ -356,6 +365,7 @@ export function initialCity(plan:District,people:number):City{
   return {levels,site:-1,progress:0}
 }
 export function lotKind(plan:District,city:City|undefined,index:number){
+  if(index>=plan.parcels.length)return city?.extra?.[index-plan.parcels.length]?.kind??'民居'
   return city?.kinds?.[String(index)]??plan.parcels[index]?.kind??'民居'
 }
 export function lotRemoved(city:City|undefined,index:number){
@@ -375,6 +385,34 @@ export function damageTownLot(city:City,index:number,amount:number){
   }
   if(next===0&&city.levels[index]>1)city.levels[index]=Math.max(1,city.levels[index]-1)
   return next
+}
+export function damageExtraLot(city:City,idx:number,amount:number){
+  const lot=city.extra?.[idx]
+  if(!lot)return 0
+  const next=Math.max(0,((lot.hp??100)-Math.max(6,Math.round(amount))))
+  if(next<100)lot.hp=next
+  else delete lot.hp
+  if(next===0&&lot.level>1)lot.level=Math.max(1,lot.level-1)
+  return next
+}
+export function repairExtraLot(city:City,idx:number){
+  const lot=city.extra?.[idx]
+  if(!lot||lot.hp===undefined)return false
+  delete lot.hp
+  return true
+}
+export function repurposeExtraLot(city:City,idx:number,kind:string){
+  const lot=city.extra?.[idx]
+  if(!lot||!townBlueprints.includes(kind as typeof townBlueprints[number]))return false
+  lot.kind=kind
+  delete lot.hp
+  return true
+}
+export function demolishExtraLot(city:City,idx:number){
+  if(!city.extra||idx<0||idx>=city.extra.length)return false
+  city.extra.splice(idx,1)
+  if(!city.extra.length)delete city.extra
+  return true
 }
 export function repairTownLot(city:City,index:number){
   if(index<0||index>=city.levels.length)return false
@@ -435,17 +473,44 @@ export function validCity(city:City,plan:District){
     if(!Array.isArray(city.removed)||new Set(city.removed).size!==city.removed.length||
       !city.removed.every(i=>Number.isInteger(i)&&i>=0&&i<city.levels.length))return false
   }
+  if(city.extra!==undefined){
+    if(!Array.isArray(city.extra))return false
+    const seen=new Set<number>()
+    for(const e of city.extra){
+      if(!e||typeof e!=='object'||!Number.isSafeInteger(e.p)||e.p<0||e.p>=cols*rows||seen.has(e.p))return false
+      if(typeof e.kind!=='string'||!e.kind||e.kind.length>24)return false
+      if(!Number.isSafeInteger(e.level)||e.level<1)return false
+      if(e.hp!==undefined&&(!Number.isSafeInteger(e.hp)||e.hp<0||e.hp>=100))return false
+      seen.add(e.p)
+    }
+  }
   return city.site===-1?city.progress===0:Number.isInteger(city.site)&&city.site>=0&&city.site<plan.parcels.length&&
     city.site<=city.levels.length
+}
+function kindMatches(actual:string,target:string){
+  if(actual===target)return true
+  for(const ladder of renovationLadders){
+    const ti=ladder.indexOf(target)
+    if(ti>=0){
+      const ai=ladder.indexOf(actual)
+      if(ai>=ti)return true
+    }
+  }
+  return false
 }
 function operatingSite(plan:District,c:Census,kind:string){
   if(!c.people)return
   const city=c.city,n=(city?.levels.length??0)-(c.vacant??0)
   for(let i=0;i<n;i++){
     if(lotRemoved(city,i)||lotHp(city,i)===0)continue
-    if(lotKind(plan,city,i)===kind)return {p:plan.parcels[i].p,index:i}
+    if(kindMatches(lotKind(plan,city,i),kind))return {p:plan.parcels[i].p,index:i}
   }
-  const site=plan.annexes.find(a=>a.kind===kind&&a.parent<n&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)
+  if(city?.extra){
+    for(const [j,e] of city.extra.entries()){
+      if((e.hp??100)>0&&kindMatches(e.kind,kind))return {p:e.p,index:plan.parcels.length+j,level:e.level}
+    }
+  }
+  const site=plan.annexes.find(a=>kindMatches(a.kind,kind)&&a.parent<n&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)
   if(site)return {p:site.p,index:site.parent}
 }
 export function facility(plan:District,c:Census,kind:string){
@@ -453,12 +518,17 @@ export function facility(plan:District,c:Census,kind:string){
 }
 export function service(plan:District,c:Census,kind:string){
   const site=operatingSite(plan,c,kind)
-  return site?c.city!.levels[site.index]:0
+  return site?('level' in site&&site.level!==undefined?site.level:c.city!.levels[site.index]):0
 }
 export function cityLots(plan:District,city:City){
   const lots=plan.parcels.slice(0,city.levels.length).map((a,index)=>({
     ...a,kind:lotKind(plan,city,index),index,level:city.levels[index],hp:lotHp(city,index),removed:lotRemoved(city,index),primary:true
   }))
+  if(city.extra){
+    for(const [j,e] of city.extra.entries()){
+      lots.push({p:e.p,kind:e.kind,index:plan.parcels.length+j,level:e.level,hp:e.hp??100,removed:false,primary:true})
+    }
+  }
   for(const a of plan.annexes){
     if(city.levels[a.parent]&&!lotRemoved(city,a.parent)){
       lots.push({...a,index:a.parent,level:city.levels[a.parent],hp:lotHp(city,a.parent),removed:false,primary:false})

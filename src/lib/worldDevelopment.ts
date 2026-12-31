@@ -2,11 +2,12 @@ import type {Society} from './worldSociety'
 import {openLand,type Network} from './worldCivilization'
 import {connected,distance,passable,regionOf,terrain,xOf,yOf,wet,path,cols,rows} from './worldMap'
 import {environment} from './worldNature'
-import {adjust,contract,districtTitles,firm,office,outpostLots,type Civic,person,record,registerWorker,title,transfer,fits} from './worldLedger'
+import {adjust,contract,districtTitles,firm,office,outpostKinds,outpostLots,settlementName,type Civic,type Settlement,person,record,registerWorker,title,transfer,fits} from './worldLedger'
 import {produceDay} from './worldProduction'
 import {financeDay,financeMonth} from './worldFinance'
 import {governance} from './worldLaw'
-import {buildable,develop,offsets} from './worldTown'
+import {buildable,develop,offsets,townBlueprints} from './worldTown'
+import {eraSuburbPools} from './worldCivData'
 import {dayLength,type Weather} from './worldCalendar'
 import {basinDay} from './worldBiosphere'
 import {householdDay,localFestival,culture} from './worldCommunity'
@@ -67,8 +68,9 @@ function buildings(map:Network,s:Society,i:number){
   }else{
     const site=c.city!.site,progress=c.city!.progress
     const done=develop(plan,c,s.day)
-    if(!done&&site===c.city!.site&&progress===c.city!.progress)return
-    if(done){
+    if(!done&&site===c.city!.site&&progress===c.city!.progress){
+      if(!expandSuburb(map,s,i))return
+    }else if(done){
       record(b,i,done)
       if(c.city!.levels.length>n)districtTitles(b,map,i,n)
     }
@@ -112,46 +114,151 @@ function yard(map:Network,p:number,road:number[]){
       connected(p,q)&&passable(terrain(map.seed,q),[])&&!wet(terrain(map.seed,q))&&openLand(map.seed,q)
   })
 }
-function expandOutpost(map:Network,s:Society,site:Civic['settlements'][number]){
+function occupiedExtra(s:Society,p:number){
+  for(const c of s.counts){
+    if(c.city?.extra?.some(e=>distance(e.p,p)<4))return true
+  }
+  for(const st of s.civic?.settlements??[]){
+    for(const q of st.yards??[st.p])if(distance(q,p)<4)return true
+  }
+  return false
+}
+export function expandSuburb(map:Network,s:Society,i:number,era?:number){
+  const b=s.civic!,c=s.counts[i],plan=map.layout.districts[i],city=c.city
+  if(!city||city.levels.length<plan.parcels.length||c.stores<55)return false
+  const extra=city.extra??[]
+  if(era===undefined&&c.people<=(city.levels.length+extra.length)*4.2)return false
+  const center=map.towns[i].p,cx=xOf(center),cy=yOf(center)
+  const tech=Math.max(0,Math.min(6,era??Math.floor((b.regions[i]?.tech??1)/2)))
+  const pool=eraSuburbPools[tech]
+  for(let radius=10;radius<=46;radius+=3){
+    for(let step=0;step<24;step++){
+      const ang=(step*Math.PI*2)/24+(s.day%7)*0.11
+      const x=Math.round(cx+Math.cos(ang)*radius),y=Math.round(cy+Math.sin(ang)*radius)
+      if(x<4||x>=cols-4||y<5||y>=rows-4)continue
+      const p=y*cols+x
+      if(occupiedExtra(s,p)||!yard(map,p,[]))continue
+      const kind=pool[(extra.length+i+s.day)%pool.length]
+      if(!townBlueprints.includes(kind as typeof townBlueprints[number]))continue
+      city.extra=[...extra,{p,kind,level:1}]
+      c.stores=Math.max(0,c.stores-6)
+      record(b,i,'城区向外扩建新街区「'+kind+'」')
+      return true
+    }
+  }
+  return false
+}
+function nextSettlementId(b:Civic){
+  return b.settlements.reduce((m,v)=>Math.max(m,v.id??v.town),7)+1
+}
+function existingTownNames(map:Network,b:Civic){
+  const set=new Set(map.towns.map(t=>t.name))
+  for(const v of b.settlements)if(v.name)set.add(v.name)
+  return set
+}
+export function expandOutpost(map:Network,s:Society,site:Settlement){
   const {p,town:i,spur}=site,plots=site.yards??[p]
-  if(plots.length>=4)return
-  for(const dx of [-4,4,-8,8]){
-    const q=p+dx
-    if(plots.includes(q)||!yard(map,q,spur)||distance(p,q)!==Math.abs(dx))continue
-    const way=Array.from({length:Math.abs(dx)},(_,j)=>p+(j+1)*Math.sign(dx))
-    if(!way.every(n=>passable(terrain(map.seed,n),[])&&openLand(map.seed,n)&&connected(n,n-Math.sign(dx))&&!map.layout.land.has(n)))continue
-    if(!adjust(s,i,{木材:-4,工具:-1}))return
-    site.yards=[...plots,q];site.homes=site.yards.length
+  const px=xOf(p),py=yOf(p)
+  const rings=[
+    [-4,0],[4,0],[-8,0],[8,0],[0,-4],[0,4],[-4,-4],[4,-4],[-4,4],[4,4],
+    [-8,-4],[8,-4],[-8,4],[8,4],[0,-8],[0,8],[-12,0],[12,0],[-8,-8],[8,-8],[-8,8],[8,8],
+    [-12,-4],[12,-4],[-12,4],[12,4],[0,-12],[0,12],[-16,0],[16,0],[-12,-8],[12,-8],[-12,8],[12,8]
+  ]
+  for(const [dx,dy] of rings){
+    const nx=px+dx,ny=py+dy
+    if(nx<4||nx>=cols-4||ny<5||ny>=rows-4)continue
+    const q=ny*cols+nx
+    if(plots.some(o=>distance(o,q)<4)||!yard(map,q,spur))continue
+    if(s.civic?.settlements.some(other=>other!==site&&(other.yards??[other.p]).some(o=>distance(o,q)<4)))continue
+    if(s.counts.some(c=>c.city?.extra?.some(e=>distance(e.p,q)<4)))continue
+    if(!adjust(s,i,{木材:-4,工具:-1}))return false
+    const pool=eraSuburbPools[Math.max(0,Math.min(6,site.techEra??0))]
+    const nextKind=pool[plots.length%pool.length]??outpostKinds[plots.length%outpostKinds.length]
+    site.yards=[...plots,q]
+    site.homes=site.yards.length
+    site.kinds=site.kinds?[...site.kinds,nextKind]:site.yards.map((_,idx)=>outpostKinds[idx%outpostKinds.length])
+    site.people=(site.people??plots.length*4)+Math.max(3,Math.round(3*(1+(site.techEra??0)*0.8)))
+    if(site.wall!==undefined||site.homes>=4)site.wall=Math.min(120,(site.wall??4)+2)
     const lot=outpostLots(site)[site.homes-1]
     s.civic!.titles[lot.id]=title(office(i))
-    record(s.civic!,i,'驿路新村增建'+lot.kind)
-    break
+    record(s.civic!,i,(site.name??'驿路新村')+'扩建'+lot.kind)
+    return true
   }
+  return false
+}
+export function foundRefugeeSettlement(map:Network,s:Society,fromTown:number,year:number,refugees:number,avoid:number[]=[]){
+  const b=s.civic
+  if(!b||refugees<4)return undefined
+  const names=existingTownNames(map,b)
+  for(let k=0;k<80;k++){
+    const x=16+((map.seed*13+fromTown*47+year*29+k*73)%(cols-32))
+    const y=14+((map.seed*19+fromTown*31+year*17+k*59)%(rows-54))
+    const p=y*cols+x
+    if(terrain(map.seed,p)!=='grass'||!openLand(map.seed,p))continue
+    if(map.towns.some(t=>distance(p,t.p)<24))continue
+    if(b.settlements.some(v=>distance(p,v.p)<20))continue
+    if(avoid.some(ap=>distance(p,ap)<44))continue
+    const cell=environment(map.seed,x,y)
+    if(cell.groundwater<.25||cell.height>=9||!yard(map,p,[]))continue
+    const id=nextSettlementId(b)
+    const name=settlementName(map.seed,p,names,true)
+    const created:Settlement={
+      id,town:fromTown,p,year,homes:1,empty:0,spur:[p],yards:[p],
+      name,people:Math.max(6,refugees),kinds:['民居'],refugee:true,wall:6,techEra:0,alert:15,underSiege:false,fallen:false,raidsRepelled:0
+    }
+    b.settlements.push(created)
+    b.titles['s'+id]=title(office(fromTown))
+    record(b,fromTown,'幸存难民在荒野建立避难新镇「'+name+'」')
+    return created
+  }
+  return undefined
 }
 function settle(map:Network,s:Society,i:number,year:number){
   const b=s.civic!,c=s.counts[i],r=b.regions[i]
   const surveyed=r.tech>=4&&!!r.industry?.surveys
-  if(c.people<map.towns[i].capacity*(surveyed?.75:.85)||c.stores<65||r.stress||b.settlements.some(v=>v.town===i))return
+  if(c.people<Math.min(42,map.towns[i].capacity*(surveyed?.72:.82))||c.stores<55||r.stress||b.cash[office(i)]<30)return
   const road=b.roads.map(j=>map.links[j]).find(l=>l.a===i||l.b===i)
+  let p:number|undefined,spur:number[]=[]
   const branch=road?.route.slice().sort((a,d)=>{
     if(!surveyed)return 0
     const sites=r.industry!.sites
-    return Math.min(...sites.map(p=>distance(p,a)))-Math.min(...sites.map(p=>distance(p,d)))
+    return Math.min(...sites.map(q=>distance(q,a)))-Math.min(...sites.map(q=>distance(q,d)))
   }).find(q=>{
-    if(terrain(map.seed,q)!=='grass'||!openLand(map.seed,q)||map.towns.some(t=>distance(q,t.p)<26))return false
+    if(terrain(map.seed,q)!=='grass'||!openLand(map.seed,q)||map.towns.some(t=>distance(q,t.p)<24))return false
     const cell=environment(map.seed,xOf(q),yOf(q))
-    return cell.groundwater>(surveyed?.3:.35)&&cell.height<8&&!b.settlements.some(v=>distance(q,v.p)<20)
+    return cell.groundwater>(surveyed?.28:.32)&&cell.height<8&&!b.settlements.some(v=>distance(q,v.p)<18)
   })
-  if(branch===undefined||b.cash[office(i)]<30)return
-  const plot=[-6*cols,7,-7,6*cols].map(d=>branch+d).find(p=>distance(p,branch)<=7&&yard(map,p,[]))
-  if(plot===undefined)return
-  const spur=path(map.seed,branch,plot,[],p=>!offsets.includes(p-plot)&&distance(branch,p)<=10&&openLand(map.seed,p)&&map.layout.land.get(p)?.street!==false)
-  if(!spur.length||spur.length>18||!adjust(s,i,{粮食:-12,木材:-8,工具:-2}))return
-  const p=plot
+  if(branch!==undefined){
+    const plot=[-6*cols,7,-7,6*cols].map(d=>branch+d).find(q=>distance(q,branch)<=7&&yard(map,q,[]))
+    if(plot!==undefined){
+      const sp=path(map.seed,branch,plot,[],q=>!offsets.includes(q-plot)&&distance(branch,q)<=10&&openLand(map.seed,q)&&map.layout.land.get(q)?.street!==false)
+      if(sp.length&&sp.length<=18){p=plot;spur=sp}
+    }
+  }
+  if(p===undefined){
+    const cx=xOf(map.towns[i].p),cy=yOf(map.towns[i].p)
+    for(let k=0;k<36;k++){
+      const ang=((k+year+i)*2.39996)%(Math.PI*2),rad=26+(k%6)*8
+      const x=Math.round(cx+Math.cos(ang)*rad),y=Math.round(cy+Math.sin(ang)*rad)
+      if(x<10||x>=cols-10||y<10||y>=rows-48)continue
+      const q=y*cols+x
+      if(terrain(map.seed,q)!=='grass'||!openLand(map.seed,q))continue
+      if(map.towns.some(t=>distance(q,t.p)<24)||b.settlements.some(v=>distance(q,v.p)<18))continue
+      const cell=environment(map.seed,x,y)
+      if(cell.groundwater<.28||cell.height>=8||!yard(map,q,[]))continue
+      p=q;spur=[q];break
+    }
+  }
+  if(p===undefined||!adjust(s,i,{粮食:-12,木材:-8,工具:-2}))return
   transfer(b,office(i),firm(i,1),30,'工程')
-  b.titles['out'+i]=title(office(i),firm(i,0))
-  b.settlements.push({town:i,p,year,homes:1,empty:0,spur,yards:[p]})
-  record(b,i,'沿交通线建立新聚落')
+  const id=nextSettlementId(b)
+  const name=settlementName(map.seed,p,existingTownNames(map,b),false)
+  b.titles['s'+id]=title(office(i),firm(i,0))
+  b.settlements.push({
+    id,town:i,p,year,homes:1,empty:0,spur,yards:[p],
+    name,people:8,kinds:['驿路客栈'],wall:4,techEra:0,alert:0,underSiege:false,fallen:false,raidsRepelled:0
+  })
+  record(b,i,'拓荒建立新聚落「'+name+'」')
 }
 function annual(map:Network,s:Society,year:number,events?:EventBook){
   const b=s.civic!
@@ -164,9 +271,12 @@ function annual(map:Network,s:Society,year:number,events?:EventBook){
     settle(map,s,i,year)
   }
   for(const a of b.settlements){
-    if(!s.counts[a.town].people||b.regions[a.town].stress>8)a.empty++
+    if(a.fallen||(!a.refugee&&!s.counts[a.town].people)||b.regions[a.town].stress>12)a.empty++
     else if(a.empty)a.empty--
-    else if(a.homes<4&&year>a.year)expandOutpost(map,s,a)
+    else{
+      a.people=Math.min(250000,(a.people??a.homes*4)+Math.max(2,Math.floor(a.homes*(0.8+(a.techEra??0)*0.7))))
+      if(year>a.year)expandOutpost(map,s,a)
+    }
   }
   b.years.push([year,s.counts.reduce((n,c)=>n+c.people,0),s.traded,b.turnover,b.resolved])
   if(b.years.length>100)b.years.shift()
@@ -192,5 +302,12 @@ export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weathe
     if(holiday&&s.counts[i].people)record(b,i,holiday+' · '+culture(map,i).tale)
   }
   householdDay(map,s,season)
+  if(monthly){
+    for(const a of b.settlements){
+      if(a.fallen||a.empty)continue
+      a.people=Math.min(250000,(a.people??a.homes*4)+Math.max(1,1+(a.techEra??0)*2))
+      if((a.people??0)>=a.homes*6)expandOutpost(map,s,a)
+    }
+  }
   if(monthly&&!date.getUTCMonth())annual(map,s,date.getUTCFullYear(),events)
 }

@@ -5,7 +5,8 @@ import {civilJobs,civilRooms,outpostLots,stock} from './worldLedger'
 import type {Action,World} from './companionWorld'
 import {calendar} from './worldCalendar'
 import {cityTile,lotHp,lotKind,lotRemoved} from './worldTown'
-import {civilization,nearTown,projectSite} from './worldCivilization'
+import {civilization,nearTown} from './worldCivilization'
+import {projectLocation} from './worldExpansion'
 import {localTravelers,resident,type LocalPerson} from './worldSociety'
 import {cols,connected,distance,fromVillage,noise,passable,regionOf,sightAt,sites,terrain,waterfalls} from './worldMap'
 import {neighbors,unlocked,works} from './worldRegions'
@@ -14,10 +15,10 @@ import {backDoor,designFor,reception,entrance,habitats,indoorRoute,interior,obje
 const caveTypes=['天然洞穴','矿洞','树洞','溶洞','地下河','山体裂隙','冰洞','山体裂隙','天然洞穴','溶洞','潮汐洞','水下礁洞']
 const catalog=new WeakMap<World['society'],{key:string;list:Place[]}>()
 export function spaces(w:World){
-  const lmKey=w.landmarkMods?Object.entries(w.landmarkMods).map(([k,m])=>k+':'+m.hp+(m.kind??'')+(m.demolished?'d':'')).join(','):''
+  const lmKey=w.landmarkMods?Object.entries(w.landmarkMods).map(([k,m])=>k+':'+m.hp+(m.p??'')+(m.kind??'')+(m.demolished?'d':'')).join(','):''
   const cbKey=w.customBuilds?w.customBuilds.map(b=>b.id+':'+b.kind+':'+b.hp+':'+b.level).join(','):''
-  const cityKey=w.society.counts.map(c=>[c.city?.levels.join(''),c.city?.removed?.join(','),c.city?.ruins?Object.entries(c.city.ruins).join(','):'',c.city?.kinds?Object.entries(c.city.kinds).join(','):''].join('|'))
-  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.p,v.homes]),...w.built,lmKey,cbKey,...cityKey].join('/')
+  const cityKey=w.society.counts.map(c=>[c.city?.levels.join(''),c.city?.removed?.join(','),c.city?.ruins?Object.entries(c.city.ruins).join(','):'',c.city?.kinds?Object.entries(c.city.kinds).join(','):'',c.city?.extra?.map(e=>e.p+':'+e.kind+':'+e.level+':'+(e.hp??100)).join(',')??''].join('|'))
+  const key=[w.seed,w.village,w.home,w.society.civic?.stall?.town,w.society.civic?.settlements.map(v=>[v.id??v.town,v.p,v.homes,v.name??'',v.kinds?.join(',')??'']),...w.built,lmKey,cbKey,...cityKey].join('/')
   const old=catalog.get(w.society)
   if(old?.key===key)return old.list
   const list:Place[]=[],map=civilization(w.seed)
@@ -41,14 +42,14 @@ export function spaces(w:World){
   add('forge',sites.craft,'工坊');add('fire',sites.cook,'露天厨房');add('ruin',sites.explore,'遗迹')
   if(w.village>=12)add('annex',fromVillage(4*34+7),'谷物风车')
   if(w.village>=24)add('clock',fromVillage(10*34+26),'钟楼',2)
-  if(w.built.includes('coop')&&activeLm('coop'))add('coop',sites.feed,w.landmarkMods?.coop?.kind??'鸡舍',w.landmarkMods?.coop?.level??1,w.landmarkMods?.coop?.name??'鸡舍')
-  if(w.built.includes('barn')&&activeLm('barn'))add('barn',sites.feed+3,w.landmarkMods?.barn?.kind??'牛棚',w.landmarkMods?.barn?.level??1,w.landmarkMods?.barn?.name??'牛棚')
-  if(w.built.includes('beacon')&&activeLm('beacon'))add('beacon',sites.beacon,w.landmarkMods?.beacon?.kind??'山顶灯塔',w.landmarkMods?.beacon?.level??2,w.landmarkMods?.beacon?.name??'山顶灯塔')
-  if(w.built.includes('pier')&&activeLm('pier'))add('pier',sites.fish,w.landmarkMods?.pier?.kind??'河畔凉亭',w.landmarkMods?.pier?.level??1,w.landmarkMods?.pier?.name??'河畔凉亭')
+  if(w.built.includes('coop')&&activeLm('coop'))add('coop',projectLocation(w,'coop'),w.landmarkMods?.coop?.kind??'鸡舍',w.landmarkMods?.coop?.level??1,w.landmarkMods?.coop?.name??'鸡舍')
+  if(w.built.includes('barn')&&activeLm('barn'))add('barn',projectLocation(w,'barn'),w.landmarkMods?.barn?.kind??'牛棚',w.landmarkMods?.barn?.level??1,w.landmarkMods?.barn?.name??'牛棚')
+  if(w.built.includes('beacon')&&activeLm('beacon'))add('beacon',projectLocation(w,'beacon'),w.landmarkMods?.beacon?.kind??'山顶灯塔',w.landmarkMods?.beacon?.level??2,w.landmarkMods?.beacon?.name??'山顶灯塔')
+  if(w.built.includes('pier')&&activeLm('pier'))add('pier',projectLocation(w,'pier'),w.landmarkMods?.pier?.kind??'河畔凉亭',w.landmarkMods?.pier?.level??1,w.landmarkMods?.pier?.name??'河畔凉亭')
   for(const [j,[key,kind]] of works.entries()){
     if(!w.built.includes(key)||!activeLm(key))continue
     const m=w.landmarkMods?.[key]
-    add('b'+j,projectSite(w.seed,j),m?.kind??kind,m?.level??1,m?.name??kind)
+    add('b'+j,projectLocation(w,key),m?.kind??kind,m?.level??1,m?.name??kind)
   }
   for(const b of w.customBuilds??[]){
     if(b.hp>0)add('cb_'+b.id,b.p,b.kind,b.level,b.name)
@@ -69,9 +70,13 @@ export function spaces(w:World){
       const level=city?.levels[a.parent]
       if(level&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)add(a.id,a.p,a.kind,level,a.kind,i)
     }
+    for(const [j,e] of (city?.extra??[]).entries()){
+      if((e.hp??100)>0)add('te'+i+'_'+j,e.p,e.kind,e.level,e.kind,i)
+    }
   }
   for(const v of w.society.civic?.settlements??[]){
-    for(const {id,p,kind} of outpostLots(v))add(id,p,kind,1,'驿路新村 · '+kind,v.town)
+    const label=v.name??'驿路新村'
+    for(const {id,p,kind} of outpostLots(v))add(id,p,kind,1,label+' · '+kind,v.town)
   }
   add('mine',sites.mine,'矿洞')
   for(const {p,name,area} of sightAt.values())add('n'+area,p,caveTypes[area],1,name)
@@ -87,8 +92,12 @@ const hourOf=(w:World)=>calendar(w).hour
 const stayTime=(w:World)=>arrivalTime(w.job)
 export function accessReason(w:World,p:Place,host?:number,observer=false){
   const policy=designFor(p.kind),env=habitats[p.kind],hour=hourOf(w)
-  if(p.id.startsWith('out')&&w.society.civic?.settlements.some(v=>v.town===p.town&&v.empty))return '驿站已荒废'
-  if(p.id.startsWith('t')||/^a\d+_/.test(p.id)){
+  if(p.id.startsWith('out')&&w.society.civic?.settlements.some(v=>v.id===undefined&&v.town===p.town&&(v.empty||v.fallen)))return '聚落已荒废'
+  if(/^s\d+/.test(p.id)){
+    const sid=Number(p.id.slice(1).split('_')[0])
+    if(w.society.civic?.settlements.some(v=>v.id===sid&&(v.empty||v.fallen)))return '聚落已荒废'
+  }
+  if((p.id.startsWith('t')&&!p.id.startsWith('te'))||/^a\d+_/.test(p.id)){
     const i=p.id.startsWith('t')?Number(p.id.split('_')[1]):
       civilization(w.seed).layout.districts[p.town].annexes.find(a=>a.id===p.id)?.parent??Infinity
     const levels=w.society.counts[p.town]?.city?.levels
