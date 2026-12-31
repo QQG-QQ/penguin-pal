@@ -1,5 +1,6 @@
 import {validCivic} from './worldCivicSave'
-import {availableLivestockKinds,regionalWildlifeKinds,validAnimals,validLivestockKinds,validTamedKinds} from './worldAnimals'
+import {farmDuration} from './worldExchange'
+import {isAdultLivestock,availableLivestockKinds,regionalWildlifeKinds,validAnimals,validLivestockKinds,validTamedKinds} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import {validAbyss} from './worldAbyssSave'
 import {ensureCiv,petCivShopOptions,petPersonalVehicle} from './worldCivSim'
@@ -22,7 +23,7 @@ import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
-import {actions,advance,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,visitTarget,visitOptions,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
+import {actions,advance,mature,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,visitTarget,visitOptions,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
 import {fieldCount,unlocked} from './worldRegions'
@@ -336,7 +337,7 @@ function brainSig(w:World){
   return `${criticalSig(w)}|${p.region}|${p.knownRegions.length}|${p.nearbyDamaged}|${p.seenNests}|${p.recentHeard[0]?.id??0}`
 }
 function needsAiOrder(w:World,lastSig:string){
-  if(w.job.act==='visit'&&!w.job.eventId||w.job.replan)return false
+  if(w.animals?.pendingFeed||w.job.act==='visit'&&!w.job.eventId||w.job.replan)return false
   return !w.aiOrder||brainSig(w)!==lastSig
 }
 function collectBuildOptions(w:World,region:number,pos:number,threat=0){
@@ -410,11 +411,11 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
   const homeHere=p.region===0
   const homeBeds=homeHere?w.beds.filter(b=>!b.untilled):[]
   const basePlots=homeBeds.length
-  const baseMature=homeBeds.filter(b=>b.planted>0&&b.watered>=2).length
+  const baseMature=homeHere?w.beds.filter((b,i)=>!b.untilled&&mature(w,i)).length:0
   const baseThirsty=homeBeds.filter(b=>b.planted>0&&b.watered<2).length
   const baseEmpty=homeBeds.filter(b=>!b.planted).length
   const localCustomPlots=(w.customPlots??[]).filter(b=>!b.ruined&&regionOf(b.p)===p.region)
-  const localCustomMature=localCustomPlots.filter(b=>customPlotMature(w,b,dayLength)).length
+  const localCustomMature=localCustomPlots.filter(b=>customPlotMature(w,b,farmDuration(w,0))).length
   const localCustomThirsty=localCustomPlots.filter(b=>b.planted>0&&b.watered<2).length
   const localCustomEmpty=localCustomPlots.filter(b=>!b.planted).length
   const chronicle=selectChronicle(w,cal.day)
@@ -423,6 +424,11 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
   const mounts=(w.animals?.tamed??[]).filter(t=>t.role==='mount').map(t=>({id:t.id,kind:t.kind,active:w.animals?.mount===t.id}))
   const companions=(w.animals?.tamed??[]).filter(t=>t.role==='pet').slice(0,4).map(t=>({kind:t.kind,bond:t.bond}))
   const livestockKinds=availableLivestockKinds(w)
+  const herd=w.animals?.livestock??[]
+  const herdByKind=livestockKinds.map(kind=>{
+    const group=herd.filter(a=>a.kind===kind)
+    return {kind,total:group.length,adult:group.filter(a=>isAdultLivestock(a,w.time)).length}
+  })
   const localWildlife=regionalWildlifeKinds(p.region)
   const buildOptions=collectBuildOptions(w,p.region,p.pos,p.localThreat)
   const activeEvents=w.events?.active??[]
@@ -452,7 +458,7 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
     nearbyPlots:basePlots+localCustomPlots.length,nearbyMature:baseMature+localCustomMature,
     nearbyThirsty:baseThirsty+localCustomThirsty,nearbyEmpty:baseEmpty+localCustomEmpty,
     nearbyDamaged:p.nearbyDamaged,customBuilds:w.customBuilds?.length??0,
-    mounts,companions,livestockCount:w.animals?.livestock.length??0,livestockKinds,localWildlife,buildOptions,recentLife,
+    mounts,companions,herdByKind,ranchMeat:w.animals?.meat??0,livestockCount:w.animals?.livestock.length??0,livestockKinds,localWildlife,buildOptions,recentLife,
     ...(w.aiPlan?.goal?{currentGoal:w.aiPlan.goal}:{}),
     ...(streak&&streak.count>=2?{repeatAct:streak.act,repeatCount:streak.count}:{}),
     wish:w.wish,act:w.job.act,chronicle,

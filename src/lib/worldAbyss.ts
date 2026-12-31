@@ -672,6 +672,7 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       }
     }
 
+    if(td.truceWith&&!a.groups.some(g=>g.pop>0&&g.faction===td.truceWith))td.truceWith=0
     const hostiles=a.groups.filter(g=>{
       if(g.pop<=0||g.dormantUntil>day||td.truceWith===g.faction)return false
       const st=siteMap.get(g.siteId)
@@ -679,8 +680,8 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
     })
     const threat=hostiles.reduce((n,g)=>n+groupPower(g)*0.18,0)
 
-    const diplomatic=a.groups.find(g=>g.pop>=6&&g.traits.includes('diplomatic')&&td.truceWith!==g.faction&&distance(siteMap.get(g.siteId)?.p??townPos,townPos)<=120)
-    if(diplomatic&&!td.fallen&&s.counts[i].people>0&&rng(seed,i*17+diplomatic.id,day)<0.06){
+    const diplomatic=a.groups.find(g=>g.pop>=6&&g.dormantUntil<=day&&siteMap.get(g.siteId)?.discovered&&g.traits.includes('diplomatic')&&td.truceWith!==g.faction&&distance(siteMap.get(g.siteId)?.p??townPos,townPos)<=120)
+    if(diplomatic&&!td.truceWith&&!td.fallen&&s.counts[i].people>0&&rng(seed,i*17+diplomatic.id,day)<0.06){
       td.truceWith=diplomatic.faction
       diplomatic.diplomacy=clamp(diplomatic.diplomacy+25,0,100)
       addLog(a,day,`${map.towns[i].name}与智慧族群${diplomatic.name}达成脆弱停火与有限共存协定。`,true,townPos)
@@ -896,7 +897,7 @@ function choosePetPath(a:AbyssState,seed:number,homeThreat:number,siteMap:Map<nu
   if(preferred&&preferred!=='refugee')return preferred
   if(homeThreat>=45&&pet.ranchDefense<40)return 'ranch'
   const visible=(g:MonsterGroup)=>g.pop>0&&(siteMap.get(g.siteId)?.discovered??false)
-  const hasDiplomatic=a.groups.some(g=>g.traits.includes('diplomatic')&&visible(g))
+  const hasDiplomatic=a.groups.some(g=>g.clade==='sapient'&&g.dormantUntil<=a.day&&visible(g))
   if(hasDiplomatic&&rng(seed,a.day,401)<0.22)return 'diplomat'
   const hasTameable=a.groups.some(g=>clades[g.clade].tameable&&visible(g))
   if(hasTameable&&rng(seed,a.day,409)<0.2)return 'tamer'
@@ -1062,7 +1063,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       break
     }
     case 'diplomat':{
-      const sap=a.groups.find(g=>g.clade==='sapient'&&g.pop>0&&(siteMap.get(g.siteId)?.discovered??false))
+      const sap=a.groups.find(g=>g.clade==='sapient'&&g.pop>0&&g.dormantUntil<=day&&(siteMap.get(g.siteId)?.discovered??false))
       if(sap){
         sap.diplomacy=clamp(sap.diplomacy+3,0,100)
         sap.aggression=clamp(sap.aggression-1,10,100)
@@ -1103,7 +1104,7 @@ function evaluateOutcome(a:AbyssState,s:Society):WorldOutcome{
   const totalPeople=s.counts.reduce((n,c)=>n+c.people,0)
   const fallenTowns=a.towns.filter(t=>t.fallen).length
   const activeTowns=a.towns.filter(t=>!t.fallen&&s.counts[t.town].people>0)
-  const truces=activeTowns.filter(t=>t.truceWith>0).length
+  const truces=activeTowns.filter(t=>t.truceWith>0&&activeGroups.some(g=>g.faction===t.truceWith)).length
   const kingdoms=activeGroups.filter(g=>g.clade==='sapient'&&g.traits.includes('tool_use')&&g.pop>=40).length
   const highTechTowns=activeTowns.filter(t=>t.techEra>=4).length
   const shelterPeople=a.sites.reduce((n,st)=>n+st.shelterPop,0)

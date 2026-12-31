@@ -110,7 +110,7 @@ function seasonDay(map:Network,s:Society,i:number,book?:EventBook){
     c.stores=Math.max(0,c.stores-Math.ceil(loss/3))
     const r=s.civic.regions[i],short=availableFood(s,i)<foodReserve(s,i)
     const need=Math.ceil(t.soils*c.people/9)+(short?Math.ceil(c.people/20):0)
-    c.farms=c.people?Math.max(r.area,Math.min(512,Math.max(1,need))):0
+    c.farms=c.people?Math.max(c.farms,r.area,Math.min(512,Math.max(1,need))):0
     return
   }
   const yieldToday=c.people?t.resource*(6+growing*9)+c.farms*.27+(c.event==='丰收'?6:0):0
@@ -176,7 +176,7 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weat
     if(changed)notes.unshift(map.towns[i].name+changed)
   }
   const census=host?.civ&&s.counts.map(c=>({people:c.people,births:0}))
-  notes.unshift(...vitalDay(map,s,friends,census))
+  notes.unshift(...vitalDay(map,s,friends,census,book?.bonds))
   if(s.civic)civilDay(map,s,book,weather)
   if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host)
   if(host?.civ)stepCivDay(map,s,abyss,host,census)

@@ -5,7 +5,7 @@ export const clockModes=['foreground','background','offline'] as const
 export type ClockMode=typeof clockModes[number]
 export type TimeSettings=Record<ClockMode,number>&{paused:boolean}
 export type WorldClock=TimeSettings&{realAt:number;rate:number;dayStart:number}
-export const defaultTime:TimeSettings={foreground:60,background:12,offline:1,paused:false}
+export const defaultTime:TimeSettings={foreground:1,background:1,offline:1,paused:false}
 export const validSpeed=(n:number)=>speeds.some(v=>v===n)
 export function validClock(t:WorldClock){
   return !!t&&Object.keys(t).length===7&&typeof t.paused==='boolean'&&clockModes.every(k=>validSpeed(t[k]))&&

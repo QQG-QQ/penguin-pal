@@ -155,7 +155,7 @@ function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number){
     r(x-20,y-12,40,2,'#9c6b42');r(x-20,y+9,40,2,'#9c6b42')
     r(x-20,y-12,2,22,'#9c6b42');r(x+18,y-12,2,22,'#9c6b42')
     r(x-18,y-16,13,9,'#b34c3a');r(x-19,y-18,15,3,'#7a3126')
-    for(let i=0;i<3;i++){
+    for(let i=0;i<Math.min(3,Math.ceil((z.livestock??16)/6));i++){
       const ax=x-4+i*9+Math.round(Math.sin(t/500+i*2+z.id)*3)
       const ay=y-3+(i%2)*6
       r(ax-3,ay-2,6,4,i%2?'#f7f3e8':'#8a5c3c');r(ax+2,ay-3,2,2,ink)

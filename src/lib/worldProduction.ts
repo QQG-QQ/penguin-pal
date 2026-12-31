@@ -78,7 +78,7 @@ function hiring(map:Network,s:Society,i:number,workers:number[],initial=false){
     }
     worker[0]=best
     if(best<0){worker[6]=worker[7]=0;continue}
-    if(old!==best)worker[6]=b.day
+    if(old!==best){worker[6]=b.day;if(b.paidHours)delete b.paidHours[key]}
     worker[7]=r.companies[best].wage+Math.floor(worker[1]/4)
     positions[best]--
     const co=r.companies[best]
@@ -99,7 +99,7 @@ function hiring(map:Network,s:Society,i:number,workers:number[],initial=false){
 export function workforce(map:Network,s:Society,i:number,monthly:boolean){
   const b=s.civic!,r=b.regions[i],slots=s.registry!.rows
   const available:number[]=[],absent=new Set(b.lines.flatMap(t=>t.riders))
-  const a=b.attendance
+  const a=b.attendance,sick=new Set<number>()
   for(const [slot,row] of slots.entries()){
     if(row[3]!==i||row[5]<0)continue
     const key=row[0],worker=b.workers[key],age=profile(s,slot).age
@@ -107,6 +107,7 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
       worker[0]=-1;worker[6]=worker[7]=0
       if(monthly&&age>=6&&age<adult&&(a?.lessons[key]??0)>=12)worker[2]=Math.min(9,worker[2]+1)
     }else available.push(key)
+    if(row[5]>s.day)sick.add(key)
     if(row[5]>s.day||b.visitors?.[key])absent.add(key)
   }
   const open=workplaces(map,s,i)
@@ -119,9 +120,14 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
     if(!co||co.closed||!open[j])continue
     const shift=a?.work[key]
     const hours=shift&&shift[0]===i&&shift[1]===j?shift[2]:0
-    const wage=worker[7]+Number(hours>=8&&co.profit>60&&b.cash[firm(i,j)]>worker[7])
+    const week=b.paidHours??={}
+    // Pro-rate a contracted week. Count certified sick leave at half a shift.
+    if(a)week[key]=Math.min(56,(week[key]??0)+(sick.has(key)?4:Math.min(8,hours)))
+    const worked=a?week[key]:40
+    const wage=Math.ceil(worker[7]*Math.min(40,worked)/40)+Number(worked>=40&&hours>=8&&co.profit>60&&b.cash[firm(i,j)]>worker[7])
     if(key%7===s.day%7){
-      if(!transfer(b,firm(i,j),person(key),wage,'工资')){
+      delete week[key]
+      if(wage&&!transfer(b,firm(i,j),person(key),wage,'工资')){
         const proof=['约定工资与支付失败记录']
         if(hours)proof.push('上日到岗 '+hours+' 小时')
         file(b,{town:i,law:4,actor:firm(i,j),claimant:person(key),amount:wage,proof})

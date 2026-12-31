@@ -1,5 +1,5 @@
 import {ferryLanding,fieldWater,footPosition,planWalk,prepare,retainFerryTicket,travelCost,type March,type Pack} from './worldJourney'
-import {attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
+import {ensureAnimals,availableLivestockKinds,attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
 import type {CivState} from './worldCivData'
@@ -326,7 +326,7 @@ function choices(w:World,m:Mind){
   const low=m.mood+w.feeling<45||m.stress>48
   const weights:Record<Action,number>={
     farm:m.personality==='gentle'?6:3,fish:quiet||m.calm>42?7:2,mine:low?1:3,wood:2,forage:3,
-    build:0,rest:low?10:1,cook:b.fruit||b.fish||b.egg?3:0,feed:w.built.includes('coop')&&b.fruit?5:0,
+    build:0,rest:low?10:1,cook:b.fruit||b.fish||b.egg||w.animals?.meat?3:0,feed:w.animals?.livestock.length&&b.fruit&&w.society.civic?.garden.fed!==w.society.day?5:0,
     craft:b.ore>=2||b.iron&&w.tool<4?4:0,explore:lively||m.joy>40?7:2,
     visit:festival?16:m.personality==='warm'||m.social>18?8:2,trade:b.fruit>=2||b.fish?3:0,
     sleep:0,decorate:w.built.includes('house')&&b.wood>=2?4:0
@@ -431,13 +431,13 @@ function nextCustomBuild(w:World):{job:CustomBuildJob;cost:Costs;title:string}|u
 function chooseAction(w:World,m:Mind,project?:Project,customPlan?:ReturnType<typeof nextCustomBuild>):[Action,string,boolean?]{
   const {sky,festival}=calendar(w)
   if(wantsSleep(w,m))return ['sleep','困了，明天再接着忙吧。']
-  if(w.energy<18)return w.bag.fruit||w.bag.fish||w.bag.egg?['cook','肚子咕咕叫了，先做点好吃的。']:['rest','累啦，坐在树荫里歇会儿。']
+  if(w.energy<18)return w.bag.fruit||w.bag.fish||w.bag.egg||w.animals?.meat?['cook','肚子咕咕叫了，先做点好吃的。']:['rest','累啦，坐在树荫里歇会儿。']
   const suggested=w.intent
   if(suggested){
     delete w.intent
     const {act,mode,until}=suggested
     if(until<w.time)note(w,'上次的提议已经过时，重新想想。')
-    else if(act==='cook'&&!w.bag.egg&&!w.bag.fruit&&!w.bag.fish)return ['forage','还没有能做饭的食材，先去找些野果。']
+    else if(act==='cook'&&!w.animals?.meat&&!w.bag.egg&&!w.bag.fruit&&!w.bag.fish)return ['forage','还没有能做饭的食材，先去找些野果。']
     else if(sky===5&&['fish','wood'].includes(act))return ['rest','打雷了，等天气好些再出门。']
     else if(mode==='direct'||roll(w)<(goals[w.wish].includes(act)?.9:.45))
       return [act,(mode==='direct'?'这次按你的选择，':'听了你的提议，想去')+actions[act]+'。',true]
@@ -812,7 +812,23 @@ function executeAiOrder(w:World,m:Mind,order:WorldAiOrder):Job{
     return {act:'explore',route:[from],start:w.time,end:march.arrival+flight,march,survey:true,surveyId,thought}
   }
 
-  if(order.act==='livestock'&&w.bag.fruit<2)return holdShort('果子还不够 2 份，得先采点果子再来添养家畜。')
+  if(order.act==='livestock'||order.act==='feed'){
+    const book=ensureAnimals(w)
+    const kind=order.act==='feed'?'feed':(order.animalKind||'chicken') as LivestockKind
+    const need=kind==='feed'?Math.ceil(book.livestock.length/6):2
+    if(kind!=='feed'&&!availableLivestockKinds(w).includes(kind))return holdShort('先建好适合这种动物的牧舍。')
+    if(kind==='feed'&&w.society.civic?.garden.fed===w.society.day)return holdShort('今天已经喂过了。')
+    if(need>w.bag.fruit){
+      const attempts=(book.pendingFeed?.attempts??0)+1
+      if(attempts>3){
+        delete book.pendingFeed
+        return holdShort('附近果蔬不足，暂缓牧场计划。')
+      }
+      book.pendingFeed={kind,attempts,until:w.time+dayLength}
+      return executeAiOrder(w,m,{day:w.society.day,at:w.time,act:'forage',thought:'牧场还缺 '+(need-w.bag.fruit)+' 份果蔬，采齐后再回去。'})
+    }
+    delete book.pendingFeed
+  }
   if(order.act==='tame'&&w.bag.fruit+w.bag.fish<1)return holdShort('手头没有果子或鲜鱼，得先备点口粮再去驯服野生动物。')
 
   let buildRes:{project?:Project;custom?:CustomBuildJob;cost:Costs;p:number;title:string}|undefined
@@ -906,6 +922,15 @@ function decide(w:World,m:Mind,aiControlled=false):Job{
     const from=destination(w)
     return {act:'rest',route:[from],start:w.time,end:w.time+15*60000,
       thought:`在灾变中受了伤，需要静养（预计还需 ${injury} 天恢复）。`}
+  }
+  if(w.animals?.pendingFeed){
+    const {kind,until}=w.animals.pendingFeed
+    if(aiControlled&&w.time<until&&w.energy>=18&&!w.aiOrder){
+      const job=executeAiOrder(w,m,{day:w.society.day,at:w.time,thought:'回牧场继续照料动物。',...(kind==='feed'?{act:'feed' as const}:{act:'livestock' as const,animalKind:kind})})
+      if(job.act!=='forage')delete w.animals.pendingFeed
+      return job
+    }
+    delete w.animals.pendingFeed
   }
   if(w.aiOrder){
     const order=w.aiOrder
@@ -1149,30 +1174,29 @@ function produce(w:World,act:Action){
       if(pay(w,{ore:2})){b.iron++;return vary(w,['熔炉里出了新铁锭。','趁着炉火旺，又炼出了一块亮堂的铁锭。'])}
       return vary(w,['整理好了工作台。','把零散工具归置妥当，屋里清爽多了。'])
     case 'cook':{
-      const dish=pay(w,{egg:1,milk:1})?'牛奶布丁':pay(w,{fish:1})?'盐烤鱼':pay(w,{egg:1})?'煎蛋':pay(w,{fruit:1})?'果酱':''
+      const meat=w.animals?.meat??0
+      if(meat)w.animals!.meat=meat-1
+      const dish=meat?'炖肉':pay(w,{egg:1,milk:1})?'牛奶布丁':pay(w,{fish:1})?'盐烤鱼':pay(w,{egg:1})?'煎蛋':pay(w,{fruit:1})?'果酱':''
       if(!dish)return '再去找些食材吧。'
       collect(w,dish);w.energy+=42
       return vary(w,['自己做的'+dish+'，真好吃。','热腾腾的'+dish+'下肚，整个人暖和过来。','慢火做好了'+dish+'，吃得心满意足。'])
     }
     case 'feed':{
       if(w.job.livestockKind)return raiseLivestockByAi(w,w.job.livestockKind)
-      if(!w.built.includes('coop')||!pay(w,{fruit:1}))return '检查了牧场的围栏。'
-      if(w.society.civic!.garden.fed===w.society.day){b.fruit++;return vary(w,['已经喂过牧场里的动物了。','小家伙们今天都吃饱了，在围栏边打盹呢。'])}
-      w.society.civic!.garden.fed=w.society.day;w.society.civic!.garden.manure++
-      const yieldInfo=feedRanchAnimals(w)
-      b.egg+=yieldInfo.eggs
-      if(yieldInfo.woolCoin){
-        if(!petPay(w,firm(0,2),-yieldInfo.woolCoin,'采购')){
-          b.coin+=yieldInfo.woolCoin
-          if(w.society.civic){w.society.civic.cash.pet+=yieldInfo.woolCoin;w.society.civic.supply+=yieldInfo.woolCoin}
-        }
-      }
-      const who=yieldInfo.names.length?yieldInfo.names.join('、'):'小鸡'
-      if(w.built.includes('barn')){
-        b.milk+=Math.max(1,yieldInfo.milk)
-        return `喂了${who}，收了 ${yieldInfo.eggs} 枚蛋、鲜奶${yieldInfo.woolCoin?'和几缕羊毛':''}。`
-      }
-      return `喂了${who}，捡到 ${yieldInfo.eggs} 枚鸡蛋。`
+      const size=w.animals?.livestock.length??0,garden=w.society.civic!.garden
+      if(!size)return '牧场空着，先添养动物吧。'
+      if(garden.fed===w.society.day)return '今天已经喂过了。'
+      const cost=Math.ceil(size/6)
+      if(!pay(w,{fruit:cost}))return '牧场还缺 '+(cost-b.fruit)+' 份果蔬。'
+      garden.fed=w.society.day
+      garden.manure+=cost
+      const {eggs,milk,woolCoin,sold,meat}=feedRanchAnimals(w)
+      b.egg+=eggs
+      b.milk+=milk
+      const paid=woolCoin&&petPay(w,firm(0,2),-woolCoin,'采购')
+      return '喂养了 '+size+' 只动物，消耗 '+cost+' 份果蔬。'+
+        (eggs?'收蛋 '+eggs+' 枚。':'')+(milk?'鲜奶 '+milk+' 份。':'')+
+        (paid?'出售毛料获得 '+woolCoin+' 贝币。':'')+(sold?sold+' 出栏，入库鲜肉 '+meat+' 份。':'')
     }
     case 'trade':
       if(!encounter(w,destination(w),true))return '没遇上开市，沿街散了会步。'

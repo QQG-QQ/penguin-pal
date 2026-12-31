@@ -67,7 +67,7 @@ export const energySpecs:readonly EnergySpec[]=[
   {kind:'woodyard',name:'伐木场',era:0,terrain:'forest',inputs:{},outputs:{原木:6,薪柴:8},pollution:0,deepRisk:0},
   {kind:'charcoal_kiln',name:'烧炭窑',era:1,terrain:'forest',inputs:{原木:4},outputs:{木炭:6,工业废料:1},pollution:1,deepRisk:0},
   {kind:'waterwheel',name:'河畔水车',era:1,terrain:'river',inputs:{},outputs:{基础工具:1,电力:2},pollution:0,deepRisk:0,weather:'water'},
-  {kind:'windmill',name:'风车磨坊',era:1,terrain:'wind',inputs:{},outputs:{耐储食品:2,电力:2},pollution:0,deepRisk:0,weather:'wind'},
+  {kind:'windmill',name:'风车磨坊',era:1,terrain:'wind',inputs:{粮食:2},outputs:{耐储食品:2,电力:2},pollution:0,deepRisk:0,weather:'wind'},
   {kind:'coal_shallow',name:'浅层煤矿井',era:2,terrain:'ore',inputs:{原木:1},outputs:{煤炭:10,石材:4},pollution:2,deepRisk:0.04},
   {kind:'coal_deep',name:'深层煤矿井',era:3,terrain:'ore',inputs:{钢材:1,电力:2},outputs:{煤炭:26,铁矿:8,铜矿:5},pollution:4,deepRisk:0.16},
   {kind:'oil_rig',name:'油田钻塔',era:3,terrain:'desert',inputs:{钢材:1,电力:2},outputs:{原油:20,天然气:14},pollution:4,deepRisk:0.14},

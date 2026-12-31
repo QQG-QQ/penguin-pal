@@ -1,6 +1,6 @@
 import type {Society} from './worldSociety'
 import {openLand,type Network} from './worldCivilization'
-import {connected,distance,passable,regionOf,terrain,xOf,yOf,wet,path,cols,rows} from './worldMap'
+import {noise,connected,distance,passable,regionOf,terrain,xOf,yOf,wet,path,cols,rows} from './worldMap'
 import {environment} from './worldNature'
 import {adjust,contract,districtTitles,firm,office,outpostKinds,outpostLots,projectFunding,settlementName,type Civic,type Settlement,person,record,registerWorker,title,transfer,fits} from './worldLedger'
 import {produceDay} from './worldProduction'
@@ -27,7 +27,7 @@ function identities(s:Society,map:Network){
   for(const id of Object.keys(b.workers)){
     const key=Number(id)
     if(alive.has(key))continue
-    const heir=s.registry!.rows.find(a=>a[4]===key&&a[5]>=0)
+    const heir=s.registry!.rows.find(a=>(a[4]===key||s.registry?.coParents?.[a[0]]===key)&&a[5]>=0)
     const home=s.registry!.memorials.find(m=>m[0]===key)?.[3]??0
     const next=heir?person(heir[0]):office(home),old=person(key)
     if(b.cash[old])transfer(b,old,next,b.cash[old],'继承')
@@ -44,6 +44,7 @@ function identities(s:Society,map:Network){
     for(const c of b.cases)if(c.claimant===old)c.claimant=next
     delete b.knowledge.locals[key];delete b.workers[key];delete b.cash[old]
     if(b.lives)delete b.lives[key]
+    if(b.paidHours)delete b.paidHours[key]
   }
 }
 function buildings(map:Network,s:Society,i:number){
@@ -185,7 +186,7 @@ export function expandOutpost(map:Network,s:Society,site:Settlement){
     site.yards=[...plots,q]
     site.homes=site.yards.length
     site.kinds=site.kinds?[...site.kinds,nextKind]:site.yards.map((_,idx)=>outpostKinds[idx%outpostKinds.length])
-    site.people=(site.people??plots.length*4)+Math.max(3,Math.round(3*(1+(site.techEra??0)*0.8)))
+    // Additional buildings create room, never residents.
     if(site.wall!==undefined||site.homes>=4)site.wall=Math.min(120,(site.wall??4)+2)
     const lot=outpostLots(site)[site.homes-1]
     s.civic!.titles[lot.id]=title(office(i))
@@ -276,7 +277,7 @@ function settle(map:Network,s:Society,i:number,year:number){
   b.titles['s'+id]=title(office(i),firm(i,0))
   b.settlements.push({
     id,town:i,p,year,homes:1,empty:0,spur,yards:[p],
-    name,people:8,kinds:['驿路客栈'],wall:4,techEra:0,alert:0,underSiege:false,fallen:false,raidsRepelled:0
+    name,people:0,kinds:['驿路客栈'],wall:4,techEra:0,alert:0,underSiege:false,fallen:false,raidsRepelled:0
   })
   record(b,i,'拓荒建立新聚落「'+name+'」')
 }
@@ -294,7 +295,9 @@ function annual(map:Network,s:Society,year:number,events?:EventBook){
     if(a.fallen||(!a.refugee&&!s.counts[a.town].people)||b.regions[a.town].stress>12)a.empty++
     else if(a.empty)a.empty--
     else{
-      a.people=Math.min(250000,(a.people??a.homes*4)+Math.max(2,Math.floor(a.homes*(0.8+(a.techEra??0)*0.7))))
+      const residents=a.people??a.homes*4
+      if(residents>=2&&residents<a.homes*6&&adjust(s,a.town,{粮食:-1}))
+        a.people=residents+Math.floor(residents*0.02+noise(a.p,year))
       if(year>a.year)expandOutpost(map,s,a)
     }
   }
@@ -325,7 +328,7 @@ export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weathe
   if(monthly){
     for(const a of b.settlements){
       if(a.fallen||a.empty)continue
-      a.people=Math.min(250000,(a.people??a.homes*4)+Math.max(1,1+(a.techEra??0)*2))
+      // Growth is accounted for in the annual census.
       if((a.people??0)>=a.homes*6)expandOutpost(map,s,a)
     }
   }

@@ -25,6 +25,7 @@ function inventory(a:Lot){
   })
 }
 function books(b:Civic,w:World){
+  if(b.paidHours!==undefined&&(!dict(b.paidHours,1800)||!Object.values(b.paidHours).every(n=>int(n)&&n<=56)))return false
   if(!dict(b.cash,2100)||!dict(b.workers,1800)||!w.society.registry)return false
   if(!b.regions.every((_,i)=>sectors.every((_,j)=>int(b.cash[firm(i,j)]))))return false
   const balances=Object.values(b.cash)

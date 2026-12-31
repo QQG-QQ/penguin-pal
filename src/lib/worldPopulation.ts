@@ -10,7 +10,7 @@ import type {Society} from './worldSociety'
 // Compact rows keep individual identities, including non-featured residents, in the shared save.
 type Life=[id:number,born:number,origin:number,town:number,parent:number,illUntil:number]
 type Memorial=[id:number,born:number,origin:number,town:number,parent:number,died:number,visits:number]
-export type Registry={next:number;rows:Life[];births:number;deaths:number;memorials:Memorial[]}
+export type Registry={coParents?:Record<number,number>;next:number;rows:Life[];births:number;deaths:number;memorials:Memorial[]}
 const {population:cfg}=rules
 const named=neighbors.length
 const ageAt=(row:Life,day:number)=>Math.floor((day-row[1])/cfg.yearDays)
@@ -95,6 +95,9 @@ export function validRegistry(s:Society){
   if(!book||!Array.isArray(book.rows)||book.rows.length<named||book.rows.length>cfg.limit||
     !Array.isArray(book.memorials)||book.memorials.length>cfg.memorials||
     ![book.next,book.births,book.deaths].every(n=>Number.isSafeInteger(n)&&n>=0))return false
+  if(book.coParents!==undefined&&(!book.coParents||typeof book.coParents!=='object'||Array.isArray(book.coParents)||
+    Object.keys(book.coParents).length>cfg.limit||Object.entries(book.coParents).some(([child,parent])=>
+      !/^\d+$/.test(child)||+child>=book.next||!Number.isSafeInteger(parent)||parent<0||parent>=+child)))return false
   const ids=new Set<number>(),counts=s.counts.map(()=>0)
   const valid=(row:number[],len:number)=>Array.isArray(row)&&row.length===len&&row.every(Number.isSafeInteger)&&
     row[0]>=0&&row[0]<book.next&&row[1]<=s.day&&row[1]>=-50000&&!!s.counts[row[2]]&&!!s.counts[row[3]]&&
@@ -130,6 +133,7 @@ function retireIdentity(s:Society,i:number,visits?:number[]){
   const book=s.registry!,person=book.rows[i]
   const [key,born,origin,town,parent]=person
   if(s.civic?.visitors)delete s.civic.visitors[key]
+  if(book.coParents)delete book.coParents[key]
   book.deaths++;s.counts[town].people--
   book.memorials.push([key,born,origin,town,parent,s.day,i<named?visits?.[i]??0:0])
   if(book.memorials.length>cfg.memorials)book.memorials.shift()
@@ -151,7 +155,7 @@ function fillHouseholds(s:Society){
 export function passengersAway(s:Society){
   return new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
 }
-export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number}[]){
+export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number}[],couples:[number,number][]=[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
   const away=passengersAway(s)
   for(let i=book.rows.length-1;i>=0;i--){
@@ -170,7 +174,28 @@ export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:
     if(incoming&&c.people+incoming>=t.capacity)continue
     const chance=cfg.annualBirths*adults.length*3/cfg.yearDays*Math.min(1,c.stores/60)*Math.max(.05,1.8-c.people/t.capacity)
     if(noise(t.p+map.seed,s.day+31)>=chance)continue
-    const parent=adults[Math.floor(noise(t.p,s.day)*adults.length)][0],key=book.next++
+    // Include non-featured households. Prefer existing partners and exclude close relatives.
+    const occupied=new Set(couples.flat())
+    const canPair=(a:Life,b:Life)=>{
+      const left=[a[4],book.coParents?.[a[0]]].filter(v=>v!==undefined&&v>=0)
+      const right=[b[4],book.coParents?.[b[0]]].filter(v=>v!==undefined&&v>=0)
+      return a!==b&&!left.includes(b[0])&&!right.includes(a[0])&&!left.some(v=>right.includes(v))
+    }
+    let pair=couples.find(([a,b])=>{
+      const x=adults.find(v=>v[0]===a),y=adults.find(v=>v[0]===b)
+      return x&&y&&canPair(x,y)
+    })
+    if(!pair){
+      const free=adults.filter(v=>!occupied.has(v[0]))
+      if(free.length<2)continue
+      const first=free[Math.floor(noise(t.p,s.day)*free.length)]
+      const other=free.find(v=>canPair(first,v))
+      if(!other)continue
+      pair=[first[0],other[0]]
+    }
+    const [parent,partner]=pair,key=book.next++
+    const relatives=book.coParents??={}
+    relatives[key]=partner
     book.rows.push([key,s.day,i,i,parent,0])
     c.people++;book.births++
     if(census)census[i].births++

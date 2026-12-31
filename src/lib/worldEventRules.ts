@@ -131,7 +131,7 @@ export function candidates(w:World,localOnly:boolean,personal:boolean){
     for(let i=0;i<map.towns.length;i++)add(urban(w,i,cl,scale))
   }
   const k=w.built.includes('coop')||w.beds.some(b=>b.planted)?draw(w,home,{p:sites.feed,town:0},scale)[0]?.kind:undefined
-  if(k==='hatch'&&w.built.includes('coop')&&cl.season!==3)add({kind:k,town:0,p:sites.feed})
+  if(k==='hatch'&&w.bag.egg&&w.animals?.livestock.length&&w.built.includes('coop')&&cl.season!==3)add({kind:k,town:0,p:sites.feed})
   if(k==='pests'&&cl.season!==3){
     const plot=w.beds.findIndex(b=>b.planted&&b.watered)
     if(plot>=0)add({kind:k,town:0,p:fields[plot],plot})

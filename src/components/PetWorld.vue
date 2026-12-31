@@ -636,7 +636,7 @@ onBeforeUnmount(()=>{
             <h2>正在筹备 · {{goal.title}}</h2>
             <div class="bag"><div v-for="s in goal.supplies" :key="s.item">{{s.item}} <b>{{Math.min(s.have,s.need)}} / {{s.need}}</b></div></div>
           </template>
-          <h2>动物伙伴 · {{world.animals?.tamed.length??0}} 只（无上限）</h2>
+          <h2>动物伙伴 · {{world.animals?.tamed.length??0}} 只 · 每日需果蔬 {{Math.ceil((world.animals?.livestock.length??0)/6)}} · 累计出栏 {{world.animals?.harvested??0}} · 鲜肉 {{world.animals?.meat??0}}</h2>
           <template v-if="world.animals?.tamed.length">
             <div v-for="t in world.animals.tamed" :key="t.id" class="entry">
               {{t.nick}} · {{t.name}}（{{t.role==='mount'?'坐骑'+(mountTrait(t.kind)?' · '+mountTrait(t.kind):''):'伙伴'}} · 亲密 {{t.bond}}{{t.role==='mount'&&world.animals.mount===t.id?' · 骑乘中':''}}）

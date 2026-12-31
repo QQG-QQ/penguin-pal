@@ -54,6 +54,7 @@ export type Civic={
   visitors?:Record<number,{town:number;at:number;until:number;purpose:'出差'|'探亲';host:number}>
   basins?:Basin[]
   lives?:Record<number,DailyLife>
+  paidHours?:Record<number,number>
   version:1;day:number;serial:number;supply:number;cash:Record<string,number>;workers:Record<number,Worker>
   entries:[number,string,string,number,string][];turnover:number;regions:Region[];contracts:Contract[];titles:Record<string,Title>
   cases:Docket[];policies:[number,number,number,number][];history:[number,number,string][];mode:0|1|2

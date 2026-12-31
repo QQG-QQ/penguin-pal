@@ -188,7 +188,7 @@ function fmtPop(n:number){
             {{energySpecMap.get(f.kind)?.name}}({{f.hp}}%) ↗
           </button>
           <button v-for="z in townZones" :key="'z'+z.id" class="chip" @click="emit('look',z.p)">
-            {{zoneNames[z.kind]}}{{z.livestock?'·畜'+z.livestock:''}} ↗
+            {{zoneNames[z.kind]}}{{z.kind==='pasture'?' · 存栏 '+(z.livestock??16):''}} · 耐久 {{z.hp}}% ↗
           </button>
         </div>
       </div>

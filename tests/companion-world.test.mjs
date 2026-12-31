@@ -2261,9 +2261,9 @@ test('时间倍率按观看、后台、退出分别累计，暂停跨重启且�
   const set=(field,value)=>send({seed:23,kind:'clock',field,value})
   const pass=ms=>life.tick(input,stamp+=ms)
   pass(0);pass(1000);send('watch')
-  let expected=now+12000
+  let expected=now+1000
   assert.equal(read().time,expected)
-  assert.equal(read().clock.rate,60)
+  assert.equal(read().clock.rate,1)
   for(const rate of [60,1,12,24,120,360]){
     set('foreground',rate)
     pass(1000)
@@ -3428,7 +3428,9 @@ test('大文明全系统：分时代建筑渐进翻新、企鹅时代家园、�
     w.society.day=baseDay+d+1
     civSim.stepCivDay(net,w.society,w.abyss,w)
   }
-  assert.ok(c.towns[0].demo.total>2400)
+  // A fixed population without sufficient food must not receive automatic daily births.
+  assert.equal(c.towns[0].demo.total,2400+c.towns[0].demo.births-c.towns[0].demo.deaths-
+    c.units.filter(u=>u.town===0).reduce((sum,u)=>sum+(u.settlers??0),0))
   assert.ok(c.towns[0].demo.capacity>500)
   assert.ok(w.society.counts[0].farms>14)
   assert.ok(c.energyLinks.some(e=>e.kind==='power')&&c.energyLinks.some(e=>e.kind==='pipeline'))
@@ -3726,4 +3728,140 @@ test('混沌蝴蝶效应：初值敏感分岔、真实跨系统多步因果链�
   const restored=api.parseWorld(JSON.stringify(wA))
   assert.ok(restored)
   assert.ok(restored.civ.chaos.chains.length+restored.civ.chaos.history.length>=2)
+})
+
+// Controlled subsystem checks use the production implementations, without advancing
+// unrelated events or loading a user's save.
+function auditModule(name,methods){
+  const source=read('lib/'+name+'.ts')+'\nexport {'+methods+'}'
+  const {outputText}=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}})
+  const api={}
+  new Function('exports','require',outputText)(api,k=>deps[k])
+  return api
+}
+const auditCiv=auditModule('worldCivSim','stepDemographics,stepEnergyAndMaterials,stepForcesAndGovernance,startBattle')
+test('真实结算：空栏和幼畜不产蛋奶，保留种畜，出栏可做饭且不影响伙伴',()=>{
+  const w=createWorld(42,now,mind),a=deps['./worldAnimals'],{api}=setup()
+  w.built.push('coop','barn')
+  const book=a.ensureAnimals(w)
+  assert.equal(a.feedRanchAnimals(w).eggs,0)
+  w.bag.fruit=15
+  for(let k=0;k<3;k++)a.raiseLivestockByAi(w,'pig')
+  const young=a.feedRanchAnimals(w)
+  assert.deepEqual([young.eggs,young.milk,young.woolCoin,young.meat],[0,0,0,0])
+  book.livestock.forEach(x=>x.born-=20*dayLength)
+  const harvest=a.feedRanchAnimals(w)
+  assert.deepEqual([book.livestock.filter(x=>x.born<now).length,harvest.meat,harvest.woolCoin],[2,6,0])
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+  const produce=auditModule('companionWorld','produce').produce
+  assert.match(produce(w,'cook'),/炖肉/)
+  assert.equal(book.meat,5)
+  book.meat=-1
+  assert.equal(a.validAnimals(w),false)
+})
+test('真实结算：牧场断粮停产、存栏与肉量守恒，垂直农场断电停产',()=>{
+  const w=createWorld(42,now,mind),c=w.civ,tc=c.towns[0],net=civ.civilization(w.seed)
+  const z=c.zones.find(z=>z.town===0&&z.kind==='pasture')
+  c.zones=[z];c.facilities=[]
+  const step=()=>auditCiv.stepEnergyAndMaterials(net,w.society,w.abyss,c,tc,0,1,false)
+  z.livestock=16;tc.stock={}
+  for(let i=0;i<10;i++){c.day++;step()}
+  assert.ok(!tc.livestockOutput&&!tc.stock.肉类&&!tc.stock.蛋奶&&z.livestock<16)
+  z.scale=1;z.livestock=16;tc.stock={饲料:10,水:10}
+  c.day=7*3000+1-z.id
+  step()
+  assert.ok(tc.stock.肉类>0)
+  assert.equal(tc.stock.肉类,4*(16-z.livestock))
+  z.kind='vertical_farm';tc.stock={种子:2,水:20};c.day=21000-z.id
+  step()
+  assert.ok(!tc.foodOutput&&!tc.stock.粮食)
+  tc.stock.电力=4;step()
+  assert.ok(tc.foodOutput>0&&!tc.stock.电力)
+})
+test('真实结算：火器时代按年率增长，额外人口消耗粮食，医疗扣库存',()=>{
+  const w=createWorld(42,now,mind),c=w.civ,tc=c.towns[0],net=civ.civilization(w.seed)
+  w.abyss.towns[0].techEra=2
+  const n=tc.demo.total
+  const step=()=>auditCiv.stepDemographics(net,w.society,w.abyss,c,tc,0,false)
+  tc.stock={粮食:10000}
+  for(let i=0;i<365;i++){c.day++;step()}
+  assert.equal(tc.demo.total,n)
+  tc.demo.total+=500;tc.stock.现代医药=1
+  const before=tc.stock.粮食
+  step()
+  assert.equal(before-tc.stock.粮食,50)
+  assert.ok(!tc.stock.现代医药)
+  assert.equal(tc.demo.young+tc.demo.adult+tc.demo.elder,tc.demo.total)
+})
+test('真实结算：空仓不补给，劳役独立释放，设施分期修复',()=>{
+  const w=createWorld(42,now,mind),c=w.civ,t=c.towns[0],net=civ.civilization(w.seed)
+  const f=t.forces,p=t.gov.prison
+  p.inmates=0;p.laborInmates=3;p.hp=20
+  f.ammoSupply=f.rationSupply=f.fuelSupply=10
+  t.stock={}
+  auditCiv.stepForcesAndGovernance(net,w.society,w.abyss,c,t,0,true)
+  assert.deepEqual([f.ammoSupply,f.rationSupply,f.fuelSupply,p.laborInmates],[10,10,10,2])
+  const fac=c.facilities.find(e=>e.town===0);fac.hp=0
+  t.stock={原木:50,石材:50,基础工具:12}
+  for(let i=0;i<4;i++)auditCiv.stepEnergyAndMaterials(net,w.society,w.abyss,c,t,0,0,true)
+  assert.equal(p.hp,100);assert.equal(fac.hp,100)
+})
+test('真实结算：清巢时代加成属于远征军，缺弹降低伤害',()=>{
+  function fight(era,ammo){
+    const w=createWorld(42,now,mind),c=w.civ,net=civ.civilization(w.seed)
+    c.towns[0].forces.ammoSupply=ammo
+    const b=auditCiv.startBattle(c,'nest_purge',net.towns[0].p,0,era,'远征队','巢穴','army','monster_nest',100,100,now,90000)
+    auditCiv.stepCivRealtime(w,net,60000,now+60000,true)
+    return b
+  }
+  const a=fight(0,100),b=fight(2,100),d=fight(2,0)
+  assert.equal(a.attHp,b.attHp)
+  assert.ok(b.defHp<a.defHp&&b.defHp<d.defHp)
+})
+test('真实结算：未发现或休眠的族群不能停火，灭绝后协议失效',()=>{
+  const w=createWorld(42,now,mind),a=w.abyss,net=civ.civilization(w.seed)
+  const g=a.groups[0],site=a.sites.find(v=>v.id===g.siteId)
+  const mod=auditModule('worldAbyss','stepSurfaceAndWar,evaluateOutcome,choosePetPath')
+  a.groups=[g];Object.assign(g,{clade:'sapient',traits:['diplomatic'],pop:30,dormantUntil:a.day+1000,faction:109})
+  site.discovered=false;site.p=net.towns[0].p;site.depth=5
+  for(let i=0;i<40;i++){a.day++;mod.stepSurfaceAndWar(a,42,w.society,net)}
+  assert.equal(a.towns[0].truceWith,0)
+  site.discovered=true;g.dormantUntil=0;g.traits=[]
+  assert.ok(Array.from({length:100},()=>{a.day++;return mod.choosePetPath(a,42,0,new Map([[site.id,site]]))}).includes('diplomat'))
+  a.towns[0].truceWith=g.faction;a.groups=[]
+  mod.evaluateOutcome(a,w.society)
+  assert.equal(a.peaceTreaties,0)
+})
+test('真实结算：缺果蔬先采集，补足后执行原来的添养计划，失败次数有上限',()=>{
+  const {decide}=auditModule('companionWorld','decide')
+  const w=createWorld(42,now,mind)
+  w.built.push('coop')
+  w.bag.fruit=0;w.energy=90
+  w.aiOrder={day:w.society.day,at:w.time,act:'livestock',animalKind:'duck',thought:'养鸭'}
+  const first=decide(w,mind,true)
+  assert.equal(first.act,'forage')
+  assert.equal(w.animals.pendingFeed.kind,'duck')
+  const saved=structuredClone(w)
+  w.bag.fruit=2
+  assert.equal(decide(w,mind,true).livestockKind,'duck')
+  assert.equal(w.animals.pendingFeed,undefined)
+  for(let i=0;i<3;i++)decide(saved,mind,true)
+  assert.equal(saved.animals.pendingFeed,undefined)
+})
+test('真实结算：新生儿记录双亲，住房扩建不会产生人口，家庭消费覆盖全城',()=>{
+  const w=createWorld(42,now,mind),s=w.society,net=civ.civilization(42),dev=deps['./worldDevelopment']
+  const st=dev.foundRefugeeSettlement(net,s,0,2026,4)
+  const before=auditCiv.totalWorldPopulation(w)
+  assert.ok(dev.expandOutpost(net,s,st))
+  assert.equal(auditCiv.totalWorldPopulation(w),before)
+  deps['./worldCommunity'].householdDay(net,s,0)
+  assert.equal(Object.keys(s.civic.lives).length,s.registry.rows.length)
+  for(let i=0;i<365;i++){s.day++;population.vitalDay(net,s)}
+  const children=s.registry.rows.filter(row=>row[4]>=0)
+  assert.ok(children.length>0)
+  for(const row of children){
+    const second=s.registry.coParents[row[0]]
+    assert.ok(Number.isInteger(second)&&second!==row[4]&&second<row[0])
+  }
+  assert.ok(population.validRegistry(s))
 })

@@ -33,6 +33,10 @@ export interface AnimalBook {
   mount?:number
   livestock:Livestock[]
   huntedAt:number
+  pendingFeed?:{kind:LivestockKind|'feed';attempts:number;until:number}
+  harvested?:number
+  meat?:number
+  lastBirth?:number
   huntedCount:number
 }
 
@@ -118,6 +122,10 @@ export function validAnimals(w:World){
   if(book===undefined)return true
   if(!book||typeof book!=='object')return false
   if(!safeInt(book.next)||!safeInt(book.huntedAt)||!safeInt(book.huntedCount))return false
+  const pending=book.pendingFeed
+  if(pending!==undefined&&(!pending||!safeInt(pending.until)||!safeInt(pending.attempts)||pending.attempts>3||
+    pending.kind!=='feed'&&!validLivestockKinds.has(pending.kind)))return false
+  if([book.meat,book.harvested,book.lastBirth].some(v=>v!==undefined&&!safeInt(v)))return false
   if(!Array.isArray(book.tamed))return false
   if(!Array.isArray(book.livestock))return false
   const ids=new Set<number>()
@@ -297,21 +305,44 @@ export function attemptTargetedTame(w:World,p:number,preferred?:string):string{
 }
 
 export function feedRanchAnimals(w:World){
-  if(!w.aiPlan&&!w.aiOrder)stockRanch(w)
   const book=ensureAnimals(w)
-  let eggs=0,milk=0,woolCoin=0
+  let eggs=0,milk=0,woolCoin=0,meat=0
+  const adults=new Map<LivestockKind,Livestock[]>()
   for(const a of book.livestock){
     a.fedAt=w.time
     a.mood=Math.min(100,a.mood+10)
     if(!isAdultLivestock(a,w.time))continue
-    if(a.kind==='chicken'||a.kind==='duck'||a.kind==='goose')eggs++
-    else if(a.kind==='cow'||a.kind==='goat')milk++
-    else if(a.kind==='sheep'||a.kind==='rabbit'||a.kind==='pig')woolCoin++
+    const group=adults.get(a.kind)??[]
+    group.push(a)
+    adults.set(a.kind,group)
+  }
+  // Keep a breeding pair per species. Only the production herd is eligible.
+  let sold=''
+  for(const [kind,group] of adults){
+    if(group.length<=2||sold)continue
+    const oldest=group.reduce((a,b)=>a.born<b.born?a:b)
+    if(w.time-oldest.born<14*dayLength)continue
+    book.livestock.splice(book.livestock.indexOf(oldest),1)
+    group.splice(group.indexOf(oldest),1)
+    meat=kind==='cow'?8:kind==='pig'?6:kind==='goat'||kind==='sheep'?4:2
+    book.meat=(book.meat??0)+meat
+    book.harvested=(book.harvested??0)+1
+    sold=oldest.name
+  }
+  for(const [kind,group] of adults){
+    if(kind==='chicken'||kind==='duck'||kind==='goose')eggs+=group.length
+    if(kind==='cow'||kind==='goat')milk+=group.length
+    if(kind==='sheep'||kind==='rabbit')woolCoin+=group.length
+  }
+  const pairs=[...adults.entries()].filter(([,group])=>group.length>=2)
+  if(pairs.length&&w.time-(book.lastBirth??0)>=7*dayLength&&book.livestock.length<livestockCapacity(w)){
+    addLivestock(w,pairs[book.next%pairs.length][0],false)
+    book.lastBirth=w.time
   }
   const mount=activeMount(w)
   if(mount)mount.bond=Math.min(100,mount.bond+2)
   return {
-    eggs:Math.max(1,Math.min(4,eggs)),
+    eggs:Math.min(4,eggs),sold,meat,
     milk:Math.min(3,milk),
     woolCoin:Math.min(4,woolCoin),
     names:book.livestock.slice(0,3).map(a=>a.name)

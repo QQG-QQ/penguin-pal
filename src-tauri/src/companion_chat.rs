@@ -1175,7 +1175,22 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             }).collect();
             if !kinds.is_empty() {
                 let cnt = opt_num("livestockCount", 10000).unwrap_or(0);
-                text.push_str(&format!(" 牧场家畜{cnt}只，可添养(需2果蔬):[{}]。", kinds.join(",")));
+                let feed = (cnt + 5) / 6;
+                let meat = opt_num("ranchMeat", 1000000).unwrap_or(0);
+                text.push_str(&format!(" 牧场家畜{cnt}只，每次需{feed}份果蔬，每日喂一次。鲜肉{meat}份可烹饪。可添养(需2果蔬):[{}]。", kinds.join(",")));
+                if let Some(groups) = data.get("herdByKind").and_then(Value::as_array) {
+                    for group in groups.iter().take(8) {
+                        if let (Some(name), Some(total), Some(adult)) = (
+                            group.get("kind").and_then(Value::as_str).and_then(animal_cn),
+                            group.get("total").and_then(Value::as_u64),
+                            group.get("adult").and_then(Value::as_u64),
+                        ) {
+                            if total > 0 && adult <= total {
+                                text.push_str(&format!(" {name}{total}只，其中成年{adult}只。"));
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(wl) = data.get("localWildlife").and_then(Value::as_array) {

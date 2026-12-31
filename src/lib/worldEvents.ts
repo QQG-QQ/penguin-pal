@@ -16,7 +16,7 @@ import {attendanceHour,locations,progressSociety,releaseRoad} from './worldSocie
 import {experience} from './worldCommunity'
 import {discovery} from './worldTrades'
 import {finishSite,service} from './worldTown'
-import {hatchChick} from './worldAnimals'
+import {hatchChick,livestockCapacity,isAdultLivestock} from './worldAnimals'
 import {evolveScars,healRoadCrater,plantRegrowthSaplings,recordDisasterScar} from './worldTerrain'
 
 function nextHour(at:number){
@@ -198,7 +198,13 @@ function outcome(w:World,e:Incident){
       if((b.habitat[reg]??0)===0)s.protectedDays=Math.min(s.day,s.protectedDays+1)
       return (e.detail||'珍稀动物')+'在良好栖息地短暂停留后隐入荒野'
     }
-    case 'hatch':b.ranch.chicks++;hatchChick(w);return '牧场多了一只雏鸡'
+    case 'hatch':{
+      const herd=w.animals?.livestock??[]
+      if(!w.built.includes('coop')||!w.bag.egg||herd.length>=livestockCapacity(w)||
+        !herd.some(a=>['chicken','duck','goose'].includes(a.kind)&&isAdultLivestock(a,w.time)))return '这次没有适合孵化的种蛋或空位。'
+      w.bag.egg--;b.ranch.chicks++;hatchChick(w)
+      return '牧场消耗一枚种蛋，孵出了一只幼禽。'
+    }
     case 'wedding':case 'reunion':{
       const [a,d]=e.people,i=s.registry!.rows.findIndex(r=>r[0]===a)
       if(![a,d].every(key=>arrived(w,e).some(m=>m.key===key)))return '没能聚齐，改日再约'

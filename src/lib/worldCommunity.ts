@@ -34,7 +34,7 @@ export function interests(b:Civic,key:number){
 export function validLives(b:Civic){
   if(b.lives===undefined)return true
   const lives=b.lives
-  return !!lives&&!Array.isArray(lives)&&typeof lives==='object'&&Object.keys(lives).length<=24&&
+  return !!lives&&!Array.isArray(lives)&&typeof lives==='object'&&Object.keys(lives).length<=rules.population.limit&&
     Object.entries(lives).every(([key,a])=>/^\d+$/.test(key)&&b.workers[+key]&&a&&typeof a.winter==='boolean'&&
       [a.wear,a.radio,a.comfort,a.bond].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100)&&
       [a.visits,a.last].every(n=>Number.isSafeInteger(n)&&n>=0)&&Number.isSafeInteger(a.met)&&a.met>=-1)
@@ -47,7 +47,7 @@ function purchase(s:Society,i:number,key:number,k:Good,price:number){
 }
 export function householdDay(map:Network,s:Society,season:number){
   const b=s.civic!,lives=b.lives??={}
-  for(const [key,born,,i,,health] of s.registry!.rows.slice(0,s.homes.length)){
+  for(const [key,born,,i,,health] of s.registry!.rows){
     if(health<0||b.visitors?.[key]||b.lines.some(l=>l.riders.includes(key)))continue
     const custom=culture(map,i),r=b.regions[i],worker=b.workers[key]
     const a=lives[key]??={wear:10,winter:season===3,radio:0,comfort:60,visits:0,met:-1,bond:0,last:0}
