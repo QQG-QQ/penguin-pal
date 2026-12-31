@@ -128,17 +128,26 @@ function equityMarket(s:Society,i:number){
 function reopen(s:Society,i:number,j:number){
   const b=s.civic!,key=firm(i,j),co=b.regions[i].companies[j]
   const asset='equipment'+i+'_'+j,owner=b.titles[asset]?.owner
-  if(owner&&owner!==key&&owner!==bank(i))return
+  if(owner&&owner!==key&&owner!==bank(i)&&owner!==office(i))return
   if(s.counts[i].event==='洪水'||b.contracts.some(c=>c.b===key&&c.state==='违约'))return
-  const backer=s.registry!.rows.find(([k,born,,town,,ill])=>town===i&&ill>=0&&ill<=s.day&&
-    s.day-born>=6575&&b.workers[k][4]>=50&&b.cash[person(k)]>=110&&!b.visitors?.[k]&&!b.lines.some(l=>l.riders.includes(k)))
-  if(!backer||!sign(b,{town:i,kind:'股权',a:person(backer[0]),b:key,sum:60,rate:0,due:b.day+365},'出资'))return
-  if(owner===bank(i)){
+  const eligible=(k:number,born:number,town:number,ill:number,minCredit:number)=>
+    town===i&&ill>=0&&ill<=s.day&&s.day-born>=6575&&b.workers[k]?.[4]>=minCredit&&!b.visitors?.[k]&&!b.lines.some(l=>l.riders.includes(k))
+  const backer=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,50)&&b.cash[person(k)]>=110)
+  let manager=-1
+  if(backer&&sign(b,{town:i,kind:'股权',a:person(backer[0]),b:key,sum:60,rate:0,due:b.day+365},'出资')){
+    manager=backer[0]
+  }else if(b.cash[key]>=100||b.cash[office(i)]>=180){
+    const candidate=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,40))
+    if(!candidate)return
+    if(b.cash[key]<100&&!transfer(b,office(i),key,60,'工程'))return
+    manager=candidate[0]
+  }else return
+  if(owner===bank(i)||owner===office(i)){
     if(!transfer(b,key,owner,20,'回购设备'))return
     b.titles[asset]=title(key)
   }
-  co.closed=false;co.owner=backer[0]
-  record(b,i,'居民 '+co.owner+' 出资恢复 '+key+'，等待重新招聘')
+  co.closed=false;co.owner=manager
+  record(b,i,'居民 '+co.owner+' 恢复 '+key+' 运营，等待重新招聘')
 }
 export function financeMonth(map:Network,s:Society,i:number){
   const b=s.civic!,r=b.regions[i],c=s.counts[i],plan=map.layout.districts[i]

@@ -4,9 +4,9 @@ import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
 import {defenseBonds} from './worldFinance'
-import {abandon,adjust,firm,office,record,stock,transfer} from './worldLedger'
+import {abandon,adjust,firm,office,record,resettleTown,stock,transfer} from './worldLedger'
 import {cols,distance,noise,passable,regionOf,regions,rows,sites,terrain,wet,xOf,yOf} from './worldMap'
-import {applyWarCasualties,migrate,passengersAway,personName} from './worldPopulation'
+import {applyWarCasualties,migrate,passengersAway,personName,resettleTownFrom} from './worldPopulation'
 import type {Society} from './worldSociety'
 import {
   abyssStages,cladeOrder,clades,outcomeMeta,petPathNames,
@@ -712,11 +712,24 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       }
       const linked=roadNeighbors(map,i)
       const rescuer=linked.map(idx=>a.towns[idx]).find(o=>o&&!o.fallen&&s.counts[o.town].people>=35&&townDefensePower(o,s.counts[o.town].people)>180)
-      if(rescuer&&!s.counts[i].people&&rng(seed,i+211,day)<0.025){
-        const moved=migrate(s,rescuer.town,i,8)
-        if(moved>0){
-          td.fallen=false;td.occupiedBy=0;td.recoveryDays=0;td.wall=20
-          addLog(a,day,`${map.towns[rescuer.town].name}派队光复并重建了沦陷的${map.towns[i].name}（迁入 ${moved} 人）。`,true,townPos)
+      if(rescuer&&!s.counts[i].people){
+        const pending=s.civic?.regions[rescuer.town]?.relocation
+        const hasLine=s.civic?.lines.some(l=>l.to===i&&l.relocation==='relief')
+        if(s.civic&&pending?.to===i&&pending.relief&&pending.until<=s.day&&!hasLine){
+          // Complete offline/daily liberation when realtime transportHour did not run during catch-up.
+          delete s.civic.regions[rescuer.town].relocation
+          const moved=resettleTownFrom(s,rescuer.town,i,Math.min(8,pending.left))
+          if(moved>0){
+            td.fallen=false;td.occupiedBy=0;td.recoveryDays=0;td.wall=20
+            resettleTown(s,i)
+            addLog(a,day,`${map.towns[rescuer.town].name}派队光复并重建了沦陷的${map.towns[i].name}（迁入 ${moved} 人）。`,true,townPos)
+          }
+        }else if(rng(seed,i+211,day)<0.025){
+          const moved=migrate(s,rescuer.town,i,8)
+          if(moved>0){
+            td.fallen=false;td.occupiedBy=0;td.recoveryDays=0;td.wall=20
+            addLog(a,day,`${map.towns[rescuer.town].name}派队光复并重建了沦陷的${map.towns[i].name}（迁入 ${moved} 人）。`,true,townPos)
+          }
         }
       }
       continue
@@ -748,7 +761,7 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       activeRaidTarget.pop-=mLoss;activeRaidTarget.losses+=mLoss;a.totalMonsterLosses+=mLoss
       activeRaidTarget.weaponAdapt=clamp(activeRaidTarget.weaponAdapt+1+Math.floor(td.techEra/2),0,100)
       const drop=clades[activeRaidTarget.clade].drop
-      td.materials[drop]+=Math.max(1,Math.floor(mLoss/2))
+      td.materials[drop]=Math.min(400,td.materials[drop]+Math.max(1,Math.floor(mLoss/2)))
       td.arsenal=Math.max(0,td.arsenal-Math.max(1,Math.floor(mLoss/3)))
 
       const wallDmg=Math.round(ratio*8)

@@ -192,8 +192,8 @@ export function abandon(s:Society,i:number,td?:TownDefense,civ?:World['civ']){
       d.displaced=(d.displaced??0)+d.total
       civ.totalMacroPop=Math.max(0,civ.totalMacroPop-d.total)
       if(s.civic)record(s.civic,i,d.total+' 名外围居民转入城外临时避难')
-      d.total=d.young=d.adult=d.elder=0
     }
+    d.total=d.young=d.adult=d.elder=0
     tc.foodOutput=tc.livestockOutput=tc.powerGen=tc.powerDemand=tc.powerDeficit=0
     tc.gov.police=tc.gov.drones=tc.gov.crimeRate=tc.citizenArmedPct=0
     const force=tc.forces

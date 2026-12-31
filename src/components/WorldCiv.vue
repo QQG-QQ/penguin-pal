@@ -5,10 +5,11 @@ import {civilization} from '../lib/worldCivilization'
 import {techEras} from '../lib/worldAbyssData'
 import {
   battleKindNames,chaosDomainNames,civGoodGroups,damageNames,demoStageNames,energySpecMap,fieldUnitNames,
-  gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,regimeNames,zoneNames,type FieldUnit
+  gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,pollutionLevelName,regimeNames,zoneNames,type FieldUnit
 } from '../lib/worldCivData'
 import {totalWorldPopulation} from '../lib/worldCivSim'
 import {fieldPose} from '../lib/worldField'
+import {boundaryKindNames,tectonicEventNames,tectonicSummary} from '../lib/worldTectonics'
 
 const props=defineProps<{world:World}>()
 const emit=defineEmits<{look:[number]}>()
@@ -37,6 +38,18 @@ const petVehicle=computed(()=>personalVehicleSpecs.find(v=>v.id===civ.value?.pet
 const townFacs=computed(()=>civ.value?.facilities.filter(f=>f.town===selectedTown.value)??[])
 const townZones=computed(()=>civ.value?.zones.filter(z=>z.town===selectedTown.value)??[])
 const recentLogs=computed(()=>civ.value?.logs.slice().reverse().slice(0,30)??[])
+const tectonics=computed(()=>props.world.tectonics)
+const tectSummary=computed(()=>tectonicSummary(props.world))
+const recentGeoLogs=computed(()=>tectonics.value?.logs.slice().reverse().slice(0,12)??[])
+const pactNames:Record<string,string>={none:'普通往来',trade:'通商协定',alliance:'守望同盟',rivalry:'竞争对立'}
+const townRelations=computed(()=>{
+  const rels=civ.value?.relations
+  if(!rels)return []
+  return Object.entries(rels).map(([key,rel])=>{
+    const [a,b]=key.split('-').map(Number)
+    return {key,a,b,nameA:net.value.towns[a]?.name??`城${a}`,nameB:net.value.towns[b]?.name??`城${b}`,...rel}
+  }).sort((x,y)=>y.trust-x.trust)
+})
 const chaos=computed(()=>civ.value?.chaos)
 const chaosLevel=computed(()=>{
   const t=chaos.value?.tension??0
@@ -181,6 +194,16 @@ function fmtPop(n:number){
           累计判决：{{penaltyOrder.filter(k=>activeTown!.gov.penalties[k]>0).map(k=>penaltyNames[k]+activeTown!.gov.penalties[k]).join(' · ')||'暂无重案'}}
         </small>
       </div>
+      <div v-if="activeTown.env" class="box">
+        <div class="row">
+          <b>生态与污染监测 · {{pollutionLevelName(activeTown.env.aqi)}}</b>
+          <span class="tag" :class="{danger:activeTown.env.aqi>=55}">综合污染 AQI {{activeTown.env.aqi}}</span>
+        </div>
+        <small>
+          空气 {{activeTown.env.air}} · 水体 {{activeTown.env.water}} · 土壤 {{activeTown.env.soil}}
+          <template v-if="activeTown.env.aqi>=55"> · 污染已影响居民健康、农牧产出与民意，市政将自动治污</template>
+        </small>
+      </div>
       <div class="box">
         <b>能源设施与城郊农牧工区（发电 {{activeTown.powerGen}} / 需求 {{activeTown.powerDemand}} · 深井惊渊 {{activeTown.deepBreaches}} 次）</b>
         <div class="inline-links">
@@ -215,6 +238,50 @@ function fmtPop(n:number){
         <small>成员 {{g.members}} · 武装 {{g.weapons}} · 载具 {{g.vehicles}} · 完整度 {{g.hp}}%</small>
       </div>
       <small v-if="!civ.energyLinks.length&&!visibleGangs.length">暂无跨城能源线路或已探明黑帮据点。</small>
+    </details>
+
+    <details v-if="tectonics&&tectSummary" class="card" open>
+      <summary>
+        大陆板块与地质构造 · 地震 {{tectSummary.quakes}} · 喷发 {{tectSummary.eruptions}} · 海啸 {{tectSummary.tsunamis}}
+      </summary>
+      <small>
+        高应力边界 {{tectSummary.activeBoundaries}} 条 · 造山隆起 {{tectSummary.ridges}} 处 · 活火山 {{tectSummary.volcanoes}} 处 · 裂谷/新湖 {{tectSummary.lakes}} 处
+        <template v-if="tectSummary.ashDays>0"> · 火山灰遮蔽剩余 {{tectSummary.ashDays}} 天</template>
+      </small>
+      <div class="box">
+        <b>板块漂移状态（{{tectonics.plates.length}} 块）</b>
+        <small v-for="pl in tectonics.plates" :key="'pl'+pl.id">
+          {{pl.name}}（{{pl.kind==='oceanic'?'大洋板块':'大陆板块'}}）· 速度 ({{pl.vx>=0?'+':''}}{{pl.vx}}, {{pl.vy>=0?'+':''}}{{pl.vy}}) · 累计漂移 ({{pl.driftX.toFixed(2)}}, {{pl.driftY.toFixed(2)}}) · 应力 {{pl.stress}}
+        </small>
+      </div>
+      <div class="box">
+        <b>活跃板块边界（{{tectonics.boundaries.length}} 条）</b>
+        <div v-for="b in tectonics.boundaries" :key="'tb'+b.id" class="row">
+          <button class="link" @click="emit('look',b.p)">
+            {{tectonics.plates[b.a]?.name}} ↔ {{tectonics.plates[b.b]?.name}} · {{boundaryKindNames[b.kind]}} ↗
+          </button>
+          <span class="tag" :class="{danger:b.stress>=70}">应力 {{b.stress}} · 活动 {{b.activity}}</span>
+        </div>
+      </div>
+      <details v-if="recentGeoLogs.length" class="sub">
+        <summary>近期板块灾害与造陆记录 · {{recentGeoLogs.length}} 条</summary>
+        <div v-for="(gl,gi) in recentGeoLogs" :key="gl.day+'-'+gi" class="item">
+          <button class="link" @click="emit('look',gl.p)">
+            第 {{gl.day}} 天 · {{gl.magnitude.toFixed(1)}} 级{{tectonicEventNames[gl.kind]}} ↗
+          </button>
+          <small>{{gl.text}}</small>
+        </div>
+      </details>
+    </details>
+
+    <details v-if="townRelations.length" class="card">
+      <summary>城邦外交与商盟 · {{townRelations.length}} 组双边关系</summary>
+      <div v-for="rel in townRelations.slice(0,16)" :key="rel.key" class="row item">
+        <button class="link" @click="emit('look',net.towns[rel.a]?.p??0)">
+          {{rel.nameA}} ↔ {{rel.nameB}} ↗
+        </button>
+        <span class="tag" :class="{danger:rel.pact==='rivalry'}">{{pactNames[rel.pact]??rel.pact}} · 互信 {{rel.trust}}</span>
+      </div>
     </details>
 
     <details class="card">

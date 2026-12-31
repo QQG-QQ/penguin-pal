@@ -2,6 +2,7 @@ import type {World,Wish} from './companionWorld'
 import {civilization,districtTown,openLand,projectSite} from './worldCivilization'
 import {cols,connected,distance,fields,passable,regionOf,regions,rows,sites,stopAt,terrain,tile,wet,xOf,yOf} from './worldMap'
 import {crops,unlocked,workIndex,works} from './worldRegions'
+import {buildingZoneRole,minSpacingFor,scoreBuildingSite} from './worldZoning'
 
 export interface CustomPlot {
   p:number
@@ -475,19 +476,24 @@ function nearTerrain(seed:number,p:number,match:(t:ReturnType<typeof terrain>)=>
   return false
 }
 
-export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlace|undefined,from:number):number|undefined{
+export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlace|undefined,from:number,kind?:string):number|undefined{
   const net=civilization(w.seed)
   const targetRegion=Math.max(0,Math.min(regions.length-1,regionIdx))
   const town=districtTown(net,targetRegion)
-  const anchor=place==='here'&&regionOf(from)===targetRegion?from
-    :place==='home'?(targetRegion===0?w.home:(town?.p??regions[targetRegion].center))
-    :place==='town'?(town?.p??(targetRegion===0?sites.trade:regions[targetRegion].center))
-    :place==='water'?(targetRegion===0?sites.fish:stopAt(targetRegion,'fish'))
-    :place==='woods'?(targetRegion===0?sites.wood:stopAt(targetRegion,'wood'))
+  const townIdx=town?net.towns.indexOf(town):-1
+  const role=kind?buildingZoneRole(kind):undefined
+  const effPlace=place??(role==='waterfront'?'water':role==='forest'?'woods':role==='cemetery'||role==='hazard'?'outpost':'home')
+  const anchor=effPlace==='here'&&regionOf(from)===targetRegion?from
+    :effPlace==='home'?(targetRegion===0?w.home:(town?.p??regions[targetRegion].center))
+    :effPlace==='town'?(town?.p??(targetRegion===0?sites.trade:regions[targetRegion].center))
+    :effPlace==='water'?(targetRegion===0?sites.fish:stopAt(targetRegion,'fish'))
+    :effPlace==='woods'?(targetRegion===0?sites.wood:stopAt(targetRegion,'wood'))
     :targetRegion===0?w.home:(town?.p??regions[targetRegion].center)
   const ax=xOf(anchor),ay=yOf(anchor)
-  const rStart=place==='outpost'?12:4,rEnd=place==='outpost'?34:30
-  let fallback:number|undefined
+  const spacing=kind?minSpacingFor(kind):3
+  const rStart=effPlace==='outpost'||role==='cemetery'||role==='hazard'?12:4
+  const rEnd=effPlace==='outpost'||role==='cemetery'||role==='hazard'?36:30
+  let best:number|undefined,bestScore=-Infinity,fallback:number|undefined
   for(let r=rStart;r<=rEnd;r+=2){
     for(let dx=-r;dx<=r;dx+=2){
       for(const dy of [-r,r]){
@@ -496,16 +502,23 @@ export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlac
         const p=tile(x,y)
         if(regionOf(p)!==targetRegion)continue
         if(!isFreeLand(w,p,net)||!connected(p,p+1)||!connected(p,p+cols))continue
+        if(w.customBuilds?.some(b=>distance(b.p,p)<Math.max(spacing,minSpacingFor(b.kind))))continue
         if(fallback===undefined)fallback=p
-        const fits=place==='water'?nearTerrain(w.seed,p,t=>wet(t),2)
-          :place==='woods'?nearTerrain(w.seed,p,t=>t==='grove',2)
-          :place==='town'?distance(p,anchor)<=14
+        const fitsPlace=effPlace==='water'?nearTerrain(w.seed,p,t=>wet(t),2)
+          :effPlace==='woods'?nearTerrain(w.seed,p,t=>t==='grove',2)
+          :effPlace==='town'?distance(p,anchor)<=14
           :true
-        if(fits)return p
+        if(!kind){
+          if(fitsPlace)return p
+          continue
+        }
+        const sc=scoreBuildingSite(net,w.seed,townIdx>=0?townIdx:0,p,kind,w.tectonics,true)+(fitsPlace?12:0)-distance(p,anchor)*0.3
+        if(sc>bestScore){bestScore=sc;best=p}
       }
     }
+    if(best!==undefined&&bestScore>=40)break
   }
-  return fallback??findOpenBuildTile(w,anchor)
+  return best??fallback??findOpenBuildTile(w,anchor)
 }
 
 export function customPlotMature(w:World,plot:CustomPlot,duration:number){

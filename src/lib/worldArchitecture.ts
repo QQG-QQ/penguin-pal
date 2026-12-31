@@ -58,9 +58,56 @@ function kit({r,t,night}:Front){
   return {block,oval,roof,panes,gate,steam,clock,tree,crates,sail}
 }
 type Kit=ReturnType<typeof kit>
-function publicHall({r,kind,level}:Front,k:Kit){
+function publicHall({r,kind,level,t}:Front,k:Kit){
   const {block,oval,roof,panes,gate,clock}=k,h=38+level*7
   switch(kind){
+    case '城镇陵园':{
+      // Serene memorial cemetery with low stone wall, cypress trees, archway & memorial steles
+      r(-34,-34,68,36,'#5b7c54')
+      r(-35,-36,70,4,'#8d9196');r(-35,0,70,4,'#8d9196')
+      r(-35,-36,4,40,'#8d9196');r(31,-36,4,40,'#8d9196')
+      // Stone entrance gate at bottom center
+      block(-10,-12,20,14,'#9da3a8');r(-6,-8,12,10,'#455943')
+      // Cypress trees on left & right
+      for(const tx of [-27,27]){
+        r(tx-2,-16,4,14,oak);oval(tx,-24,6,11,'#244c3e');oval(tx,-28,4,8,'#356955')
+      }
+      // Rows of clean memorial steles
+      for(const sy of [-28,-18])for(const sx of [-18,-7,7,18]){
+        r(sx-3,sy,6,8,'#7c828a');r(sx-2,sy-1,4,7,'#cfd4d9');r(sx-1,sy+1,2,3,'#9aa1a8')
+      }
+      break
+    }
+    case '木屋':{
+      block(-22,-26,44,28,'#e8b878');roof(0,-26,26,16,brick)
+      r(11,-44,7,16,brick);gate(-6,-15,12,17,oak);panes(-18,-17,1);panes(9,-17,1)
+      break
+    }
+    case '河畔凉亭':{
+      for(const x of [-15,12])r(x,-25,3,27,ink)
+      r(-18,-4,36,5,'#b87c49')
+      roof(0,-25,21,13,brick)
+      break
+    }
+    case '山顶灯塔':{
+      for(let i=0;i<5;i++){
+        const w=14-i*2
+        r(-w,-10-i*10,w*2,10,ink);r(-w+2,-10-i*10,w*2-4,9,i%2?'#df563c':ivory)
+      }
+      block(-9,-64,18,12,'#fff482');roof(0,-64,12,9,brick)
+      gate(-4,-12,8,12,oak)
+      break
+    }
+    case '河畔水车':{
+      block(-24,-24,32,26,clay);roof(-8,-24,18,13,oak);gate(-18,-15,11,17,oak)
+      r(6,-3,20,5,water)
+      oval(14,-13,11,11,ink);oval(14,-13,8,8,oak)
+      for(let j=0;j<4;j++){
+        const a=j*Math.PI/2+t/1400
+        r(13+Math.cos(a)*8,-14+Math.sin(a)*8,3,3,gold)
+      }
+      break
+    }
     case '医院':
       block(-32,-33,64,35,'#c4dbdb');block(-20,-h-10,40,h+12,ivory)
       for(let j=0;j<level+1;j++)panes(-16,-h-4+j*13,3)
@@ -213,17 +260,24 @@ function utilities({r,kind,level,t}:Front,k:Kit){
   const {block,panes,roof,gate,oval,crates,steam,sail}=k
   switch(kind){
     case '粮仓':case '牛棚':case '鸡舍':{
-      const big=kind!=='鸡舍',barn=kind==='牛棚',w=big?20:15
-      block(-w-7,-29,2*w,30,barn?'#af4030':clay);roof(-7,-28,w+2,big?18:11,barn?gray:brick)
+      if(kind==='鸡舍'){
+        // Compact micro coop proportional to real size
+        block(-14,-17,28,18,clay);roof(0,-17,17,9,brick)
+        gate(-5,-11,10,12,oak)
+        for(let j=0;j<3;j++)r(8+j*3,-5+j*2,5,2,oak)
+        break
+      }
+      const barn=kind==='牛棚',w=20
+      block(-w-7,-29,2*w,30,barn?'#af4030':clay);roof(-7,-28,w+2,18,barn?gray:brick)
       gate(-17,-21,20,23,oak)
       for(let j=0;j<8;j++)for(const d of [-1,1])r(-8+d*j,-19+j*2,3,3,ivory)
       if(barn){
         block(9,-29,23,31,'#a94330');roof(20,-29,12,16,slate)
         panes(15,-23,1);r(-25,-29,53,3,ivory);oval(20,-6,9,6,gold)
-      }else if(big){
+      }else{
         block(11,-45,19,47,'#d4b87a');roof(20,-44,11,10,slate)
         for(let j=0;j<5;j++)r(12,-38+8*j,17,2,slate)
-      }else for(let j=0;j<5;j++)r(1+j*4,-5+j*2,7,3,oak)
+      }
       if(kind==='粮仓')crates(-32,-9,2)
       break
     }

@@ -38,6 +38,8 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     const pr=g.prison
     if(!pr||!int(pr.p,0,maxTile)||!int(pr.era,0,6)||!int(pr.hp,0,100)||!int(pr.inmates)||!int(pr.lifeInmates)||
       !int(pr.laborInmates)||!int(pr.security,0,100)||typeof pr.powerLost!=='boolean')return false
+    if(t.env!==undefined&&(!t.env||typeof t.env!=='object'||Array.isArray(t.env)||
+      ![t.env.air,t.env.water,t.env.soil,t.env.aqi].every(v=>int(v,0,100))))return false
     if(![t.renovationDue,t.powerGen,t.powerDemand,t.powerDeficit,t.foodOutput,t.livestockOutput,t.deepBreaches].every(v=>int(v))||
       !int(t.citizenArmedPct,0,100))return false
   }
@@ -68,7 +70,7 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     (u.cargo===undefined||u.cargo&&typeof u.cargo==='object'&&!Array.isArray(u.cargo)&&
       (u.mission==='trade'||u.mission==='purge_nest'||u.mission==='explore_nest')&&
       Object.entries(u.cargo).every(([k,v])=>civGoods.includes(k)&&int(v,1,999999)))&&
-    (u.specimens===undefined||u.state==='returning'&&(u.mission==='purge_nest'||u.mission==='explore_nest')&&
+    (u.specimens===undefined||u.state==='returning'&&(u.mission==='purge_nest'||u.mission==='explore_nest'||u.mission==='reinforce'||u.mission==='patrol')&&
       u.specimens&&typeof u.specimens==='object'&&!Array.isArray(u.specimens)&&
       Object.entries(u.specimens).every(([k,v])=>Object.prototype.hasOwnProperty.call(materialNames,k)&&int(v,1)))&&
     (u.route===undefined||Array.isArray(u.route)&&u.route.length>0&&u.route.length<=2048&&u.route[u.route.length-1]===u.toP&&
@@ -104,6 +106,15 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     if(!num(ch.x,0,1)||!num(ch.y,0,1)||!int(ch.tension,0,100)||!int(ch.lastDay))return false
     if(!Array.isArray(ch.chains)||ch.chains.length>8||!ch.chains.every(validChain))return false
     if(!Array.isArray(ch.history)||ch.history.length>24||!ch.history.every(validChain))return false
+  }
+
+  if(s.relations!==undefined){
+    if(!s.relations||typeof s.relations!=='object'||Array.isArray(s.relations)||Object.keys(s.relations).length>64)return false
+    for(const [k,v] of Object.entries(s.relations)){
+      const m=/^(\d+)-(\d+)$/.exec(k)
+      if(!m||+m[1]>=+m[2]||+m[2]>=s.towns.length)return false
+      if(!v||typeof v!=='object'||!int(v.trust,0,100)||!['none','trade','alliance','rivalry'].includes(v.pact))return false
+    }
   }
 
   return true

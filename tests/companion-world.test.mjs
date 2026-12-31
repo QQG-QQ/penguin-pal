@@ -14,10 +14,10 @@ function compile(name,deps,env={}){
 const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
-  'worldEventData','worldCivilization','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
+  'worldEventData','worldCivilization','worldZoning','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldAbyssData','worldTechnology','worldAbyss','worldAbyssSave','worldTransit','worldJourney','worldField','worldCivSim','worldCivSave',
-  'worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
-  'worldTerrain','worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
+  'worldTerrain','worldTectonics','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
+  'worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
 }
@@ -3864,4 +3864,286 @@ test('真实结算：新生儿记录双亲，住房扩建不会产生人口，�
     assert.ok(Number.isInteger(second)&&second!==row[4]&&second<row[0])
   }
   assert.ok(population.validRegistry(s))
+})
+test('真实结算：孕期妊娠按期分娩，未成年人不独立购置收音机，零售向工厂回款',()=>{
+  const w=createWorld(42,now,mind),s=w.society,net=civ.civilization(42),L=deps['./worldLedger']
+  const reg=s.registry
+  const mother=reg.rows.find(r=>r[3]===0&&r[5]>=0&&s.day-r[1]>=20*365&&s.day-r[1]<=40*365)
+  const father=reg.rows.find(r=>r[3]===0&&r[5]>=0&&r[0]!==mother[0]&&s.day-r[1]>=20*365&&s.day-r[1]<=40*365)
+  reg.pregnancies=[[mother[0],father[0],s.day+2,0]]
+  assert.equal(population.validRegistry(s),true)
+  s.day++;population.vitalDay(net,s)
+  assert.equal(reg.births,0)
+  s.day++;population.vitalDay(net,s)
+  assert.equal(reg.births,1)
+  const baby=reg.rows[reg.rows.length-1]
+  assert.equal(baby[4],mother[0])
+  assert.equal(reg.coParents[baby[0]],father[0])
+  assert.deepEqual(reg.pregnancies,[])
+  assert.equal(population.validRegistry(s),true)
+
+  const b=s.civic,r0=b.regions[0]
+  L.registerWorker(b,baby[0],42)
+  b.cash[L.person(baby[0])]=80;b.supply+=80
+  r0.stock.成品=20;r0.companies[2].staff=3;r0.companies[2].closed=false
+  r0.upkeep={houses:0,road:0,fleet:0,sewage:0,signal:true,power:true}
+  const facBefore=b.cash[L.firm(0,1)]
+  deps['./worldCommunity'].householdDay(net,s,3)
+  assert.equal(b.lives[baby[0]].radio,0)
+  assert.ok(b.cash[L.firm(0,1)]>facBefore)
+  const sum=Object.values(b.cash).reduce((a,v)=>a+v,0)
+  assert.equal(sum,b.supply)
+})
+test('真实结算：电储上限、留种恢复、草药治病、多邻城商队、野战截击与监狱口粮',()=>{
+  const w=createWorld(42,now,mind),c=w.civ,tc=c.towns[0],net=civ.civilization(42)
+  const mod=auditModule('worldCivSim','stepDemographics,stepEnergyAndMaterials,stepForcesAndGovernance,startBattle,spawnDailyFieldUnits')
+  // Seed recovery from grain & herbal treatment in era 1
+  w.abyss.towns[0].techEra=1
+  const farm=c.zones.find(z=>z.town===0&&z.kind==='farm_belt')
+  c.zones=[farm];c.facilities=[]
+  tc.stock={粮食:20,水:20}
+  c.day=7*3000-farm.id
+  mod.stepEnergyAndMaterials(net,w.society,w.abyss,c,tc,0,1,false)
+  assert.ok(tc.foodOutput>0&&(tc.stock.种子??0)>=1)
+  const sickRow=w.society.registry.rows.find(r=>r[3]===0&&r[5]>=0)
+  sickRow[5]=w.society.day+5
+  tc.stock={草药:3}
+  mod.stepDemographics(net,w.society,w.abyss,c,tc,0,false)
+  assert.equal(sickRow[5],w.society.day+4)
+  assert.equal(tc.stock.草药,2)
+  // Prison rations & security decay on empty stock
+  tc.gov.prison.inmates=12;tc.gov.prison.security=70;tc.stock={}
+  mod.stepForcesAndGovernance(net,w.society,w.abyss,c,tc,0,false)
+  assert.ok(tc.gov.prison.security<70)
+  // Multi-neighbor caravan selection
+  const nbs=net.links.filter(l=>!l.sea&&(l.a===0||l.b===0)).map(l=>l.a===0?l.b:l.a)
+  const seen=new Set()
+  for(let d=1;d<=60;d++){
+    c.day=d;c.units=[];tc.stock={粮食:200,水:50}
+    for(const nb of nbs)c.towns[nb].stock={粮食:0}
+    mod.spawnDailyFieldUnits(net,w.society,w.abyss,c,now+d*dayLength)
+    for(const u of c.units)if(u.kind==='caravan'&&u.town===0)seen.add(u.targetTown)
+  }
+  assert.ok(seen.size>=2)
+  // Field interception reduces monster group pop & grants specimens
+  const grp=w.abyss.groups[0];grp.pop=30;grp.dormantUntil=0
+  const b=mod.startBattle(c,'siege',net.towns[0].p,0,3,grp.name,'援军','monster_raid','army',40,200,now,grp.id)
+  const uM={id:9901,kind:'monster_raid',name:grp.name,faction:'monster',town:0,targetTown:0,targetId:grp.id,mission:'siege',era:0,fromP:net.towns[0].p,toP:net.towns[0].p,p:net.towns[0].p,progress:.5,speed:.08,strength:40,maxStrength:40,morale:90,armed:30,vehicles:0,supplies:100,fuel:100,state:'fighting',battleId:b.id,bornAt:now}
+  const uA={id:9902,kind:'army',name:'援军',faction:'civil',town:0,mission:'reinforce',era:3,fromP:net.towns[0].p,toP:net.towns[0].p,p:net.towns[0].p,progress:.5,speed:.1,strength:200,maxStrength:200,morale:90,armed:10,vehicles:1,supplies:100,fuel:100,state:'fighting',battleId:b.id,bornAt:now}
+  c.units=[uM,uA]
+  for(let k=1;k<=10&&b.status==='active';k++)mod.stepCivRealtime(w,net,240000,now+k*240000,true)
+  assert.equal(b.status,'def_win')
+  assert.ok(grp.pop<30)
+  assert.ok(uA.specimens&&Object.values(uA.specimens).some(v=>v>0))
+  assert.equal(deps['./worldCivSave'].validCiv(w),true)
+})
+test('真实结算：私人牧场长期断粮损耗、鲜肉变质与集市出售闭环',()=>{
+  const w=createWorld(42,now,mind),a=deps['./worldAnimals'],ex=deps['./worldExchange']
+  w.built.push('coop','barn')
+  a.stockRanch(w)
+  w.animals.meat=12
+  const before=w.animals.livestock.length
+  for(let d=1;d<=25;d++)a.stepRanchDay(w,now+d*dayLength,1)
+  assert.ok(w.animals.livestock.length<before)
+  assert.ok(w.animals.meat<12)
+  w.animals.meat=4
+  const r0=w.society.civic.regions[0]
+  r0.companies[2].staff=3;r0.companies[2].closed=false
+  const coinBefore=w.bag.coin,civMeatBefore=w.civ.towns[0].stock.肉类??0
+  const msg=ex.sale(w,0)
+  assert.match(msg,/牧场鲜肉/)
+  assert.equal(w.animals.meat,2)
+  assert.ok(w.bag.coin>coinBefore)
+  assert.equal(w.civ.towns[0].stock.肉类,civMeatBefore+2)
+})
+test('大陆板块构造：漂移、碰撞造山、火山喷发、张裂成湖、俯冲海啸与存档校验',()=>{
+  const tect=deps['./worldTectonics']
+  const {api}=setup()
+  const w=createWorld(42,now,mind),net=civ.civilization(42)
+  assert.ok(w.tectonics)
+  assert.equal(tect.validTectonics(w),true)
+  assert.equal(w.tectonics.plates.length,5)
+  assert.ok(w.tectonics.boundaries.length>=3)
+
+  // Save/load round-trip & negative validation checks
+  const parsed=api.parseWorld(JSON.stringify(w))
+  assert.ok(parsed?.tectonics)
+  const badPlate=structuredClone(w);badPlate.tectonics.plates[0].stress=150
+  assert.equal(tect.validTectonics(badPlate),false)
+  assert.equal(api.parseWorld(JSON.stringify(badPlate)),undefined)
+  const badMod=structuredClone(w);badMod.tectonics.mods.push([100,'ridge',99,1,2])
+  assert.equal(tect.validTectonics(badMod),false)
+
+  // Plate drift genuinely moves plate centers & driftX/driftY via real advance() loop
+  const p0x=w.tectonics.plates[0].cx,p0y=w.tectonics.plates[0].cy
+  for(let d=1;d<=40;d++){
+    advance(w,now+d*dayLength,mind)
+  }
+  assert.ok(w.tectonics.plates[0].cx!==p0x||w.tectonics.plates[0].cy!==p0y)
+  assert.ok(Math.abs(w.tectonics.plates[0].driftX)>0||Math.abs(w.tectonics.plates[0].driftY)>0)
+
+  // Convergent uplift & volcanic eruption deform terrain and affect elevation/biosphere/ash
+  const conv=w.tectonics.boundaries.find(b=>b.kind==='convergent')??w.tectonics.boundaries[0]
+  conv.kind='convergent';conv.stress=95
+  const resUp=tect.triggerTectonicEvent(net,w.society,w.abyss,w.civ,w.tectonics,conv,w,'uplift')
+  assert.equal(resUp.kind,'uplift')
+  const ridgeMod=w.tectonics.mods.find(m=>m[1]==='ridge')
+  assert.ok(ridgeMod)
+  assert.equal(tect.tectonicTerrain(w,ridgeMod[0]),'rock')
+  assert.ok(tect.tectonicElevation(w,ridgeMod[0])>map.elevation(ridgeMod[0]))
+
+  conv.stress=95
+  const resVol=tect.triggerTectonicEvent(net,w.society,w.abyss,w.civ,w.tectonics,conv,w,'eruption')
+  assert.equal(resVol.kind,'eruption')
+  assert.ok(w.tectonics.eruptions>=1&&w.tectonics.ashDays>0)
+  assert.ok(w.tectonics.mods.some(m=>m[1]==='volcano'))
+
+  // Divergent rift collapse creates rift & rift lake ('water' terrain)
+  const divB=w.tectonics.boundaries.find(b=>b.kind==='divergent')??w.tectonics.boundaries[1]
+  divB.kind='divergent';divB.stress=95
+  tect.triggerTectonicEvent(net,w.society,w.abyss,w.civ,w.tectonics,divB,w,'rift_collapse')
+  const lakeMod=w.tectonics.mods.find(m=>m[1]==='lake')
+  assert.ok(lakeMod)
+  assert.equal(tect.tectonicTerrain(w,lakeMod[0]),'water')
+
+  // Coastal subduction tsunami floods harbor towns and records scars
+  const oceanB=w.tectonics.boundaries.find(b=>w.tectonics.plates[b.a].kind==='oceanic'||w.tectonics.plates[b.b].kind==='oceanic')??w.tectonics.boundaries[0]
+  oceanB.stress=95
+  tect.triggerTectonicEvent(net,w.society,w.abyss,w.civ,w.tectonics,oceanB,w,'tsunami')
+  assert.ok(w.tectonics.tsunamis>=1)
+  assert.ok(w.society.counts.some((c,i)=>net.towns[i].harbor&&c.event==='洪水'))
+
+  // Protected tiles (home & town centers) must never be overwritten by tectonic mods
+  for(const m of w.tectonics.mods){
+    assert.ok(map.distance(m[0],w.home)>6)
+    for(const town of net.towns)assert.ok(map.distance(m[0],town.p)>7)
+  }
+  assert.equal(tect.validTectonics(w),true)
+  assert.ok(api.parseWorld(JSON.stringify(w)))
+})
+test('真实结算：全城婚姻与配偶优先继承、离线光复、城邦外交、高时代废料化肥封顶',()=>{
+  const w=createWorld(42,now,mind),net=civ.civilization(42)
+  const s=w.society,reg=s.registry,L=deps['./worldLedger']
+  // Whole-city marriages & spouse-first inheritance
+  const adults=reg.rows.filter(r=>r[3]===0&&r[5]>=0&&s.day-r[1]>=24*365&&s.day-r[1]<=50*365)
+  assert.ok(adults.length>=2)
+  const [spA,spB]=adults
+  reg.marriages=[[spA[0],spB[0]]]
+  assert.equal(population.validRegistry(s),true)
+  L.registerWorker(s.civic,spA[0],42);L.registerWorker(s.civic,spB[0],42)
+  s.civic.cash[L.person(spA[0])]=240;s.civic.supply+=240
+  const bBefore=s.civic.cash[L.person(spB[0])]??0
+  const devMod=auditModule('worldDevelopment','identities')
+  spA[5]=-1
+  devMod.identities(s,net)
+  assert.equal(s.civic.cash[L.person(spA[0])]??0,0)
+  assert.equal(s.civic.cash[L.person(spB[0])],bBefore+240)
+  assert.equal(reg.marriages.length,0)
+
+  // Offline fallen-town liberation via resettleTownFrom
+  const td=w.abyss.towns[1],rescuerTown=net.links.find(l=>!l.sea&&(l.a===1||l.b===1))
+  const fromIdx=rescuerTown?(rescuerTown.a===1?rescuerTown.b:rescuerTown.a):0
+  // Evacuate town 1 to rescuer town & mark town 1 fallen with expired relief relocation
+  population.resettleTownFrom(s,1,fromIdx,s.counts[1].people+50)
+  // Clear any remaining town 1 people if any
+  for(const row of s.registry.rows){
+    if(row[3]===1&&row[5]>=0){row[3]=fromIdx;s.counts[1].people--;s.counts[fromIdx].people++}
+  }
+  for(let k=0;k<s.homes.length;k++)if(s.homes[k]===1)s.homes[k]=fromIdx
+  td.fallen=true;td.occupiedBy=0
+  w.abyss.towns[fromIdx].roles.soldier=20;w.abyss.towns[fromIdx].arsenal=80
+  s.civic.regions[fromIdx].relocation={to:1,left:6,until:s.day,relief:true}
+  const beforeFrom=s.counts[fromIdx].people
+  s.day++
+  deps['./worldAbyss'].abyssDay(net,s,w.home,w.abyss)
+  assert.equal(td.fallen,false)
+  assert.equal(s.civic.regions[fromIdx].relocation,undefined)
+  assert.ok(s.counts[1].people>0)
+  assert.equal(s.counts[fromIdx].people+s.counts[1].people,beforeFrom)
+
+  // Inter-town diplomacy relations validation & persistence
+  w.civ.relations={'0-1':{trust:78,pact:'alliance',lastDay:s.day}}
+  assert.equal(deps['./worldCivSave'].validCiv(w),true)
+  const badRel=structuredClone(w);badRel.civ.relations={'0-1':{trust:999,pact:'alliance',lastDay:s.day}}
+  assert.equal(deps['./worldCivSave'].validCiv(badRel),false)
+
+  // High-era waste & fertilizer stay bounded (no runaway 7000+ pile-up)
+  const r0=s.civic.regions[0]
+  r0.stock.废料=500;r0.stock.肥料=45
+  for(let d=0;d<30;d++)deps['./worldProduction'].produceDay(net,s,0,1,false)
+  assert.ok(r0.stock.废料<200,'高时代废料应能快速清运而非失控堆积: '+r0.stock.废料)
+  assert.ok(r0.stock.肥料<=50,'化肥库存在高位时不应继续堆肥堆积: '+r0.stock.肥料)
+})
+test('污染联动、因地制宜分区（含城镇陵园）、分级建筑建模、城镇扩建与牧场防刷鸡护栏',()=>{
+  const zoning=deps['./worldZoning'],buildings=deps['./worldBuildings'],dev=deps['./worldDevelopment']
+  const a=deps['./worldAnimals'],{api}=setup()
+  const w=createWorld(42,now,mind),net=civ.civilization(42)
+
+  // 1. Building size tiers & distinct pixel dimensions (chicken coop < hospital < orbital launchport)
+  const measure=(kind)=>{
+    let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity
+    const r=(x,y,bw,bh)=>{minX=Math.min(minX,x);maxX=Math.max(maxX,x+bw);minY=Math.min(minY,y);maxY=Math.max(maxY,y+bh)}
+    buildings.projectModel(r,net.towns[0].p,kind,0,false)
+    return {w:maxX-minX,h:maxY-minY}
+  }
+  const coop=measure('鸡舍'),hosp=measure('医院'),port=measure('轨道发射港'),cem=measure('城镇陵园')
+  assert.ok(coop.w<hosp.w&&hosp.w<=port.w,`建筑尺寸应符合体量分级: coop=${coop.w}, hosp=${hosp.w}, port=${port.w}`)
+  assert.ok(cem.w>=60,'城镇陵园应有独立围墙与墓碑建模')
+  for(const k of ['木栅哨岗','土窖','铁匠铺','兵营','火药工坊','砖窑','红砖监狱','光伏电站阵','无人机港','现代矫正中心','聚变电站','机甲工坊','隔离矫正塔','轨道发射港','反物质能源核','力场拘留塔','城镇陵园']){
+    const dim=measure(k)
+    assert.ok(dim.w>20&&dim.h>14,'每个建筑应可绘制独立建模: '+k)
+  }
+
+  // 2. Zoning: cemetery & hazard strictly rejected near residential/plaza
+  const plan0=net.layout.districts[0],home0=plan0.homes[0]??net.towns[0].p
+  assert.equal(zoning.scoreBuildingSite(net,w.seed,0,home0,'城镇陵园',w.tectonics,true),-Infinity)
+  assert.equal(zoning.scoreBuildingSite(net,w.seed,0,plan0.square,'红砖监狱',w.tectonics,true),-Infinity)
+  assert.equal(zoning.scoreBuildingSite(net,w.seed,0,plan0.square,'化肥厂',w.tectonics,true),-Infinity)
+  // Town expansion unblocked & cemetery placed in quiet outskirts away from residential
+  w.society.counts[0].stores=120
+  w.society.counts[0].people=w.society.counts[0].city.levels.length*5
+  for(let m=0;m<5;m++)w.society.registry.memorials.push([1000+m,1,0,0,-1,w.society.day,0])
+  assert.equal(dev.expandSuburb(net,w.society,0,2,undefined,w.tectonics),true)
+  assert.equal(dev.expandSuburb(net,w.society,0,2,undefined,w.tectonics),true)
+  const cemLot=w.society.counts[0].city.extra.find(e=>e.kind==='城镇陵园')
+  assert.ok(cemLot,'城镇有先人纪念记录后应在郊外自然建成城镇陵园')
+  assert.ok(map.distance(cemLot.p,net.towns[0].p)>=14&&map.distance(cemLot.p,plan0.square)>=14)
+  for(const h of plan0.homes)assert.ok(map.distance(cemLot.p,h)>=13,'城镇陵园不得建在居民区附近')
+
+  // 3. Pollution mechanism & validation & cross-system linkages
+  const tc0=w.civ.towns[0]
+  w.civ.facilities.push({id:9801,town:0,kind:'thermal_plant',p:net.towns[0].p,era:3,hp:100,active:true})
+  tc0.stock.煤炭=200;tc0.env={air:62,water:58,soil:52,aqi:58}
+  assert.equal(deps['./worldCivSave'].validCiv(w),true)
+  const badEnv=structuredClone(w);badEnv.civ.towns[0].env={air:150,water:0,soil:0,aqi:50}
+  assert.equal(deps['./worldCivSave'].validCiv(badEnv),false)
+  w.society.day++;w.society.civic.day=w.society.day
+  deps['./worldCivSim'].stepCivDay(net,w.society,w.abyss,w)
+  assert.ok(w.civ.towns[0].env&&w.civ.towns[0].env.aqi>=0&&w.civ.towns[0].env.aqi<=100)
+  assert.equal(deps['./worldCivSave'].validCiv(w),true)
+
+  // 4. Ranch capacity & hungry guardrails prevent chicken #56 + depleted-berry forage loop
+  const rw=createWorld(42,now,mind)
+  rw.built.push('coop')
+  rw.bag.fruit=40
+  const cap=a.livestockCapacity(rw)
+  for(let k=0;k<cap+5;k++)a.raiseLivestockByAi(rw,'chicken')
+  assert.equal(rw.animals.livestock.length,cap,'添养家畜不得突破牧舍容量上限')
+  rw.aiOrder={day:rw.society.day,at:rw.time,act:'livestock',animalKind:'chicken',thought:'再养一只母鸡'}
+  rw.job={act:'rest',route:[rw.home],start:rw.time,end:rw.time+1000,thought:engine.aiThinkingThought}
+  assert.equal(engine.applyPendingAiOrder(rw,mind),true)
+  assert.equal(rw.job.act,'rest')
+  assert.match(rw.job.thought,/栏位已满/)
+  assert.equal(rw.animals.pendingFeed,undefined)
+
+  // Depleted local wild berries must not loop forage
+  const rw2=createWorld(42,now,mind)
+  rw2.built.push('coop');rw2.bag.fruit=0
+  rw2.society.civic.basins[0].reserves[3]=0
+  rw2.aiOrder={day:rw2.society.day,at:rw2.time,act:'livestock',animalKind:'chicken',thought:'养鸡'}
+  rw2.job={act:'rest',route:[rw2.home],start:rw2.time,end:rw2.time+1000,thought:engine.aiThinkingThought}
+  engine.applyPendingAiOrder(rw2,mind)
+  assert.equal(rw2.job.act,'rest')
+  assert.match(rw2.job.thought,/野果还没长熟/)
+  assert.equal(rw2.animals.pendingFeed,undefined)
 })

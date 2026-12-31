@@ -1177,7 +1177,18 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 let cnt = opt_num("livestockCount", 10000).unwrap_or(0);
                 let feed = (cnt + 5) / 6;
                 let meat = opt_num("ranchMeat", 1000000).unwrap_or(0);
-                text.push_str(&format!(" 牧场家畜{cnt}只，每次需{feed}份果蔬，每日喂一次。鲜肉{meat}份可烹饪。可添养(需2果蔬):[{}]。", kinds.join(",")));
+                let hungry = opt_num("hungryLivestock", 10000).unwrap_or(0);
+                let cap = opt_num("ranchCap", 10000).unwrap_or(0);
+                text.push_str(&format!(" 牧场家畜{cnt}/{cap}只，每次需{feed}份果蔬，每日喂一次(长期不喂会降状态甚至饿死)。"));
+                if hungry > 0 {
+                    text.push_str(&format!(" 其中{hungry}只挨饿，请优先feed喂饱现有家畜，勿再选livestock添养。"));
+                }
+                text.push_str(&format!(" 鲜肉{meat}份(可烹饪或在集市出售，久放会变质)。"));
+                if cap > 0 && cnt >= cap {
+                    text.push_str(" 牧舍栏位已满，勿再选livestock添养，请改做喂养/种菜/建造/探索/交易等其他活动。");
+                } else if hungry == 0 {
+                    text.push_str(&format!(" 可添养(需2果蔬):[{}]。", kinds.join(",")));
+                }
                 if let Some(groups) = data.get("herdByKind").and_then(Value::as_array) {
                     for group in groups.iter().take(8) {
                         if let (Some(name), Some(total), Some(adult)) = (
@@ -1310,6 +1321,18 @@ fn world_prompt(data: &Value) -> Result<String, String> {
                 scene.push(format!("附近莫名风波:[{}]", chaos_list.join("；")));
             }
             text.push_str(&format!(" 眼前动向:{}。", scene.join("，")));
+        }
+        let local_poll = opt_num("localPollution", 100).unwrap_or(0);
+        let ash_days = opt_num("ashDays", 365).unwrap_or(0);
+        let geo_list: Vec<String> = data.get("recentTectonics").and_then(Value::as_array)
+            .map(|a| a.iter().take(2).filter_map(|v| v.as_str().filter(|s| safe_short_token(s, 64)).map(String::from)).collect())
+            .unwrap_or_default();
+        if local_poll >= 45 || ash_days > 0 || !geo_list.is_empty() {
+            let mut env_notes = Vec::new();
+            if local_poll >= 45 { env_notes.push(format!("城镇最高综合污染AQI {local_poll}")); }
+            if ash_days > 0 { env_notes.push(format!("火山灰遮蔽剩余{ash_days}天")); }
+            if !geo_list.is_empty() { env_notes.push(format!("近期地质活动:[{}]", geo_list.join("；"))); }
+            text.push_str(&format!(" 环境与地质:{}。", env_notes.join("，")));
         }
         if let Some(shops) = data.get("shopOptions").and_then(Value::as_array) {
             let items: Vec<String> = shops.iter().take(3).filter_map(|o| {

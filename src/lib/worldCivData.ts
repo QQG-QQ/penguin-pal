@@ -170,7 +170,7 @@ export function buildingEraOf(kind:string):TechEra{
     if(idx>=0)return Math.max(0,Math.min(6,idx-(ladder.length>7?1:0))) as TechEra
   }
   if(['茅草屋','木棚','石器棚','篝火作坊','土窖','巫医草棚','木栅哨岗','木笼拘留营'].includes(kind))return 0
-  if(['砖木民居','石砌监牢','铁匠铺','药草屋','私塾','河畔水车','风车磨坊','烧炭窑'].includes(kind))return 1
+  if(['砖木民居','石砌监牢','铁匠铺','药草屋','私塾','河畔水车','风车磨坊','烧炭窑','城镇陵园'].includes(kind))return 1
   if(['砖瓦联排楼','砖窑','火药工坊','兵营','书院','浅层煤矿井','砖石监牢'].includes(kind))return 2
   if(['红砖公寓','机械厂','化肥厂','食品加工厂','炼油厂','兵工厂','红砖监狱','发电站','火力发电厂','水电站大坝','深层煤矿井','油田钻塔','重工冶炼厂'].includes(kind))return 3
   if(['现代高层','自动化工厂','电子晶圆厂','冷链物流','科研中心','无人机港','现代矫正中心','光伏电站阵','风力发电场','潮汐电站','地热电站','核裂变电站','储能电站','智能温室群','生态养殖园','精密合金厂'].includes(kind))return 4
@@ -419,12 +419,24 @@ export interface LiveBattle {
   resolvedAt?:number
 }
 
+export interface EnvPollution {
+  air:number
+  water:number
+  soil:number
+  aqi:number
+}
+
+export function pollutionLevelName(aqi:number){
+  return aqi>=75?'重度污染':aqi>=55?'中度污染':aqi>=35?'轻度污染':aqi>=18?'良':'优'
+}
+
 export interface TownCivState {
   town:number
   demo:DemographicState
   stock:CivStock
   forces:OrgForces
   gov:GovernanceState
+  env?:EnvPollution
   renovationDue:number
   powerGen:number
   powerDemand:number
@@ -494,6 +506,18 @@ export interface CivLog {
   p?:number
 }
 
+export type TownPact='none'|'trade'|'alliance'|'rivalry'
+export const townPactNames:Record<TownPact,string>={
+  none:'正常往来',
+  trade:'通商协定',
+  alliance:'攻守同盟',
+  rivalry:'边境摩擦'
+}
+export interface TownRelation {
+  trust:number
+  pact:TownPact
+}
+
 export interface CivState {
   version:1
   day:number
@@ -511,4 +535,5 @@ export interface CivState {
   exiles:number
   totalMacroPop:number
   chaos?:ChaosState
+  relations?:Record<string,TownRelation>
 }

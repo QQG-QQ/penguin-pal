@@ -1,5 +1,5 @@
 import {noise,rules} from './worldClimate'
-import {person,firm,stock,transfer,adjust,record,shopOpen,type Good,type Civic} from './worldLedger'
+import {person,firm,office,stock,transfer,adjust,record,shopOpen,type Good,type Civic} from './worldLedger'
 import {personName} from './worldPopulation'
 import type {Network} from './worldCivilization'
 import type {Society} from './worldSociety'
@@ -39,36 +39,52 @@ export function validLives(b:Civic){
       [a.wear,a.radio,a.comfort,a.bond].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=100)&&
       [a.visits,a.last].every(n=>Number.isSafeInteger(n)&&n>=0)&&Number.isSafeInteger(a.met)&&a.met>=-1)
 }
-function purchase(s:Society,i:number,key:number,k:Good,price:number){
-  const b=s.civic!,r=b.regions[i]
-  if(!shopOpen(r)||!stock(s,i,k)||b.cash[person(key)]<price+r.price*2)return false
-  if(!transfer(b,person(key),firm(i,2),price,'零售'))return false
-  return adjust(s,i,{[k]:-1})
+function purchase(s:Society,i:number,key:number,k:Good,price:number,payer?:string){
+  const b=s.civic!,r=b.regions[i],from=payer??person(key)
+  if(!shopOpen(r)||!stock(s,i,k)||b.cash[from]<price+r.price*2)return false
+  if(!transfer(b,from,firm(i,2),price,'零售'))return false
+  if(!adjust(s,i,{[k]:-1}))return false
+  const wholesale=Math.max(1,Math.floor(price*.6))
+  const supplier=k==='成品'?firm(i,1):firm(i,0)
+  transfer(b,firm(i,2),supplier,wholesale,'采购')
+  return true
+}
+function guardianAccount(s:Society,key:number,parent:number,town:number){
+  const rows=s.registry!.rows
+  const parents=[parent,s.registry!.coParents?.[key]].filter((id):id is number=>id!==undefined&&id>=0)
+  for(const id of parents){
+    if(rows.some(r=>r[0]===id&&r[5]>=0&&r[3]===town))return person(id)
+  }
+  return office(town)
 }
 export function householdDay(map:Network,s:Society,season:number){
   const b=s.civic!,lives=b.lives??={}
-  for(const [key,born,,i,,health] of s.registry!.rows){
+  const adultDays=rules.population.adult*rules.population.yearDays
+  for(const [key,born,,i,parent,health] of s.registry!.rows){
     if(health<0||b.visitors?.[key]||b.lines.some(l=>l.riders.includes(key)))continue
     const custom=culture(map,i),r=b.regions[i],worker=b.workers[key]
     const a=lives[key]??={wear:10,winter:season===3,radio:0,comfort:60,visits:0,met:-1,bond:0,last:0}
+    const minor=s.day-born<adultDays
     const cold=season===3,holiday=localFestival(map,i,s.day)
     const worn=a.wear>=80||a.winter!==cold
+    const payer=minor?guardianAccount(s,key,parent,i):person(key)
     if(s.day%3===key%3)a.wear=Math.min(100,a.wear+(cold&&!a.winter?3:1))
     if(a.radio&&s.day%7===key%7)a.radio--
-    if(worn&&purchase(s,i,key,'成品',cold?7:4)){
+    if(worn&&purchase(s,i,key,'成品',cold?7:4,payer)){
       a.wear=0;a.winter=cold
       if(!adjust(s,i,{废料:1}))r.pollution++
       record(b,i,personName(key)+' 换上了'+custom.cloth+(cold?'夹袄':'便衣'))
-    }else if(!a.radio&&r.upkeep?.signal&&purchase(s,i,key,'成品',10)){
+    }else if(!minor&&!a.radio&&r.upkeep?.signal&&purchase(s,i,key,'成品',10)){
       a.radio=100
       record(b,i,personName(key)+' 买了一台收音机')
     }
-    const dinner=(holiday||key%7===s.day%7)&&purchase(s,i,key,custom.food,r.price)
+    const dinner=(holiday||key%7===s.day%7)&&purchase(s,i,key,custom.food,r.price,payer)
     if(dinner&&holiday)record(b,i,holiday+' · '+personName(key)+' 家做了'+custom.dish)
     const shift=b.attendance?.work[key],fatigue=Math.max(0,(shift?.[2]??0)-8)
-    const target=55+Math.min(20,b.cash[person(key)]/6)+r.tech-r.outages*9-(worn?14:0)-(health>s.day?16:0)-fatigue
+    const funds=b.cash[payer]??0
+    const target=55+Math.min(20,funds/6)+r.tech-r.outages*9-(worn?14:0)-(health>s.day?16:0)-fatigue
     a.comfort=Math.max(0,Math.min(100,Math.round((9*a.comfort+target)/10)+(dinner?4:0)))
-    if(s.day%30===key%30&&s.day-born>rules.population.adult*365)
+    if(s.day%30===key%30&&!minor)
       worker[8]=Math.min(100,Math.max(0,worker[8]+(a.comfort>65?1:a.comfort<40?-1:0)))
   }
 }

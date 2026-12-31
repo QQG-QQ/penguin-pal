@@ -42,6 +42,7 @@ export interface AnimalBook {
 
 const huntCooldown=2*dayLength
 const adultDays=7
+const maxLivestockDays=90
 
 export const validTamedKinds=new Set<TamedKind>([
   'horse','deer','reindeer','camel','goat','alpaca','yak',
@@ -257,6 +258,10 @@ export function regionalWildlifeKinds(region:number):TamedKind[]{
 export function raiseLivestockByAi(w:World,preferred?:string):string{
   const pool=availableLivestockKinds(w)
   if(!pool.length)return '还没有建好鸡舍或牛棚，暂时没法添养家禽家畜。'
+  const book=ensureAnimals(w),cap=livestockCapacity(w)
+  if(book.livestock.length>=cap)return `牧舍栏位已满（${book.livestock.length}/${cap} 只），先照料现有家畜或扩建牧舍再添养。`
+  const hungry=hungryLivestockCount(w)
+  if(hungry>0)return `牧场还有 ${hungry} 只家畜饿着肚子，先喂饱它们再添新伙伴。`
   const kind=(preferred&&pool.includes(preferred as LivestockKind)?preferred:pool[0]) as LivestockKind
   const labels:Record<LivestockKind,string>={
     chicken:'母鸡',duck:'水鸭',goose:'大白鹅',cow:'奶牛',
@@ -317,18 +322,22 @@ export function feedRanchAnimals(w:World){
     adults.set(a.kind,group)
   }
   // Keep a breeding pair per species. Only the production herd is eligible.
-  let sold=''
+  const soldNames:string[]=[]
+  const harvestQuota=Math.max(1,book.livestock.length-livestockCapacity(w))
   for(const [kind,group] of adults){
-    if(group.length<=2||sold)continue
-    const oldest=group.reduce((a,b)=>a.born<b.born?a:b)
-    if(w.time-oldest.born<14*dayLength)continue
-    book.livestock.splice(book.livestock.indexOf(oldest),1)
-    group.splice(group.indexOf(oldest),1)
-    meat=kind==='cow'?8:kind==='pig'?6:kind==='goat'||kind==='sheep'?4:2
-    book.meat=(book.meat??0)+meat
-    book.harvested=(book.harvested??0)+1
-    sold=oldest.name
+    while(group.length>2&&soldNames.length<harvestQuota){
+      const oldest=group.reduce((a,b)=>a.born<b.born?a:b)
+      if(w.time-oldest.born<14*dayLength)break
+      book.livestock.splice(book.livestock.indexOf(oldest),1)
+      group.splice(group.indexOf(oldest),1)
+      const yieldMeat=kind==='cow'?8:kind==='pig'?6:kind==='goat'||kind==='sheep'?4:2
+      meat+=yieldMeat
+      book.meat=(book.meat??0)+yieldMeat
+      book.harvested=(book.harvested??0)+1
+      soldNames.push(oldest.name)
+    }
   }
+  const sold=soldNames.join('、')
   for(const [kind,group] of adults){
     if(kind==='chicken'||kind==='duck'||kind==='goose')eggs+=group.length
     if(kind==='cow'||kind==='goat')milk+=group.length
@@ -422,4 +431,36 @@ export function describeLivestock(a:Livestock,now:number){
   }
   const adult=isAdultLivestock(a,now)
   return `${a.name}（${adult?labels[a.kind]:'幼崽 · '+labels[a.kind]}）· 状态 ${a.mood}`
+}
+
+export function hungryLivestockCount(w:Pick<World,'animals'|'time'>){
+  const herd=w.animals?.livestock
+  if(!herd?.length)return 0
+  return herd.filter(a=>w.time-a.fedAt>=2*dayLength||a.mood<50).length
+}
+
+export function stepRanchDay(w:Pick<World,'animals'|'built'|'civ'>,simNow:number,season:number){
+  const book=w.animals
+  if(!book)return
+  for(let i=book.livestock.length-1;i>=0;i--){
+    const a=book.livestock[i]
+    const unfed=simNow-a.fedAt
+    if(unfed>=2*dayLength){
+      a.mood=Math.max(0,a.mood-8)
+      if(unfed>=7*dayLength&&a.mood===0){
+        book.livestock.splice(i,1)
+        continue
+      }
+    }
+    if(simNow-a.born>=maxLivestockDays*dayLength){
+      book.livestock.splice(i,1)
+    }
+  }
+  if(book.meat&&book.meat>0){
+    const cold=season===3||w.built.includes('glasshouse')||(w.civ?.towns[0]?.stock.电力??0)>0
+    const rate=cold?30:12
+    const day=Math.floor(simNow/dayLength)
+    const loss=book.meat>=rate?Math.floor(book.meat/rate):(day%rate===0?1:0)
+    book.meat=Math.max(0,book.meat-loss)
+  }
 }

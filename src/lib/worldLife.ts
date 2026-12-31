@@ -1,10 +1,11 @@
 import {validCivic} from './worldCivicSave'
 import {farmDuration} from './worldExchange'
-import {isAdultLivestock,availableLivestockKinds,regionalWildlifeKinds,validAnimals,validLivestockKinds,validTamedKinds} from './worldAnimals'
+import {isAdultLivestock,availableLivestockKinds,hungryLivestockCount,livestockCapacity,regionalWildlifeKinds,validAnimals,validLivestockKinds,validTamedKinds} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import {validAbyss} from './worldAbyssSave'
 import {ensureCiv,petCivShopOptions,petPersonalVehicle} from './worldCivSim'
 import {validCiv} from './worldCivSave'
+import {ensureTectonics,validTectonics} from './worldTectonics'
 import {aiBuildOps,aiBuildPlaces,aiCivBuys,aiEventResponses,aiOrderActions,brainAbyssPaths,brainActions,brainCategories,brainRuinPolicies,countDamagedPetBuilds,customBlueprints,customDefenseBonus,customPlotMature,projectLocation,recordChronicle,validAiOrder,validAiPlan,validExpansion,type AiBuildOp,type AiBuildPlace,type AiCivBuy,type AiEventResponse,type AiOrderAction,type BrainAbyssPath,type BrainAction,type BrainRuinPolicy,type BuildCategory,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {validScars} from './worldTerrain'
 import {captureWorldSnapshot,collectWorldSyncItems,commitSyncedItems,enqueuePendingItems,loadBridgeState,saveBridgeState,syncWorldItems,worldMindSyncEnabled,type BridgeState,type WorldSnapshot,type WorldSyncItem} from './worldBridge'
@@ -143,11 +144,12 @@ export function parseWorld(raw:string|null){
       }
     }
     restorePassengerHomes(w.society)
-    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validCiv(w)||!validExpansion(w))return
+    if(!validSociety(w.society,net)||!validContinent(w)||!validJourney(w)||!validSpaces(w)||!validEvents(w,net)||!validCivic(w,net)||!validAttendance(w.society)||!validScars(w)||!validAnimals(w)||!validAbyss(w)||!validCiv(w)||!validTectonics(w)||!validExpansion(w))return
     initializeTowns(w.society,net)
     initializeCivic(w)
     ensureAbyss(w)
     ensureCiv(w)
+    ensureTectonics(w)
     return w
   }catch{return}
 }
@@ -458,7 +460,7 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
     nearbyPlots:basePlots+localCustomPlots.length,nearbyMature:baseMature+localCustomMature,
     nearbyThirsty:baseThirsty+localCustomThirsty,nearbyEmpty:baseEmpty+localCustomEmpty,
     nearbyDamaged:p.nearbyDamaged,customBuilds:w.customBuilds?.length??0,
-    mounts,companions,herdByKind,ranchMeat:w.animals?.meat??0,livestockCount:w.animals?.livestock.length??0,livestockKinds,localWildlife,buildOptions,recentLife,
+    mounts,companions,herdByKind,ranchMeat:w.animals?.meat??0,hungryLivestock:hungryLivestockCount(w),ranchCap:livestockCapacity(w),livestockCount:w.animals?.livestock.length??0,livestockKinds,localWildlife,buildOptions,recentLife,
     ...(w.aiPlan?.goal?{currentGoal:w.aiPlan.goal}:{}),
     ...(streak&&streak.count>=2?{repeatAct:streak.act,repeatCount:streak.count}:{}),
     wish:w.wish,act:w.job.act,chronicle,
@@ -476,6 +478,13 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
       nearbyBattleDesc:w.civ.battles.filter(b=>b.status==='active'&&distance(b.p,p.pos)<=45).slice(0,2).map(b=>`${b.attackerName}交战${b.defenderName}`),
       nearbyUnits:w.civ.units.filter(u=>distance(u.p,p.pos)<=40).slice(0,4).map(u=>u.name),
       nearbyChaos:(w.civ.chaos?.chains??[]).map(ch=>ch.steps[ch.steps.length-1]).filter(st=>st&&(regionOf(st.p)===p.region||distance(st.p,p.pos)<=50)).slice(0,2).map(st=>`${st.title}·${st.effect.slice(0,24)}`),
+      ...(w.civ.towns.some(t=>(t.env?.aqi??0)>=45)?{
+        localPollution:Math.max(...w.civ.towns.map(t=>t.env?.aqi??0))
+      }:{}),
+      ...(w.tectonics&&(w.tectonics.ashDays>0||w.tectonics.logs.some(l=>w.society.day-l.day<=7))?{
+        ashDays:w.tectonics.ashDays,
+        recentTectonics:w.tectonics.logs.filter(l=>w.society.day-l.day<=7).slice(-2).map(l=>l.text.slice(0,48))
+      }:{}),
       shopOptions:petCivShopOptions(w,civilization(w.seed)).map(o=>({kind:o.kind,label:o.label,cost:o.cost,town:o.townName}))
     }:{}),
     ...(a&&p.perceivedAbyss?{

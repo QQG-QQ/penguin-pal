@@ -161,7 +161,31 @@ export function atlasPainter(){
         ctx.fillRect(xOf(p)-1,yOf(p)-1,2.5,2.5)
       }
     }
+    if(!density&&w.tectonics){
+      for(const b of w.tectonics.boundaries){
+        if(b.points.length<2)continue
+        ctx.save()
+        ctx.beginPath()
+        for(const p of b.points)ctx.lineTo(xOf(p)+.5,yOf(p)+.5)
+        ctx.setLineDash(b.kind==='divergent'?[3,2]:b.kind==='transform'?[2,2]:[])
+        ctx.strokeStyle=b.kind==='convergent'?'rgba(232,96,52,0.58)':b.kind==='divergent'?'rgba(84,218,232,0.58)':'rgba(244,196,86,0.52)'
+        ctx.lineWidth=b.stress>=65?1.7:1.05
+        ctx.stroke()
+        ctx.restore()
+      }
+      const modColors:Record<string,string>={
+        ridge:'#958ea3',volcano:'#e84e24',lava:'#ff8e2b',rift:'#3a2d28',lake:'#3fa8cc',fault:'#6d5c50',ash:'#878286'
+      }
+      for(const [p,kind] of w.tectonics.mods){
+        ctx.fillStyle=modColors[kind]??'#958ea3'
+        ctx.fillRect(xOf(p)-1.2,yOf(p)-1.2,2.8,2.8)
+      }
+    }
     for(const [i,t] of civilization(w.seed).towns.entries()){
+      for(const ex of w.society.counts[i].city?.extra??[]){
+        ctx.fillStyle=ex.kind==='城镇陵园'?'#4a7352':'#f2c572'
+        ctx.fillRect(xOf(ex.p)-1,yOf(ex.p)-1,2.6,2.6)
+      }
       const radius=Math.max(2,Math.sqrt(w.society.counts[i].people)*.31)
       ctx.beginPath();ctx.arc(xOf(t.p),yOf(t.p),radius,0,Math.PI*2)
       ctx.fillStyle=t.harbor?'#78ecff':'#ffcd60';ctx.fill()

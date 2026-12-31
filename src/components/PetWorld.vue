@@ -31,10 +31,11 @@ import {citySummary} from '../lib/worldTown'
 import {censusByAge,personName} from '../lib/worldPopulation'
 import {rules} from '../lib/worldClimate'
 import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth,atlasX,atlasY,inAtlas,zoneColors} from '../lib/worldAtlas'
-import {describeLivestock,mountTrait} from '../lib/worldAnimals'
+import {describeLivestock,livestockCapacity,mountTrait} from '../lib/worldAnimals'
 import {allPetBuilds,customPlotMature,demolishedPetLandmarks,expansionRegionName} from '../lib/worldExpansion'
 import {farmDuration} from '../lib/worldExchange'
 import {describeScar} from '../lib/worldTerrain'
+import {describeTectonicMod} from '../lib/worldTectonics'
 import {companionArtwork} from '../lib/companionArtwork'
 
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
@@ -393,6 +394,14 @@ function finish(e:PointerEvent){
       crops[cp.kind]+' · '+(customPlotMature(w,cp,farmDuration(w,0))?'已成熟':cp.watered<2?'待浇水':'生长中'))
     else if(b)message.value='田地 '+(i+1)+' · '+(b.untilled?'尚未开垦':!b.planted?'已开垦，待播种':
       crops[b.kind]+' · '+(mature(w,i)?'已成熟':b.watered<2?'待浇水':'生长中'))
+    else if(w.tectonics?.mods.length){
+      const hitGeo=w.tectonics.mods.find(m=>Math.abs(tileX(m[0])-p.x)<14&&Math.abs(tileY(m[0])-p.y)<14)
+      if(hitGeo)message.value=describeTectonicMod(hitGeo,w.society.day)
+      else if(w.scars?.length){
+        const hit=w.scars.find(s=>Math.abs(tileX(s[0])-p.x)<14&&Math.abs(tileY(s[0])-p.y)<14)
+        if(hit)message.value=describeScar(hit,w.time)
+      }
+    }
     else if(w.scars?.length){
       const hit=w.scars.find(s=>Math.abs(tileX(s[0])-p.x)<14&&Math.abs(tileY(s[0])-p.y)<14)
       if(hit)message.value=describeScar(hit,w.time)
@@ -644,11 +653,11 @@ onBeforeUnmount(()=>{
           </template>
           <p v-else class="hint">外出带些果蔬或鲜鱼，有机会结识坐骑与宠物。</p>
           <details class="district" :open="!!world.animals?.livestock.length">
-            <summary>牧场家畜 · {{world.animals?.livestock.length??0}} 只（无上限）</summary>
+            <summary>牧场家畜 · {{world.animals?.livestock.length??0}} / {{livestockCapacity(world)}} 只</summary>
             <template v-if="world.animals?.livestock.length">
               <small v-for="a in world.animals.livestock" :key="a.id">{{describeLivestock(a,world.time)}}</small>
             </template>
-            <small v-else>建成鸡舍、畜棚或磨坊后自动入栏。</small>
+            <small v-else>建成鸡舍或牛棚后自动入栏，每日需投喂果蔬。</small>
             <small v-if="world.animals?.huntedCount">生态限猎补给 {{world.animals.huntedCount}} 次</small>
           </details>
           <h2>家园与农田</h2>

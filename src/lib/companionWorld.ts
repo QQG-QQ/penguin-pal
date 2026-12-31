@@ -1,5 +1,5 @@
 import {ferryLanding,fieldWater,footPosition,planWalk,prepare,retainFerryTicket,travelCost,type March,type Pack} from './worldJourney'
-import {ensureAnimals,availableLivestockKinds,attemptTargetedTame,autoSelectMount,feedRanchAnimals,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
+import {ensureAnimals,availableLivestockKinds,attemptTargetedTame,autoSelectMount,feedRanchAnimals,hungryLivestockCount,livestockCapacity,raiseLivestockByAi,stockRanch,trySustainableHunt,tryTameWildlife,type AnimalBook,type LivestockKind} from './worldAnimals'
 import {ensureAbyss} from './worldAbyss'
 import type {AbyssState} from './worldAbyssData'
 import type {CivState} from './worldCivData'
@@ -7,6 +7,7 @@ import {fieldStep as civStep} from './worldField'
 import {buyPetCivUpgrade,ensureCiv,petPersonalVehicle,stepCivRealtime} from './worldCivSim'
 import {buildDisplayName,customBlueprints,customPlotMature,defaultProjectLocation,demolishCustomBuild,demolishLandmark,findBuildTileForPlace,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
 import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
+import {ensureTectonics,type TectonicState} from './worldTectonics'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
 import {adjust,firm,petPay,startCivic} from './worldLedger'
@@ -74,6 +75,7 @@ export interface World {
   animals?:AnimalBook
   abyss?:AbyssState
   civ?:CivState
+  tectonics?:TectonicState
   customPlots?:CustomPlot[]
   customBuilds?:CustomBuild[]
   landmarkMods?:Record<string,LandmarkMod>
@@ -212,6 +214,7 @@ export function createWorld(seed:number,now:number,mind:Mind):World{
   initializeCivic(w)
   ensureAbyss(w)
   ensureCiv(w)
+  ensureTectonics(w)
   if(calendar(w).hour>=6)morning(w,mind)
   w.job=decide(w,mind)
   progressSpaces(w)
@@ -501,7 +504,7 @@ function chooseRegion(w:World,m:Mind,act:Action){
     const town=knowsRegion(w,i)?districtTown(net,i):undefined,land=w.lands[i]
     if((act==='visit'||act==='trade')&&!town)return 0
     if(act==='mine'&&!openLand(w.seed,sights[i][0].p))return 0
-    let weight=land.visits?1:petPersonalVehicle(w)?5:3
+    let weight=land.visits?1:act==='explore'?(petPersonalVehicle(w)?7:5):(petPersonalVehicle(w)?5:3)
     if(i===here)weight*=5
     else if(w.time-land.last<3600000)weight*=.25
     if(aiRegion===i)weight*=4
@@ -667,7 +670,7 @@ function aiBuildResolution(w:World,order:WorldAiOrder):{project?:Project;custom?
     const fail=checkCost(cost,'新建'+name)
     if(fail)return fail
     const fixed=key==='house'||key==='loft'||key==='bridge'
-    const p=fixed?defaultProjectLocation(w,key):(findBuildTileForPlace(w,targetRegion,place,from)??defaultProjectLocation(w,key))
+    const p=fixed?defaultProjectLocation(w,key):(findBuildTileForPlace(w,targetRegion,place,from,name)??defaultProjectLocation(w,key))
     return {project:key,cost,p,title:'新建'+name}
   }
   const bpIdx=t?customBlueprints.findIndex(b=>b.kind===t||b.name===t):-1
@@ -677,7 +680,7 @@ function aiBuildResolution(w:World,order:WorldAiOrder):{project?:Project;custom?
     const fail=checkCost(spec.cost,'新建'+spec.name)
     if(fail)return fail
     const {targetRegion,place}=pickPlace()
-    const p=findBuildTileForPlace(w,targetRegion,place,from)??findOpenBuildTile(w,targetRegion===0?w.home:from)
+    const p=findBuildTileForPlace(w,targetRegion,place,from,spec.kind)??findOpenBuildTile(w,targetRegion===0?w.home:from)
     if(p===undefined)return {shortage:'所选区域暂时找不到合适的建筑空地。'}
     return {custom:{op:'new',bp:bpIdx,p},cost:spec.cost,p,title:'新建'+spec.name}
   }
@@ -688,7 +691,7 @@ function aiBuildResolution(w:World,order:WorldAiOrder):{project?:Project;custom?
     if(fail)return fail
     const fixed=fallbackProj==='house'||fallbackProj==='loft'||fallbackProj==='bridge'
     const {targetRegion,place}=pickPlace()
-    const p=fixed?defaultProjectLocation(w,fallbackProj):(findBuildTileForPlace(w,targetRegion,place,from)??defaultProjectLocation(w,fallbackProj))
+    const p=fixed?defaultProjectLocation(w,fallbackProj):(findBuildTileForPlace(w,targetRegion,place,from,name)??defaultProjectLocation(w,fallbackProj))
     return {project:fallbackProj,cost,p,title:'新建'+name}
   }
   return {shortage:'暂时还没确定具体要建哪座建筑。'}
@@ -817,8 +820,24 @@ function executeAiOrder(w:World,m:Mind,order:WorldAiOrder):Job{
     const kind=order.act==='feed'?'feed':(order.animalKind||'chicken') as LivestockKind
     const need=kind==='feed'?Math.ceil(book.livestock.length/6):2
     if(kind!=='feed'&&!availableLivestockKinds(w).includes(kind))return holdShort('先建好适合这种动物的牧舍。')
+    if(kind!=='feed'&&book.livestock.length>=livestockCapacity(w)){
+      delete book.pendingFeed
+      return holdShort(`牧舍栏位已满（${book.livestock.length}/${livestockCapacity(w)} 只），先换点别的事做吧。`)
+    }
+    if(kind!=='feed'&&hungryLivestockCount(w)>0){
+      delete book.pendingFeed
+      return holdShort('牧场还有家畜饿着肚子，先喂饱它们再考虑添养。')
+    }
     if(kind==='feed'&&w.society.civic?.garden.fed===w.society.day)return holdShort('今天已经喂过了。')
     if(need>w.bag.fruit){
+      const homeBasin=basinAt(w.society,w.home)
+      const wildBerries=homeBasin?.reserves[3]??10
+      const hasMatureCrop=w.beds.some((_,i)=>mature(w,i))||(w.customPlots?.some(b=>customPlotMature(w,b,farmDuration(w,0)))??false)
+      if(wildBerries<2){
+        delete book.pendingFeed
+        if(hasMatureCrop)return executeAiOrder(w,m,{day:w.society.day,at:w.time,act:'farm',thought:'林间野果还没熟，先去菜园收些成熟的果蔬。'})
+        return holdShort('附近野果还没长熟，先换点别的事做。')
+      }
       const attempts=(book.pendingFeed?.attempts??0)+1
       if(attempts>3){
         delete book.pendingFeed
@@ -1457,12 +1476,14 @@ export function finishTravel(w:World,now:number,m:Mind,aiControlled=false){
 export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=false){
   if(w.intent&&(now<w.time||now-w.time>offlineLimit&&now>w.intent.until))delete w.intent
   const before=w.job,previousTime=w.time,previousDay=w.society.day
-  let eventChange=!w.events||!w.society.civic||!w.abyss||!w.civ
+  let eventChange=!w.events||!w.society.civic||!w.abyss||!w.civ||!w.tectonics
   initializeCivic(w)
   const abyssBefore=w.abyss?.history.length??0
   const abyssLastDay=w.abyss?.history[abyssBefore-1]?.day??-1
+  const tectLastDay=w.tectonics?.logs.length?w.tectonics.logs[w.tectonics.logs.length-1].day:-1
   ensureAbyss(w)
   ensureCiv(w)
+  ensureTectonics(w)
   w.events??=eventBook(w.stamp)
   if(!offline)finishTravel(w,now,m,aiControlled)
   const startBucket=Math.floor(w.time/civStep)
@@ -1552,6 +1573,13 @@ export function advance(w:World,now:number,m:Mind,offline=false,aiControlled=fal
       note(w,'深渊 · '+item.text,true)
       if(/离世|牧场防线.*摧毁|负伤/.test(item.text))w.feeling=Math.max(-15,w.feeling-3)
       else if(/收养|重返故土/.test(item.text))w.feeling=Math.min(15,w.feeling+2)
+    }
+  }
+  if(w.tectonics){
+    const freshGeo=w.tectonics.logs.filter(l=>l.day>tectLastDay).slice(-2)
+    for(const item of freshGeo){
+      note(w,'地质 · '+item.text,true)
+      if(item.magnitude>=7.5&&regionOf(item.p)===regionOf(location(w).from))w.feeling=Math.max(-15,w.feeling-1)
     }
   }
   let changed=progressSpaces(w)||eventChange||before!==w.job||w.society.day!==previousDay

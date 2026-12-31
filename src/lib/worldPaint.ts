@@ -34,6 +34,7 @@ import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth} from './worldA
 import {activeMount,companionPets,isAdultLivestock,type TamedAnimal} from './worldAnimals'
 import {dayLength as worldDayMs} from './worldCalendar'
 import {saplingStage,scarKinds,scarMap,type TerrainScar} from './worldTerrain'
+import {tectonicModMap,type TectonicMod} from './worldTectonics'
 import {detailZoom,projection,scaleFor,unit,worldWidth as width,worldHeight as height} from './worldCamera'
 export {scaleFor} from './worldCamera'
 
@@ -139,7 +140,44 @@ function wild(r:Brush,c:Cell,p:number,tone:string[],n:number){
     }
   }else tree(r,x,y,tone,n)
 }
-type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>;scars:Map<number,TerrainScar>}
+type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>;scars:Map<number,TerrainScar>;tectonics:Map<number,TectonicMod>}
+function drawTectonicFloor(r:Brush,p:number,mod:TectonicMod){
+  const [,kind,elevDelta,,intensity]=mod,u=xOf(p)*unit,v=Y(p)-12,cx=u+12,cy=v+12
+  if(kind==='lake'){
+    r(u,v,24,24,'#3c97b3')
+    oval(r,cx,cy+1,11,8,'#276f96')
+    oval(r,cx-1,cy,8,5,'#4fb6cf')
+    r(u+5,v+8,8,2,'#c8f7ff88')
+  }else if(kind==='rift'){
+    r(u,v,24,24,'#4d423c')
+    oval(r,cx,cy+1,10,6,'#241c1a')
+    r(u+4,v+10,16,3,'#140f0f')
+    r(u+3,v+7,18,2,'#7c6a5c')
+  }else if(kind==='fault'){
+    r(u+2,v+9,20,3,'#382e2a')
+    r(u+5,v+12,14,2,'#6b5a4d')
+    r(u+8,v+7,6,2,'#9b8572')
+  }else if(kind==='ash'){
+    r(u,v,24,24,'#5e5a5c78')
+    oval(r,cx,cy,9,6,'#7a757766')
+  }else if(kind==='lava'){
+    r(u,v,24,24,'#362120')
+    oval(r,cx,cy,10,7,'#a8321b')
+    oval(r,cx,cy,6,4,'#f06f24')
+    r(cx-3,cy-1,6,2,'#ffd15c')
+  }else if(kind==='ridge'||kind==='volcano'){
+    const h=Math.min(18,6+Math.max(0,elevDelta)*2+intensity*2)
+    oval(r,cx,cy+3,12,6,'#4b4a52aa')
+    r(u+2,v+14-h,20,h+6,'#676570')
+    r(u+5,v+10-h,14,h+6,'#86828b')
+    r(u+8,v+8-h,8,6,kind==='volcano'?'#423438':'#b8b4b8')
+    if(kind==='volcano'){
+      oval(r,cx,v+10-h,6,3,'#24171a')
+      oval(r,cx,v+10-h,4,2,'#e85a20')
+      r(cx-2,v+9-h,4,1,'#ffd56b')
+    }
+  }
+}
 function drawScarFloor(r:Brush,p:number,scar:TerrainScar,now:number){
   const [,kind,at,level]=scar,u=xOf(p)*unit,v=Y(p)-12,cx=u+12,cy=v+12
   if(kind===scarKinds.pit){
@@ -252,6 +290,8 @@ function ground(r:Brush,p:number,view:TerrainView){
   }
   const scar=view.scars.get(p)
   if(scar)drawScarFloor(r,p,scar,w.time)
+  const tect=view.tectonics.get(p)
+  if(tect)drawTectonicFloor(r,p,tect)
   if(!wet(kind))return
   r(u,v,24,24,tone[7])
   if(sea(x,y)){
@@ -424,7 +464,7 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
       const local=inside(x,y)
       const affected=local?eventRegion(tile(x,y)):inMarin(x,y)?eventRegion(marin):-1
       const damage=w.events?.habitat[affected]??0
-      if(damage&&n*100<damage&&cell.cover>.2&&cell.depth===0){
+      if(damage&&n*100<damage&&cell.cover>.2&&cell.depth===0&&!(local&&wet(terrain(w.seed,tile(x,y))))){
         if(local&&civilization(w.seed).layout.land.has(tile(x,y)))continue
         const u=x*unit+12,v=local?Y(tile(x,y)):y*unit+12
         oval(r,u,v,9,4,'#65453788')
@@ -447,6 +487,7 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
         drawScarObject(r,p,scar,w.time,terrainColors[season](p))
         continue
       }
+      if(view.tectonics.has(p))continue
       const patch=w.society.civic?.basins?.[affected]
       if(patch&&!cell.depth&&n<.29)forestFloor(r,p,patch,n,season)
       if(land.density>.015&&verge(r,w,p,season,n))continue
@@ -486,7 +527,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
   let detours=new Set<number>()
   const yards=new Set<number>()
   const r=brush(ctx)
-  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined,scars=new Map<number,TerrainScar>()
+  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined,scars=new Map<number,TerrainScar>(),tectonics=new Map<number,TectonicMod>()
   return (w:World,cam:Camera,left:number,top:number,t:number)=>{
     const size=scaleFor(ctx.canvas,cam.zoom)
     if(cam.zoom<detailZoom){
@@ -499,15 +540,23 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
       return
     }
     const scarKey=w.scars?.length?w.scars.reduce((acc,s)=>acc+s[1]+s[3]*10+(s[2]%997),w.scars.length*1000):0
-    const expKey=(w.customPlots?.length??0)*1000+(w.customBuilds?.length??0)
-    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey,expKey].join('/')
+    const tectKey=w.tectonics?.mods.length?w.tectonics.mods.reduce((acc,m)=>acc+(m[0]%997)+m[2]*7+m[4]*19,w.tectonics.mods.length*1000):0
+    const extraKey=w.society.counts.reduce((acc,c)=>acc+(c.city?.extra?.length??0),0)
+    const expKey=(w.customPlots?.length??0)*1000+(w.customBuilds?.length??0)+extraKey*17
+    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey,tectKey,expKey].join('/')
     if(key!==revision||cam.climate!==climate){
-      blocks.clear();revision=key;climate=cam.climate;scars=scarMap(w)
+      blocks.clear();revision=key;climate=cam.climate;scars=scarMap(w);tectonics=tectonicModMap(w)
       detours=new Set(Object.values(w.events?.routes??{}).flat())
       yards.clear()
       for(let i=0;i<w.beds.length;i++)yards.add(fields[i])
       for(const b of w.customPlots??[])yards.add(b.p)
       for(const b of w.customBuilds??[])for(const d of offsets)yards.add(b.p+d)
+      for(const c of w.society.counts){
+        for(const ex of c.city?.extra??[]){
+          detours.add(ex.p)
+          for(const d of offsets)yards.add(ex.p+d)
+        }
+      }
       for(const site of w.society.civic?.settlements??[]){
         for(const p of site.spur)detours.add(p)
         for(const lot of outpostLots(site)){
@@ -522,7 +571,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
     const endY=Math.ceil((top+ctx.canvas.height/size)/side)
     for(let by=Math.floor(top/side);by<endY;by++)for(let bx=Math.floor(left/side);bx<endX;bx++){
       const id=bx+','+by
-      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards,scars},bx,by)
+      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards,scars,tectonics},bx,by)
       blocks.delete(id);blocks.set(id,block)
       if(blocks.size>28)blocks.delete(blocks.keys().next().value!)
       ctx.drawImage(block,bx*side,by*side)
@@ -629,6 +678,16 @@ function settlement(r:Brush,w:World,i:number,t:number,ctx:Ctx){
   if(plan.quay!==undefined)waterfront(r,plan.quay,count.people,t)
   if(count.event==='洪水')for(let j=0;j<6;j++)
     oval(r,X(plan.square)+j*15-54,Y(plan.square)+30+Math.sin(j+t/1300)*6,27,6,'#69bdccad')
+  const aqi=w.civ?.towns[i]?.env?.aqi??0
+  if(aqi>=55){
+    const alpha=Math.min(0.26,(aqi-45)/200)
+    ctx.save()
+    ctx.fillStyle=`rgba(116,108,88,${alpha.toFixed(2)})`
+    ctx.beginPath()
+    ctx.arc(X(plan.square),Y(plan.square),190+plan.radius*42,0,Math.PI*2)
+    ctx.fill()
+    ctx.restore()
+  }
 }
 function marketPosition(plan:District,index:number){
   const span=2*plan.radius+1
@@ -640,7 +699,7 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   const walkers:ReturnType<typeof localTravelers>=[]
   const colors=new Map<number,string>()
   for(let i=0;i<map.towns.length;i++){
-    const inView=visible(map.towns[i].p)
+    const inView=visible(map.towns[i].p)||!!w.society.counts[i].city?.extra?.some(e=>visible(e.p))
     if(!inView&&!fieldDay(w.society,i)&&!w.society.civic?.lines.some(l=>l.foot&&l.from===i))continue
     if(inView)settlement(r,w,i,t,ctx)
     const locals=localTravelers(w,i).filter(a=>inView||visible(a.p))

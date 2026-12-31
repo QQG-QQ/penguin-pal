@@ -95,62 +95,458 @@ function cottage({r,variant,level}:Front,h:number){
 }
 function eraStructure(f:Front,era:number){
   const {r,kind,level,night,t,variant}=f
+  // Era 0: distinct micro/small primitive structures matching each building name
   if(era===0){
-    const h=19+level*6
-    r(-22,-h,44,h+2,ink);r(-20,-h,40,h,'#a37b52')
-    for(let x=-18;x<=16;x+=11)r(x,-h,3,h,'#6b472b')
-    for(let j=0;j<6;j++){
-      const w=26-j*4
-      r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,j%2?'#c79a4c':'#dfb862')
+    switch(kind){
+      case '茅草屋':{
+        const h=16+level*3
+        r(-16,-h,32,h+2,ink);r(-14,-h,28,h,'#a37b52')
+        for(let j=0;j<5;j++){const w=20-j*3;r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,j%2?'#c79a4c':'#e3bd68')}
+        r(-4,-11,8,12,ink);r(-3,-10,6,10,'#4a3223')
+        return true
+      }
+      case '木棚':{
+        for(const x of [-15,12])r(x,-20,3,22,'#6b472b')
+        r(-18,-23,36,5,ink);r(-17,-22,34,3,'#b67d46')
+        for(let j=0;j<3;j++)r(-11+j*8,-8,7,8,'#8c5832')
+        return true
+      }
+      case '石器棚':{
+        for(const x of [-15,12])r(x,-19,4,21,'#6d6a6e')
+        r(-18,-22,36,5,ink);r(-17,-21,34,3,'#9e9384')
+        r(-9,-9,10,9,'#7e828c');r(-7,-11,6,4,'#c7c3b8');r(4,-7,7,7,'#5c606b')
+        return true
+      }
+      case '篝火作坊':{
+        for(const x of [-18,14])r(x,-20,3,22,'#6b472b')
+        r(-20,-22,40,4,'#a86d3f')
+        for(const dx of [-7,0,7])r(dx-2,-4,5,5,'#6b6669')
+        const fl=Math.round(Math.sin(t/120)*2)
+        r(-4,-13-fl,8,10+fl,'#e85a24');r(-2,-11-fl,4,7+fl,'#ffd55c')
+        r(8,-12,8,12,'#855332');r(9,-15,6,3,'#b8b0a6')
+        return true
+      }
+      case '土窖':{
+        for(let j=0;j<5;j++){const w=19-j*3;r(-w,-4-j*3,w*2,4,j>2?'#698f46':'#7b5f42')}
+        r(-6,-11,12,12,ink);r(-5,-10,10,10,'#5d3b27');r(-2,-6,4,2,'#d4a65a')
+        return true
+      }
+      case '巫医草棚':{
+        r(-15,-18,30,20,ink);r(-13,-17,26,18,'#947858')
+        for(let j=0;j<5;j++){const w=19-j*3;r(-w,-18-j*3,w*2,4,'#4d7845')}
+        r(-4,-11,8,12,'#3c2b22')
+        r(15,-27,3,29,'#6d4429');r(12,-25,9,3,'#df5c40');r(13,-20,7,3,'#52c4a8')
+        r(-12,-14,4,7,'#5da84e');r(8,-14,4,7,'#b55d96')
+        return true
+      }
+      case '木栅哨岗':{
+        for(let x=-18;x<=16;x+=5){r(x,-14,4,16,'#6e472b');r(x+1,-16,2,3,'#a97648')}
+        r(-7,-32,14,20,ink);r(-6,-31,12,18,'#9e6a3d')
+        r(-10,-34,20,4,'#6d4429');r(-2,-38,4,5,'#ff9438')
+        return true
+      }
+      case '木笼拘留营':{
+        r(-18,-18,36,20,ink);r(-16,-16,32,16,'#4d3b2f')
+        for(let x=-14;x<=14;x+=4)r(x,-17,2,18,'#a37648')
+        r(-19,-20,38,4,'#6e472b');r(-3,-9,6,5,'#7f8c96')
+        return true
+      }
+      default:return false
     }
-    r(-5,-14,10,15,ink);r(-4,-13,8,13,'#4a3223')
-    return true
   }
-  if(era===3&&/红砖公寓|机械厂|化肥厂|食品加工厂|兵工厂|炼油厂|发电站|重工冶炼厂/.test(kind)){
-    const h=34+level*14,industrial=!/公寓/.test(kind)
-    r(-27,-h,54,h+2,ink);r(-25,-h,50,h,industrial?'#7f5951':'#a35143')
-    for(let y=12;y<h;y+=12)for(let x=-20;x<=14;x+=11){
-      r(x,-y,7,8,ink);r(x+1,-y+1,5,6,night&&(x+y+variant)%3?'#ffcf68':'#6e8f9e')
+  // Era 1 & Era 2 bespoke models matching building names & size tiers
+  if(era===1||era===2){
+    switch(kind){
+      case '砖木民居':{
+        const h=24+level*10
+        r(-23,-h,46,h+2,ink);r(-21,-h,42,h,'#efe4cc')
+        for(const x of [-21,-7,7,18])r(x,-h,3,h,'#6d4834')
+        r(-21,-Math.floor(h/2),42,2,'#6d4834')
+        for(let j=0;j<5;j++){const w=26-j*3;r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,'#506470')}
+        r(-5,-14,10,15,ink);r(-4,-13,8,13,'#8a4e32')
+        for(const x of [-16,9])r(x,-14,6,8,night?'#ffd26c':'#6999a4')
+        return true
+      }
+      case '铁匠铺':{
+        r(-24,-24,48,26,ink);r(-22,-23,44,24,'#7a6b65')
+        r(11,-42,9,22,ink);r(12,-41,7,20,'#5c4340')
+        const s=(t/105)%14;r(13+s*0.2,-46-s,6,5,'#5e596099')
+        for(let j=0;j<4;j++){const w=27-j*3;r(-w,-24-j*3,w*2,4,'#454b54')}
+        r(-16,-15,15,16,ink);r(-14,-13,11,13,'#c94022');r(-12,-9,7,7,'#ffbe42')
+        r(4,-9,12,5,'#3f4652');r(6,-4,8,5,'#5c6370')
+        return true
+      }
+      case '集市':{
+        for(const [dx,col] of [[-19,'#d4523a'],[1,'#3e8699']] as const){
+          for(const p of [dx,dx+16])r(p,-22,3,24,'#7b4d31')
+          r(dx-2,-26,22,7,ink)
+          for(let j=0;j<5;j++)r(dx-1+j*4,-25,4,5,j%2?cream:col)
+          r(dx,-9,19,10,'#9e613b')
+          for(let j=0;j<4;j++)r(dx+2+j*4,-12,3,4,j%2?'#f29b42':'#7fb352')
+        }
+        return true
+      }
+      case '私塾':{
+        r(-24,-24,48,26,ink);r(-22,-23,44,24,'#ede3cb')
+        for(let j=0;j<5;j++){const w=28-j*3;r(-w,-24-j*3,w*2,4,ink);r(-w+1,-24-j*3,w*2-2,2,'#3c5664')}
+        r(-8,-23,16,6,'#5b3228');r(-6,-21,12,2,'#ffd87a')
+        r(-6,-14,12,15,ink);r(-5,-13,10,13,'#7a442d')
+        for(const x of [-18,11])r(x,-15,7,8,night?'#ffd26c':'#78a9b5')
+        return true
+      }
+      case '石砌监牢':case '砖石监牢':{
+        const big=kind==='砖石监牢',w=big?27:22,h=big?28:22
+        r(-w,-h,w*2,h+2,ink);r(-w+2,-h+2,w*2-4,h-2,big?'#6e6a73':'#7f858c')
+        for(let x=-w;x<w-2;x+=8)r(x,-h-4,6,5,'#555a63')
+        for(const wx of [-12,6]){
+          r(wx,-h+8,7,8,ink);r(wx+2,-h+8,1,8,'#b5bcc4');r(wx+4,-h+8,1,8,'#b5bcc4')
+        }
+        r(-6,-13,12,14,ink);r(-5,-12,10,12,'#3d434d')
+        for(let x=-4;x<=4;x+=3)r(x,-12,1,12,'#9aa3ad')
+        return true
+      }
+      case '砖瓦联排楼':{
+        const h=32+level*11
+        r(-29,-h,58,h+2,ink);r(-27,-h,54,h,'#c67a5c')
+        r(-1,-h,2,h,'#6b3b30')
+        for(let j=0;j<5;j++){const w=32-j*3;r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,'#5b3f44')}
+        for(let y=16;y<h;y+=14)for(const x of [-22,-11,4,15]){
+          r(x,-y,7,9,ink);r(x+1,-y+1,5,7,night&&(x+y+variant)%3?'#ffd26c':'#6c9eab')
+        }
+        for(const dx of [-15,10]){r(dx,-12,8,13,ink);r(dx+1,-11,6,11,'#6d3f2b')}
+        return true
+      }
+      case '砖窑':{
+        r(-24,-22,48,24,ink);r(-22,-21,44,22,'#a64f3a')
+        r(-8,-44,14,24,ink);r(-6,-43,10,22,'#873c2d')
+        const s=(t/100)%16;r(-4+s*0.2,-48-s,6,5,'#645b6188')
+        r(-7,-13,14,14,ink);r(-5,-11,10,11,'#e85a24');r(-3,-8,6,6,'#ffd55c')
+        for(let j=0;j<3;j++)r(14,-6-j*4,10,3,'#c45d42')
+        return true
+      }
+      case '火药工坊':{
+        r(-26,-26,52,28,ink);r(-24,-25,48,26,'#676870')
+        r(-28,-29,56,5,'#454952')
+        r(16,-40,2,14,ink);r(18,-40,10,6,'#d93b2e')
+        r(-8,-16,16,17,ink);r(-6,-14,12,14,'#3c3e45')
+        for(const bx of [-21,12]){r(bx,-9,8,10,'#7d4a2d');r(bx,-6,8,2,'#2a2a2e')}
+        return true
+      }
+      case '商行':{
+        const h=34+level*9
+        r(-29,-h,58,h+2,ink);r(-27,-h,54,h,'#e6c387')
+        r(-31,-h-4,62,6,ink);r(-29,-h-3,58,4,'#3c6778')
+        r(-15,-h-10,30,8,'#7c352c');r(-11,-h-7,22,2,'#ffd86b')
+        for(let y=18;y<h;y+=14)for(const x of [-21,-9,5,17]){
+          r(x,-y,7,9,ink);r(x+1,-y+1,5,7,night?'#ffd26c':'#6999a4')
+        }
+        r(-10,-16,20,17,ink);r(-8,-14,16,14,'#7a462f')
+        return true
+      }
+      case '书院':{
+        const h=34+level*9
+        r(-30,-h,60,h+2,ink);r(-28,-h,56,h,'#efe4cc')
+        for(let j=0;j<5;j++){const w=34-j*3;r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,'#2f5b61')}
+        r(-11,-h+4,22,6,'#522e24');r(-8,-h+6,16,2,'#ffd86b')
+        for(const x of [-22,-11,6,17])r(x,-20,7,10,night?'#ffd26c':'#6fa6b0')
+        r(-7,-15,14,16,ink);r(-6,-14,12,14,'#703e28')
+        return true
+      }
+      case '兵营':{
+        const h=28+level*7
+        r(-30,-h,60,h+2,ink);r(-28,-h,56,h,'#7b787d')
+        for(let x=-30;x<=24;x+=10)r(x,-h-5,7,6,'#56545c')
+        r(-2,-h-22,2,18,ink);r(0,-h-21,14,8,'#c93830');r(3,-h-19,4,4,'#ffd86b')
+        r(-10,-17,20,18,ink);r(-8,-15,16,15,'#4c362c')
+        for(const sx of [-22,15]){r(sx,-16,6,9,ink);r(sx+1,-15,4,7,night?'#ffbe55':'#515a66')}
+        return true
+      }
+      default:return false
     }
-    if(industrial){
-      for(let x=-24;x<20;x+=16){r(x,-h-8,14,8,'#4f5b66');r(x,-h-10,10,3,'#88b5c4')}
-      r(14,-h-26,7,28,'#544042');r(14,-h-20,7,3,cream)
-      const s=(t/105)%16;r(15+s*0.2,-h-30-s,6,5,'#57535c88')
-    }else{
-      r(-27,-h-4,54,5,'#56626e');r(-25,-h-3,50,2,stone)
-    }
-    return true
   }
-  if(era===4&&/现代高层|自动化工厂|电子晶圆厂|冷链物流|科研中心|无人机港|智能温室群|光伏电站阵|精密合金厂/.test(kind)){
-    const h=44+level*16
-    r(-25,-h,50,h+2,ink);r(-23,-h,46,h,'#51738f')
-    for(let y=10;y<h-4;y+=10)for(let x=-19;x<=13;x+=10){
-      r(x,-y,7,7,night&&(x+y+variant)%2?'#9ef2ff':'#7cc2db')
-      r(x,-y,7,2,'#d9f7ff')
+  // Era 3: distinct industrial buildings with larger factory proportions
+  if(era===3){
+    const h=38+level*12
+    switch(kind){
+      case '红砖公寓':{
+        r(-30,-h,60,h+2,ink);r(-28,-h,56,h,'#a84f40')
+        r(-31,-h-4,62,5,'#4e5863')
+        for(let y=12;y<h-2;y+=12)for(const x of [-22,-11,2,13]){
+          r(x,-y,8,8,ink);r(x+1,-y+1,6,6,night&&(x+y+variant)%3?'#ffcf68':'#6e8f9e')
+          r(x-1,-y+8,10,2,'#3c444d')
+        }
+        r(-7,-14,14,15,ink);r(-6,-13,12,13,'#5c352d')
+        return true
+      }
+      case '红砖监狱':{
+        r(-32,-26,64,28,ink);r(-30,-25,60,26,'#9c4a3e')
+        r(-32,-28,64,3,'#b8c2cc')
+        r(18,-44,12,46,ink);r(20,-42,8,42,'#6a737d')
+        r(21,-40,6,6,night?'#ffeb8a':'#4e5a66')
+        for(const wx of [-22,-10,2]){r(wx,-18,7,8,ink);r(wx+3,-18,1,8,'#c0c8d0')}
+        r(-8,-12,14,13,ink);r(-6,-11,10,11,'#3a3e47')
+        return true
+      }
+      case '机械厂':{
+        r(-33,-32,66,34,ink);r(-31,-31,62,32,'#825951')
+        for(let x=-31;x<24;x+=18){r(x,-40,16,9,'#4b5661');r(x+2,-41,11,3,'#92c4d4')}
+        r(22,-54,7,26,'#544042');r(22,-47,7,3,cream)
+        const s=(t/105)%16;r(23+s*0.2,-58-s,6,5,'#57535c88')
+        r(-10,-24,14,14,'#3c4652');r(-7,-21,8,8,'#d6a952');r(-5,-19,4,4,'#3c4652')
+        r(-25,-14,12,15,ink);r(10,-16,16,17,'#47535e')
+        return true
+      }
+      case '重工冶炼厂':{
+        r(-34,-34,68,36,ink);r(-32,-33,64,34,'#59535a')
+        for(const cx of [-22,18]){
+          r(cx,-60,9,30,ink);r(cx+1,-59,7,28,'#6d3d35');r(cx+1,-52,7,3,cream)
+          const s=(t/95+cx)%18;r(cx+1+s*0.2,-64-s,7,5,'#4c464f99')
+        }
+        r(-12,-46,24,46,'#424854');r(-8,-16,16,15,'#d94624');r(-5,-12,10,9,'#ffd252')
+        return true
+      }
+      case '化肥厂':{
+        r(-32,-28,42,30,ink);r(-30,-27,38,28,'#7c8a85')
+        for(const tx of [12,24]){r(tx,-40,10,42,ink);r(tx+1,-39,8,40,'#b5c2bd');r(tx+1,-32,8,3,'#5c9e64')}
+        r(-14,-34,28,3,'#55626b');r(-22,-46,6,20,'#5d5052')
+        r(-24,-14,14,15,'#3f4b4a')
+        return true
+      }
+      case '食品加工厂':{
+        r(-32,-30,44,32,ink);r(-30,-29,40,30,'#d4a66a')
+        r(14,-44,18,46,ink);r(16,-43,14,44,'#d9d2c1');r(16,-35,14,3,'#588a4f')
+        r(-26,-22,32,7,'#5c7885');r(-24,-11,26,12,'#4d3b2d')
+        return true
+      }
+      case '炼油厂':{
+        r(-32,-24,38,26,ink);r(-30,-23,34,24,'#606873')
+        r(-14,-52,10,32,ink);r(-12,-51,6,30,'#9faab5')
+        r(10,-28,22,28,ink);r(12,-26,18,24,'#cfd6dc');r(12,-17,18,3,'#d95f36')
+        r(24,-54,4,30,'#454b54');r(23,-58,6,5,'#ff8a2b')
+        return true
+      }
+      case '发电站':{
+        r(-32,-32,44,34,ink);r(-30,-31,40,32,'#6c7682')
+        r(-24,-22,28,10,night?'#ffd26c':'#78a7b8')
+        r(-6,-20,12,12,'#f2c14e')
+        for(const d of [-1,1])for(let i=0;i<10;i++)r(22+d*i*0.9,-48+i*4,3,5,'#4b5766')
+        r(13,-42,18,3,'#3c4754');r(13,-32,18,3,'#3c4754')
+        return true
+      }
+      case '兵工厂':{
+        r(-34,-34,68,36,ink);r(-32,-33,64,34,'#4f5761')
+        r(-34,-37,68,5,'#353b42')
+        r(-9,-28,18,16,'#7a312c');r(-5,-25,10,10,'#d9b154')
+        for(const x of [-26,16])r(x,-22,9,10,night?'#ffcf68':'#6e8394')
+        r(-12,-12,24,13,ink);r(-10,-11,20,11,'#2c3138')
+        return true
+      }
+      default:return false
     }
-    r(-24,-h-4,48,5,'#374c5e');r(-16,-h-9,14,5,'#235a9c');r(12,-h-22,2,18,slate);r(11,-h-24,4,3,night?'#ff5252':'#7af0ff')
-    return true
   }
-  if(era===5&&/生态塔楼|机甲工坊|垂直农塔|医疗舱中心|量子实验室|聚变电站|晶核反应堆|纳米制造厂|细胞蛋白工厂/.test(kind)){
-    const h=52+level*16
-    r(-23,-h,46,h+2,'#36495c');r(-21,-h+2,42,h-2,'#e3f1f8')
-    for(let y=12;y<h-4;y+=12){
-      r(-17,-y,34,4,'#60d9f0')
-      r(-19,-y+4,5,5,'#57b85e');r(14,-y+4,5,5,'#57b85e')
+  // Era 4: distinct modern buildings (60-76px wide, high-contrast functional silhouettes)
+  if(era===4){
+    const h=48+level*15
+    switch(kind){
+      case '现代高层':{
+        r(-28,-h,56,h+2,ink);r(-26,-h,52,h,'#4d7394')
+        for(let y=10;y<h-4;y+=10)for(let x=-21;x<=15;x+=10){
+          r(x,-y,7,7,night&&(x+y+variant)%2?'#9ef2ff':'#7cc2db')
+          r(x,-y,7,2,'#dcf8ff')
+        }
+        r(-26,-h-4,52,5,'#354b5e');r(14,-h-22,2,18,slate);r(13,-h-24,4,3,night?'#ff5252':'#7af0ff')
+        return true
+      }
+      case '现代矫正中心':{
+        r(-34,-32,68,34,ink);r(-32,-31,64,32,'#9aa7b3')
+        for(let x=-26;x<=20;x+=11)r(x,-22,7,8,night?'#9feaff':'#4c697d')
+        r(-34,-35,68,3,'#58e0ff');r(20,-48,10,16,'#627280');r(22,-51,6,4,'#ff5447')
+        return true
+      }
+      case '光伏电站阵':{
+        r(-36,-10,72,12,'#53606b')
+        for(let row=0;row<2;row++)for(let col=-32;col<=16;col+=16){
+          const py=-26+row*12
+          r(col,py,14,10,ink);r(col+1,py+1,12,8,'#1d559c')
+          r(col+2,py+2,10,2,night?'#3d6ea8':'#8ce6ff');r(col+6,py+1,1,8,'#8ce6ff88')
+        }
+        r(24,-24,12,24,ink);r(25,-23,10,22,'#d5e3ed');r(27,-19,6,4,'#48e08a')
+        return true
+      }
+      case '智能温室群':{
+        for(const dx of [-32,2]){
+          r(dx,-28,30,30,ink);r(dx+2,-26,26,26,'#9ee4ed')
+          r(dx+4,-32,22,6,'#c9f7ff');r(dx+8,-35,14,4,'#e8ffff')
+          for(let y=-20;y<=-6;y+=7){r(dx+4,y,22,4,'#52b858');r(dx+4,y-2,22,2,'#8be878')}
+        }
+        return true
+      }
+      case '无人机港':{
+        r(-36,-16,72,18,ink);r(-34,-15,68,16,'#4d5d6e')
+        r(-28,-12,38,10,'#32404f')
+        r(-18,-11,4,8,'#ffd866');r(-6,-11,4,8,'#ffd866');r(-14,-8,8,2,'#ffd866')
+        r(14,-40,18,40,ink);r(16,-38,14,36,'#d8e7f2');r(18,-34,10,8,'#60d8f0')
+        const hover=Math.round(Math.sin(t/180)*3)
+        r(-16,-24+hover,14,3,'#25303b');r(-19,-26+hover,6,2,'#7cf0ff');r(-5,-26+hover,6,2,'#7cf0ff')
+        return true
+      }
+      case '科研中心':{
+        r(-34,-34,68,36,ink);r(-32,-33,64,34,'#dde9f2')
+        for(let j=0;j<5;j++){const w=22-j*3;r(-w-8,-34-j*3,w*2,4,'#8ecbe0')}
+        r(16,-54,3,22,slate);r(10,-52,15,4,'#b8d8e8');r(16,-56,4,3,'#58e0ff')
+        for(let x=-26;x<=20;x+=12)r(x,-22,8,10,night?'#9ef2ff':'#5c9eb8')
+        return true
+      }
+      case '冷链物流':{
+        r(-36,-30,72,32,ink);r(-34,-29,68,30,'#dfeef5')
+        r(-34,-29,68,6,'#3f8ec4')
+        for(const dx of [-26,-4,18]){r(dx,-18,16,19,'#314354');r(dx+2,-16,12,4,'#9feaff')}
+        r(-20,-36,16,7,'#78c8e8');r(6,-36,16,7,'#78c8e8')
+        return true
+      }
+      case '电子晶圆厂':{
+        r(-36,-34,72,36,ink);r(-34,-33,68,34,'#cfe3f0')
+        r(-34,-24,68,4,'#2b78c4')
+        r(-12,-28,24,18,'#1c324a');r(-8,-24,16,10,'#4be3c2');r(-4,-21,8,4,'#ffd866')
+        for(let x=-28;x<=22;x+=10)r(x,-39,6,6,'#7c93a6')
+        return true
+      }
+      case '自动化工厂':case '精密合金厂':{
+        const alloy=kind==='精密合金厂'
+        r(-36,-34,72,36,ink);r(-34,-33,68,34,alloy?'#6c7a87':'#7c92a6')
+        for(let x=-32;x<=18;x+=18){r(x,-42,16,9,'#3c4e5e');r(x+2,-43,12,3,'#78e4ff')}
+        r(-26,-16,52,5,alloy?'#ff9848':'#5ee6b5')
+        r(-10,-12,20,13,'#2f3c47')
+        return true
+      }
+      default:return false
     }
-    r(-18,-h-7,36,8,'#b8d8e8');r(-10,-h-13,20,6,'#73f2ff')
-    return true
   }
-  if(era===6&&/穹顶社区|自主机械工厂|轨道发射港|行星防卫中枢|反物质能源核|轨道船坞|生态补给库|行星医疗中枢/.test(kind)){
-    const h=46+level*14
-    r(-26,-h,52,h+2,'#2c3b52');r(-24,-h+2,48,h-2,'#d8ebfa')
-    for(let j=0;j<5;j++){
-      const w=26-j*4
-      r(-w,-h-j*4,w*2,4,j%2?'#78ecff':'#c4f6ff')
+  // Era 5: near-future mega structures (64-82px wide)
+  if(era===5){
+    const h=56+level*15
+    switch(kind){
+      case '生态塔楼':{
+        r(-30,-h,60,h+2,'#34495c');r(-28,-h+2,56,h-2,'#e5f4fa')
+        for(let y=12;y<h-6;y+=14){
+          r(-24,-y,48,4,'#5cd8f0')
+          r(-26,-y+4,8,6,'#4cb859');r(18,-y+4,8,6,'#4cb859')
+        }
+        r(-20,-h-8,40,9,'#63c76b');r(-12,-h-14,24,7,'#9beeff')
+        return true
+      }
+      case '垂直农塔':{
+        r(-26,-h-6,52,h+8,'#304b5e');r(-24,-h-4,48,h+4,'#9fe0f0')
+        for(let y=10;y<h;y+=10){
+          r(-21,-y,42,4,'#47cc64');r(-21,-y-2,42,2,'#f28cff')
+        }
+        r(-16,-h-12,32,8,'#d6f6ff')
+        return true
+      }
+      case '聚变电站':case '晶核反应堆':{
+        const crystal=kind==='晶核反应堆',glow=crystal?'#c47aff':'#5ceeff'
+        r(-38,-28,76,30,ink);r(-36,-27,72,28,'#d2e4f0')
+        r(-22,-44,44,20,'#5d7a94')
+        const pulse=Math.round(Math.sin(t/220)*2)
+        r(-14-pulse,-40-pulse,28+pulse*2,12+pulse*2,glow)
+        r(-8,-37,16,6,'#ffffff')
+        if(crystal){r(-6,-56,12,14,'#a05ce6');r(-3,-60,6,8,'#e5b8ff')}
+        return true
+      }
+      case '机甲工坊':{
+        r(-38,-44,76,46,ink);r(-36,-43,72,44,'#526478')
+        r(-22,-36,44,36,'#232f3d')
+        r(-10,-32,20,10,'#9ab8cc');r(-14,-22,28,12,'#7898b0');r(-12,-10,8,10,'#5c7890');r(4,-10,8,10,'#5c7890')
+        r(-6,-29,12,3,'#5ef2ff')
+        r(-36,-48,72,5,'#d99b38')
+        return true
+      }
+      case '医疗舱中心':{
+        r(-34,-42,68,44,ink);r(-32,-41,64,42,'#edf7fc')
+        r(-6,-36,12,24,'#38c9b8');r(-12,-30,24,12,'#38c9b8')
+        for(const x of [-26,18])r(x,-18,8,14,'#7ee8f7')
+        r(-18,-48,36,7,'#b5e8f2')
+        return true
+      }
+      case '量子实验室':{
+        r(-34,-34,68,36,ink);r(-32,-33,64,34,'#d9e9f5')
+        for(let j=0;j<5;j++){const w=22-j*3;r(-w,-36-j*4,w*2,5,j%2?'#5ceeff':'#b8f4ff')}
+        r(-4,-60,8,24,'#60e0ffaa');r(-8,-46,16,4,'#ff82ef')
+        return true
+      }
+      case '隔离矫正塔':{
+        r(-24,-54,48,56,ink);r(-22,-53,44,54,'#5b6c7d')
+        for(let y=14;y<50;y+=12)r(-16,-y,32,4,'#8aa2b8')
+        r(-26,-44,52,3,'#ff5252');r(-26,-24,52,3,'#5ceeff')
+        return true
+      }
+      case '纳米制造厂':case '细胞蛋白工厂':{
+        const bio=kind==='细胞蛋白工厂'
+        r(-36,-36,72,38,ink);r(-34,-35,68,36,'#dcebf5')
+        for(let x=-26;x<=18;x+=14){
+          r(x,-30,10,24,'#31485c');r(x+2,-28,6,20,bio?'#4ee6a8':'#8a7dff')
+        }
+        return true
+      }
+      default:return false
     }
-    r(-22,-h+10,44,3,'#78ecff');r(-22,-h+26,44,3,'#ff82ef')
-    r(-2,-h-34,4,22,'#8df2ff')
-    return true
+  }
+  // Era 6: interstellar mega structures (70-88px wide)
+  if(era===6){
+    switch(kind){
+      case '穹顶社区':{
+        r(-40,-20,80,22,'#2c3b52')
+        for(let j=0;j<10;j++){const w=40-j*3;r(-w,-20-j*4,w*2,5,j%2?'#88efff':'#ccf8ff')}
+        for(let x=-26;x<=20;x+=12){r(x,-22,8,14,'#e3f6ff');r(x+2,-19,4,6,'#59d478')}
+        r(-36,-10,72,3,'#78ecff')
+        return true
+      }
+      case '轨道发射港':{
+        r(-40,-16,80,18,'#2c3b52');r(-38,-15,76,15,'#5e768f')
+        for(let y=16;y<76;y+=10)r(-26,-y,10,8,'#8da6bf')
+        r(-4,-74,16,60,'#eff8ff');r(0,-86,8,14,'#78ecff');r(-10,-26,6,14,'#d9543f');r(12,-26,6,14,'#d9543f')
+        r(-2,-14,12,6,'#ffae42')
+        return true
+      }
+      case '轨道船坞':{
+        r(-42,-18,84,20,'#2c3b52');r(-40,-44,8,44,'#6d88a3');r(32,-44,8,44,'#6d88a3')
+        r(-40,-48,80,6,'#8fb3cf')
+        r(-26,-32,52,14,'#e6f4ff');r(-32,-28,10,6,'#78ecff');r(22,-28,10,6,'#ff82ef')
+        return true
+      }
+      case '反物质能源核':{
+        r(-38,-22,76,24,'#263447');r(-34,-20,68,20,'#cedfed')
+        r(-30,-42,60,4,'#78ecff');r(-22,-54,44,4,'#ff82ef')
+        r(-8,-46,16,16,'#ff66e6');r(-4,-42,8,8,'#ffffff')
+        r(-3,-74,6,30,'#ff82ef88')
+        return true
+      }
+      case '行星防卫中枢':{
+        r(-40,-34,80,36,'#28374a');r(-38,-33,76,34,'#5d738a')
+        r(-22,-48,44,18,'#9cb7cf');r(-4,-68,8,24,'#d4ecff');r(-18,-56,36,4,'#78ecff')
+        r(-36,-16,72,4,'#ff7466')
+        return true
+      }
+      case '行星医疗中枢':{
+        r(-38,-40,76,42,'#2c3f54');r(-36,-39,72,40,'#edf9ff')
+        for(let j=0;j<5;j++){const w=28-j*4;r(-w,-40-j*3,w*2,4,'#a8f0ff')}
+        r(-5,-34,10,24,'#2ee6b8');r(-12,-27,24,10,'#2ee6b8')
+        return true
+      }
+      case '自主机械工厂':case '生态补给库':{
+        const eco=kind==='生态补给库'
+        r(-38,-36,76,38,'#2c3b52');r(-36,-35,72,36,'#d8ebfa')
+        r(-32,-26,64,5,eco?'#5ce693':'#78ecff');r(-32,-14,64,5,eco?'#78ecff':'#ff82ef')
+        for(const x of [-24,0,24])r(x-6,-44,12,10,'#8fb5d4')
+        return true
+      }
+      case '力场拘留塔':{
+        r(-28,-56,56,58,'#1d2736');r(-24,-54,48,54,'#3c4e66')
+        r(-32,-58,64,3,'#78ecff');r(-32,-38,64,3,'#ff5e78');r(-32,-18,64,3,'#78ecff')
+        return true
+      }
+      default:return false
+    }
   }
   return false
 }
@@ -321,7 +717,7 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     if(hp===0&&level>0){drawTownRuin(r,x,y+11,0,view.t);continue}
     const draw:Brush=(u,v,w,h,c)=>r(x+u,y+v,w,h,c)
     const variant=Math.floor(noise(p,19)*16)
-    const closed=!!region&&index>=city.levels.length-region.vacant&&level>0
+    const closed=!!region&&index<plan.parcels.length&&index>=city.levels.length-region.vacant&&level>0
     const night=view.night&&!closed&&region?.upkeep?.power!==false
     const t=closed||kind==='装配厂'&&region?.order!==3?0:view.t
     const front={r:draw,kind,level,variant,night,t}

@@ -16,6 +16,8 @@ import {cityLots,companyKind,develop,facility,initialCity,kindMatches,service,va
 import {migrate,profile,startRegistry,validRegistry,vitalDay,type Registry} from './worldPopulation'
 import {abyssDay,ensureAbyss} from './worldAbyss'
 import {ensureCiv,stepCivDay} from './worldCivSim'
+import {ensureTectonics,stepTectonicsDay} from './worldTectonics'
+import {stepRanchDay} from './worldAnimals'
 import type {World} from './companionWorld'
 
 export type Society={
@@ -23,7 +25,7 @@ export type Society={
   day:number;counts:Census[];homes:number[];moving:{id:number;to:number}|null
   bonds:number[];history:{day:number;text:string}[];protectedDays:number;traded:number
 }
-type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'|'clock'>&Partial<Pick<World,'friends'|'stamp'|'home'|'abyss'|'civ'|'bag'|'built'|'customBuilds'|'customPlots'|'landmarkMods'>>
+type SocietyWorld=Pick<World,'seed'|'time'|'society'|'events'|'weather'|'clock'>&Partial<Pick<World,'friends'|'stamp'|'home'|'abyss'|'civ'|'tectonics'|'scars'|'bag'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'animals'>>
 type RoadStop=[tile:number,from:number,until:number]
 export type Attendance={
   day:number;hour:number;sky:number;roads:RoadStop[];trails:number[];rest:number[]
@@ -148,7 +150,7 @@ function exchange(map:Network,s:Society,book?:EventBook){
   return map.towns[from].name+'有'+moved+'人迁往'+map.towns[to].name+
     (s.moving?'，包括'+profile(s,s.moving.id).name:'')
 }
-function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather'],home?:number,abyss?:World['abyss'],host?:Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'civ'|'time'|'bag'|'society'|'abyss'>){
+function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weather?:World['weather'],home?:number,abyss?:World['abyss'],host?:Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'civ'|'tectonics'|'scars'|'time'|'bag'|'society'|'abyss'|'animals'>){
   const returning=overnight(map,s,book)
   if(s.moving&&s.civic){
     const key=s.registry!.rows[s.moving.id][0]
@@ -180,6 +182,11 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weat
   if(s.civic)civilDay(map,s,book,weather)
   if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host)
   if(host?.civ)stepCivDay(map,s,abyss,host,census)
+  if(host)stepTectonicsDay(map,s,abyss,host.civ,host)
+  if(host?.animals){
+    const season=Math.floor(((new Date(s.day*dayLength).getUTCMonth()+10)%12)/3)
+    stepRanchDay(host,s.day*dayLength,season)
+  }
   if(s.civic?.attendance)attendance({seed:map.seed,society:s,time:s.day*dayLength,weather}).returning=returning
   const migration=s.civic?'':exchange(map,s,book)
   if(migration)notes.unshift(migration)
@@ -204,10 +211,13 @@ export function progressSociety(w:SocietyWorld,at:number){
   const map=civilization(w.seed)
   initializeTowns(s,map)
   const abyss=w.home!==undefined?ensureAbyss(w as Pick<World,'seed'|'society'|'home'|'abyss'>):w.abyss
-  if(w.home!==undefined)ensureCiv(w as Pick<World,'seed'|'society'|'abyss'|'civ'>)
+  if(w.home!==undefined){
+    ensureCiv(w as Pick<World,'seed'|'society'|'abyss'|'civ'>)
+    ensureTectonics(w as Pick<World,'seed'|'society'|'tectonics'>)
+  }
   const live=w.clock&&w.weather?calendar({...w,time:at}).weather:undefined
   const weather=w.clock?live&&{...live,at}:w.weather
-  const host=w.home!==undefined&&w.built?w as Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'civ'|'time'|'bag'|'society'|'abyss'>:undefined
+  const host=w.home!==undefined&&w.built?w as Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'civ'|'tectonics'|'scars'|'time'|'bag'|'society'|'abyss'|'animals'>:undefined
   while(s.day<day)advanceDay(map,s,w.friends,w.events,weather,w.home,abyss,host)
   return true
 }

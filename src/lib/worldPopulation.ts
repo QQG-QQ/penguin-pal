@@ -1,4 +1,4 @@
-import {sectorRole} from './worldLedger'
+import {office,person,sectorRole,transfer} from './worldLedger'
 import {trades as specialties} from './worldTrades'
 import {rules} from './worldClimate'
 import {noise} from './worldMap'
@@ -10,8 +10,10 @@ import type {Society} from './worldSociety'
 // Compact rows keep individual identities, including non-featured residents, in the shared save.
 type Life=[id:number,born:number,origin:number,town:number,parent:number,illUntil:number]
 type Memorial=[id:number,born:number,origin:number,town:number,parent:number,died:number,visits:number]
-export type Registry={coParents?:Record<number,number>;next:number;rows:Life[];births:number;deaths:number;memorials:Memorial[]}
+type Pregnancy=[mother:number,father:number,due:number,town:number]
+export type Registry={coParents?:Record<number,number>;pregnancies?:Pregnancy[];marriages?:[number,number][];next:number;rows:Life[];births:number;deaths:number;memorials:Memorial[]}
 const {population:cfg}=rules
+const gestationDays=270
 const named=neighbors.length
 const ageAt=(row:Life,day:number)=>Math.floor((day-row[1])/cfg.yearDays)
 const nameFirst='松云南小飞青晴谷海夕兰朝杉星沙春林苏叶陆顾江周沈许程白夏秋冬温宁安方景清岚溪竹梅荷柳桑柏桐枫霜露云霞初明远朗怀知乐书锦悠'
@@ -98,6 +100,27 @@ export function validRegistry(s:Society){
   if(book.coParents!==undefined&&(!book.coParents||typeof book.coParents!=='object'||Array.isArray(book.coParents)||
     Object.keys(book.coParents).length>cfg.limit||Object.entries(book.coParents).some(([child,parent])=>
       !/^\d+$/.test(child)||+child>=book.next||!Number.isSafeInteger(parent)||parent<0||parent>=+child)))return false
+  if(book.pregnancies!==undefined){
+    const mothers=new Set<number>()
+    if(!Array.isArray(book.pregnancies)||book.pregnancies.length>cfg.limit)return false
+    for(const p of book.pregnancies){
+      if(!Array.isArray(p)||p.length!==4||!p.every(Number.isSafeInteger))return false
+      const [mother,father,due,town]=p
+      if(mother<0||mother>=book.next||father<0||father>=book.next||mother===father||mothers.has(mother)||
+        !s.counts[town]||due<0||due>s.day+300)return false
+      mothers.add(mother)
+    }
+  }
+  if(book.marriages!==undefined){
+    const wed=new Set<number>()
+    if(!Array.isArray(book.marriages)||book.marriages.length>cfg.limit)return false
+    for(const m of book.marriages){
+      if(!Array.isArray(m)||m.length!==2||!m.every(Number.isSafeInteger))return false
+      const [a,b]=m
+      if(a<0||a>=book.next||b<0||b>=book.next||a===b||wed.has(a)||wed.has(b))return false
+      wed.add(a);wed.add(b)
+    }
+  }
   const ids=new Set<number>(),counts=s.counts.map(()=>0)
   const valid=(row:number[],len:number)=>Array.isArray(row)&&row.length===len&&row.every(Number.isSafeInteger)&&
     row[0]>=0&&row[0]<book.next&&row[1]<=s.day&&row[1]>=-50000&&!!s.counts[row[2]]&&!!s.counts[row[3]]&&
@@ -110,11 +133,15 @@ export function validRegistry(s:Society){
   }
   return counts.every((n,i)=>n===s.counts[i].people)&&book.memorials.every(e=>valid(e,7)&&e[5]>=e[1]&&e[5]<=s.day&&e[6]>=0)
 }
-function health(map:Network,s:Society,row:Life){
+function health(map:Network,s:Society,row:Life,sickRate=0){
   const [id,,,home,,until]=row,age=ageAt(row,s.day)
   const i=s.civic?.visitors?.[id]?.town??home,town=s.counts[i],plan=map.layout.districts[i]
   const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
   const life=s.civic?.lives?.[id],outages=s.civic?.regions[i].outages??0
+  const sewage=(s.civic?.regions[i].upkeep?.sewage??0)>70?1.3:1
+  const poll=s.civic?.regions[i].pollution??0
+  const smog=poll>=35?1+Math.min(0.85,(poll-30)/75):1
+  const contagion=sickRate>.08?1+Math.min(1,(sickRate-.08)*4):1
   const shortage=s.civic?.regions[i].food?.pressure
   const hunger=shortage===undefined?(town.stores<15?1.8:1):1+Math.min(4,shortage/30)
   const hazard=(town.event==='洪水'?2:1)*hunger*(1+outages*.15+(life&&life.comfort<35?.35:0))
@@ -122,7 +149,7 @@ function health(map:Network,s:Society,row:Life){
   const risk=(.0015+.008*Math.exp((age-60)/10)+(sick?.13:0))*hazard/(cfg.yearDays*(1+care*.09))
   if(age>=111||noise(map.seed+id*457,s.day)<risk)return '去世'
   if(until===s.day){row[5]=0;return '康复'}
-  if(!sick&&noise(map.seed+id*317,s.day+13)<cfg.illness*hazard*(age>=cfg.retire?1.7:1)){
+  if(!sick&&noise(map.seed+id*317,s.day+13)<cfg.illness*hazard*sewage*smog*contagion*(age>=cfg.retire?1.7:1)){
     row[5]=s.day+Math.max(2,5+Math.floor(noise(id,s.day)*8)-care)
     return '生病'
   }
@@ -134,6 +161,8 @@ function retireIdentity(s:Society,i:number,visits?:number[]){
   const [key,born,origin,town,parent]=person
   if(s.civic?.visitors)delete s.civic.visitors[key]
   if(book.coParents)delete book.coParents[key]
+  if(book.pregnancies)book.pregnancies=book.pregnancies.filter(p=>p[0]!==key)
+  if(!s.civic&&book.marriages)book.marriages=book.marriages.filter(([a,b])=>a!==key&&b!==key)
   book.deaths++;s.counts[town].people--
   book.memorials.push([key,born,origin,town,parent,s.day,i<named?visits?.[i]??0:0])
   if(book.memorials.length>cfg.memorials)book.memorials.shift()
@@ -158,51 +187,188 @@ export function passengersAway(s:Society){
 export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number}[],couples:[number,number][]=[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
   const away=passengersAway(s)
+  const sickCounts=s.counts.map(()=>0)
+  for(const row of book.rows)if(row[5]>s.day)sickCounts[row[3]]++
   for(let i=book.rows.length-1;i>=0;i--){
     const row=book.rows[i],town=row[3]
     if(row[5]<0||away.has(row[0]))continue
-    const event=health(map,s,row)
+    const rate=sickCounts[town]/Math.max(1,s.counts[town].people)
+    const event=health(map,s,row,rate)
     if(event&&(event==='去世'||i<named))news.push(map.towns[town].name+'的'+personName(row[0])+event)
     if(event==='去世'){retireIdentity(s,i,visits);continue}
     const age=ageAt(row,s.day)
     if(age>=20&&age<=44&&row[5]<=s.day&&!s.civic?.visitors?.[row[0]])parents[town].push(row)
   }
+  const aliveIds=new Set(book.rows.filter(r=>r[5]>=0).map(r=>r[0]))
+  if(book.marriages?.length){
+    book.marriages=book.marriages.filter(([a,b])=>
+      (aliveIds.has(a)||!!s.civic?.workers[a])&&(aliveIds.has(b)||!!s.civic?.workers[b])&&(aliveIds.has(a)||aliveIds.has(b))
+    )
+  }
+  const activeMarriages=book.marriages?.filter(([a,b])=>aliveIds.has(a)&&aliveIds.has(b))??[]
+  const allCouples:[number,number][]=activeMarriages.length?[...couples,...activeMarriages]:couples
+  const occupied=new Set(allCouples.flat())
+  const canPair=(a:Life,b:Life,blocked:Set<number>)=>{
+    if(blocked.has(a[0]))return false
+    const left=[a[4],book.coParents?.[a[0]]].filter(v=>v!==undefined&&v>=0)
+    const right=[b[4],book.coParents?.[b[0]]].filter(v=>v!==undefined&&v>=0)
+    return a!==b&&!left.includes(b[0])&&!right.includes(a[0])&&!left.some(v=>right.includes(v))
+  }
+  const pickPair=(adults:Life[],townP:number,salt:number,blocked:Set<number>):[number,number]|undefined=>{
+    const matched=allCouples.find(([a,b])=>{
+      const x=adults.find(v=>v[0]===a),y=adults.find(v=>v[0]===b)
+      return x&&y&&canPair(x,y,blocked)
+    })
+    if(matched)return matched
+    const free=adults.filter(v=>!occupied.has(v[0])&&!blocked.has(v[0]))
+    if(free.length<2)return
+    const first=free[Math.floor(noise(townP,salt)*free.length)]
+    const other=free.find(v=>canPair(first,v,blocked))
+    return other?[first[0],other[0]]:undefined
+  }
+  // Natural whole-city marriage formation for unmarried unrelated working-age adults.
+  if(s.day%15===0){
+    const wedSet=new Set([...couples.flat(),...(book.marriages?.flat()??[])])
+    for(const [i,adults] of parents.entries()){
+      if(adults.length<4||s.counts[i].stores<20)continue
+      const singles=adults.filter(v=>!wedSet.has(v[0]))
+      if(singles.length<2||noise(map.towns[i].p+map.seed,s.day+79)>=0.22)continue
+      const first=singles[Math.floor(noise(map.towns[i].p,s.day+83)*singles.length)]
+      const other=singles.find(v=>v!==first&&Math.abs(ageAt(v,s.day)-ageAt(first,s.day))<=16&&canPair(first,v,new Set()))
+      if(!other)continue
+      const list=book.marriages??=[]
+      list.push([first[0],other[0]])
+      wedSet.add(first[0]);wedSet.add(other[0])
+      occupied.add(first[0]);occupied.add(other[0])
+    }
+  }
+  // Initialize ongoing pregnancies on first tick of a fresh or legacy save so living towns don't start with a 9-month birth drought.
+  if(book.pregnancies===undefined){
+    book.pregnancies=[]
+    const seeded=new Set<number>()
+    for(const [i,adults] of parents.entries()){
+      const c=s.counts[i],t=map.towns[i]
+      if(adults.length<2||c.stores<15)continue
+      const chance=cfg.annualBirths*adults.length*3/cfg.yearDays*Math.min(1,c.stores/60)*Math.max(.05,1.8-c.people/t.capacity)
+      for(let offset=0;offset<gestationDays;offset++){
+        const due=s.day+offset
+        if(noise(t.p+map.seed,due+31)>=chance)continue
+        const pair=pickPair(adults,t.p,due,seeded)
+        if(!pair)break
+        seeded.add(pair[0])
+        book.pregnancies.push([pair[0],pair[1],due,i])
+      }
+    }
+  }
+  // Deliver due pregnancies whose mothers are still alive and in town.
+  if(book.pregnancies.length){
+    const keep:Pregnancy[]=[]
+    for(const preg of book.pregnancies){
+      const [mother,father,due]=preg
+      const mom=book.rows.find(r=>r[0]===mother&&r[5]>=0)
+      if(!mom)continue
+      if(due>s.day){keep.push([mother,father,due,mom[3]]);continue}
+      const town=mom[3],c=s.counts[town],t=map.towns[town]
+      if(away.has(mother)||s.civic?.visitors?.[mother]){
+        if(s.day-due<20)keep.push([mother,father,due,town])
+        continue
+      }
+      if(book.rows.length>=cfg.limit||c.stores<10)continue
+      const key=book.next++
+      const relatives=book.coParents??={}
+      relatives[key]=father
+      book.rows.push([key,s.day,town,town,mother,0])
+      c.people++;book.births++
+      if(census)census[town].births++
+      news.push(t.name+'的'+personName(mother)+'家迎来了'+personName(key))
+    }
+    book.pregnancies=keep
+  }
+  const blocked=new Set<number>([
+    ...book.pregnancies.map(p=>p[0]),
+    ...book.rows.filter(r=>r[5]>=0&&s.day-r[1]<180&&r[4]>=0).map(r=>r[4])
+  ])
   for(const [i,adults] of parents.entries()){
     const c=s.counts[i],t=map.towns[i]
     if(adults.length<2||book.rows.length>=cfg.limit||c.stores<15)continue
     const incoming=s.civic?.lines.reduce((n,l)=>n+(l.to===i?l.riders.length:0),0)??0
     if(incoming&&c.people+incoming>=t.capacity)continue
+    const due=s.day+gestationDays
     const chance=cfg.annualBirths*adults.length*3/cfg.yearDays*Math.min(1,c.stores/60)*Math.max(.05,1.8-c.people/t.capacity)
-    if(noise(t.p+map.seed,s.day+31)>=chance)continue
-    // Include non-featured households. Prefer existing partners and exclude close relatives.
-    const occupied=new Set(couples.flat())
-    const canPair=(a:Life,b:Life)=>{
-      const left=[a[4],book.coParents?.[a[0]]].filter(v=>v!==undefined&&v>=0)
-      const right=[b[4],book.coParents?.[b[0]]].filter(v=>v!==undefined&&v>=0)
-      return a!==b&&!left.includes(b[0])&&!right.includes(a[0])&&!left.some(v=>right.includes(v))
-    }
-    let pair=couples.find(([a,b])=>{
-      const x=adults.find(v=>v[0]===a),y=adults.find(v=>v[0]===b)
-      return x&&y&&canPair(x,y)
-    })
-    if(!pair){
-      const free=adults.filter(v=>!occupied.has(v[0]))
-      if(free.length<2)continue
-      const first=free[Math.floor(noise(t.p,s.day)*free.length)]
-      const other=free.find(v=>canPair(first,v))
-      if(!other)continue
-      pair=[first[0],other[0]]
-    }
-    const [parent,partner]=pair,key=book.next++
-    const relatives=book.coParents??={}
-    relatives[key]=partner
-    book.rows.push([key,s.day,i,i,parent,0])
-    c.people++;book.births++
-    if(census)census[i].births++
-    news.push(t.name+'的'+personName(parent)+'家迎来了'+personName(key))
+    if(noise(t.p+map.seed,due+31)>=chance)continue
+    const pair=pickPair(adults,t.p,due,blocked)
+    if(!pair)continue
+    blocked.add(pair[0])
+    book.pregnancies.push([pair[0],pair[1],due,i])
   }
   fillHouseholds(s)
   return news
+}
+export function relocateAdults(s:Society,fromTown:number,limit:number){
+  const book=s.registry
+  if(!book||limit<=0||s.counts[fromTown].people<32)return 0
+  const b=s.civic,away=passengersAway(s)
+  const pregnant=new Set(book.pregnancies?.map(p=>p[0])??[])
+  const owners=new Set(b?.regions[fromTown]?.companies.map(co=>co.owner).filter(k=>k>=0)??[])
+  const minorParents=new Set<number>()
+  for(const r of book.rows){
+    if(r[5]<0||s.day-r[1]>=cfg.adult*cfg.yearDays)continue
+    if(r[4]>=0)minorParents.add(r[4])
+    const co=book.coParents?.[r[0]]
+    if(co!==undefined)minorParents.add(co)
+  }
+  const busyParties=new Set<string>()
+  if(b){
+    for(const c of b.contracts)if(c.state==='有效'||c.state==='违约'){busyParties.add(c.a);busyParties.add(c.b)}
+    for(const c of b.cases)if(c.stage<8){busyParties.add(c.actor);busyParties.add(c.claimant)}
+  }
+  let moved=0
+  for(let idx=book.rows.length-1;idx>=named&&moved<limit&&s.counts[fromTown].people>28;idx--){
+    const row=book.rows[idx],key=row[0],age=ageAt(row,s.day)
+    if(row[3]!==fromTown||row[5]<0||row[5]>s.day||age<cfg.adult||age>=cfg.retire)continue
+    if(away.has(key)||b?.visitors?.[key]||owners.has(key)||pregnant.has(key)||minorParents.has(key)||busyParties.has(person(key)))continue
+    book.rows.splice(idx,1)
+    s.counts[fromTown].people--
+    if(book.coParents)delete book.coParents[key]
+    if(book.marriages)book.marriages=book.marriages.filter(([a,b])=>a!==key&&b!==key)
+    if(b){
+      const old=person(key),dest=office(fromTown)
+      if(b.cash[old])transfer(b,old,dest,b.cash[old],'迁移结算')
+      for(const t of Object.values(b.titles)){
+        if(t.owner===old)t.owner=dest
+        if(t.user===old)t.user=dest
+        if(t.manager===old)t.manager=dest
+        if(t.tenant===old)t.tenant=''
+      }
+      for(const c of b.contracts){
+        if(c.a===old)c.a=dest
+        if(c.b===old)c.b=dest
+      }
+      for(const c of b.cases)if(c.claimant===old)c.claimant=dest
+      delete b.knowledge.locals[key];delete b.workers[key];delete b.cash[old]
+      if(b.lives)delete b.lives[key]
+      if(b.paidHours)delete b.paidHours[key]
+    }
+    moved++
+  }
+  return moved
+}
+export function resettleTownFrom(s:Society,fromTown:number,toTown:number,limit:number){
+  const book=s.registry
+  if(!book||fromTown===toTown||limit<=0||s.counts[fromTown].people<24)return 0
+  const b=s.civic,away=passengersAway(s)
+  const owners=new Set(b?.regions[fromTown]?.companies.map(co=>co.owner).filter(k=>k>=0)??[])
+  let moved=0
+  for(let idx=book.rows.length-1;idx>=named&&moved<limit&&s.counts[fromTown].people>18;idx--){
+    const row=book.rows[idx],key=row[0],age=ageAt(row,s.day)
+    if(row[3]!==fromTown||row[5]<0||row[5]>s.day||age<cfg.adult||age>=cfg.retire)continue
+    if(away.has(key)||b?.visitors?.[key]||owners.has(key))continue
+    row[3]=toTown
+    s.counts[fromTown].people--;s.counts[toTown].people++
+    if(b?.workers[key]){b.workers[key][0]=-1;b.workers[key][6]=b.workers[key][7]=0}
+    moved++
+  }
+  return moved
 }
 export function applyWarCasualties(s:Society,town:number,limit:number,visits?:number[]){
   const book=s.registry

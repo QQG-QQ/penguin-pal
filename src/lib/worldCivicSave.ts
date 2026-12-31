@@ -163,7 +163,7 @@ export function validCivic(w:World,map:Network){
   if(b.version!==1||b.day!==w.society.day||![0,1,2].includes(b.mode)||
     ![b.serial,b.supply,b.turnover,b.losses,b.issued,b.resolved].every(int)||!list(b.regions,8)||b.regions.length!==map.towns.length)return false
   if(!books(b,w)||!governance(b)||!transit(b,w,map))return false
-  if(b.lives&&dict(b.lives,24))for(const key of Object.keys(b.lives)){
+  if(b.lives&&dict(b.lives,rules.population.limit))for(const key of Object.keys(b.lives)){
     if(/^\d+$/.test(key)&&!b.workers[+key])delete b.lives[+key]
   }
   if(!validLives(b)||b.basins!==undefined&&!validBasins(b.basins))return false

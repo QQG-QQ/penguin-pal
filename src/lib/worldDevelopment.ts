@@ -8,6 +8,8 @@ import {financeDay,financeMonth} from './worldFinance'
 import {governance} from './worldLaw'
 import {buildable,develop,offsets,townBlueprints} from './worldTown'
 import {eraSuburbPools} from './worldCivData'
+import type {TectonicState} from './worldTectonics'
+import {minSpacingFor,scoreBuildingSite} from './worldZoning'
 import {dayLength,type Weather} from './worldCalendar'
 import {basinDay} from './worldBiosphere'
 import {householdDay,localFestival,culture} from './worldCommunity'
@@ -27,7 +29,10 @@ function identities(s:Society,map:Network){
   for(const id of Object.keys(b.workers)){
     const key=Number(id)
     if(alive.has(key))continue
-    const heir=s.registry!.rows.find(a=>(a[4]===key||s.registry?.coParents?.[a[0]]===key)&&a[5]>=0)
+    const spousePair=s.registry?.marriages?.find(([a,b])=>a===key||b===key)
+    const spouseId=spousePair?(spousePair[0]===key?spousePair[1]:spousePair[0]):-1
+    const spouse=spouseId>=0?s.registry!.rows.find(a=>a[0]===spouseId&&a[5]>=0):undefined
+    const heir=spouse??s.registry!.rows.find(a=>(a[4]===key||s.registry?.coParents?.[a[0]]===key)&&a[5]>=0)
     const home=s.registry!.memorials.find(m=>m[0]===key)?.[3]??0
     const next=heir?person(heir[0]):office(home),old=person(key)
     if(b.cash[old])transfer(b,old,next,b.cash[old],'继承')
@@ -45,6 +50,9 @@ function identities(s:Society,map:Network){
     delete b.knowledge.locals[key];delete b.workers[key];delete b.cash[old]
     if(b.lives)delete b.lives[key]
     if(b.paidHours)delete b.paidHours[key]
+  }
+  if(s.registry?.marriages?.length){
+    s.registry.marriages=s.registry.marriages.filter(([a,b])=>alive.has(a)&&alive.has(b))
   }
 }
 function buildings(map:Network,s:Society,i:number){
@@ -115,47 +123,60 @@ function yard(map:Network,p:number,road:number[]){
       connected(p,q)&&passable(terrain(map.seed,q),[])&&!wet(terrain(map.seed,q))&&openLand(map.seed,q)
   })
 }
-function occupiedExtra(s:Society,p:number){
+function occupiedExtra(s:Society,p:number,minDist=4){
   for(const c of s.counts){
-    if(c.city?.extra?.some(e=>distance(e.p,p)<4))return true
+    if(c.city?.extra?.some(e=>distance(e.p,p)<Math.max(minDist,minSpacingFor(e.kind))))return true
   }
   for(const st of s.civic?.settlements??[]){
-    for(const q of st.yards??[st.p])if(distance(q,p)<4)return true
+    for(const q of st.yards??[st.p])if(distance(q,p)<minDist)return true
   }
   return false
 }
-export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?:string){
+export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?:string,tectonics?:TectonicState){
   const b=s.civic!,c=s.counts[i],plan=map.layout.districts[i],city=c.city
-  if(!city||!project&&city.levels.length<plan.parcels.length||c.stores<55)return false
+  if(!city||(!project&&city.levels.length<Math.min(plan.parcels.length,8))||c.stores<(project?55:35))return false
   const extra=city.extra??[]
-  if(!project&&era===undefined&&c.people<=(city.levels.length+extra.length)*4.2)return false
+  if(!project&&extra.length>=28)return false
+  if(!project&&era===undefined&&c.people<=(city.levels.length+extra.length)*3.6)return false
   const materials={木材:-4,工具:-1,钢材:-1}
   const factory=b.regions[i].companies[1]
   if(project&&(factory.closed||!factory.staff||extra.some(e=>e.kind===project)||!fits(s,i,materials)))return false
   const center=map.towns[i].p,cx=xOf(center),cy=yOf(center)
   const tech=Math.max(0,Math.min(6,era??Math.floor((b.regions[i]?.tech??1)/2)))
   const pool=eraSuburbPools[tech]
-  for(let radius=10;radius<=46;radius+=3){
-    for(let step=0;step<24;step++){
-      const ang=(step*Math.PI*2)/24+(s.day%7)*0.11
-      const x=Math.round(cx+Math.cos(ang)*radius),y=Math.round(cy+Math.sin(ang)*radius)
-      if(x<4||x>=cols-4||y<5||y>=rows-4)continue
-      const p=y*cols+x
-      if(occupiedExtra(s,p)||!yard(map,p,[]))continue
-      const kind=project??pool[(extra.length+i+s.day)%pool.length]
-      if(!townBlueprints.includes(kind as typeof townBlueprints[number]))continue
-      if(project){
-        const {payer,need}=projectFunding(b,i,12)
-        if(!transfer(b,payer,firm(i,1),need,'工程'))return false
-        adjust(s,i,materials)
+  const memorialCount=s.registry?.memorials.filter(m=>m[3]===i).length??0
+  const wantsCemetery=!project&&memorialCount>=4&&!extra.some(e=>e.kind==='城镇陵园')&&extra.length>=1
+  const kind=project??(wantsCemetery?'城镇陵园':pool[(extra.length+i+s.day)%pool.length])
+  if(!townBlueprints.includes(kind as typeof townBlueprints[number]))return false
+  const spacing=Math.max(4,minSpacingFor(kind))
+  const pickSite=(strict:boolean)=>{
+    let bestP:number|undefined,bestScore=-Infinity
+    for(let radius=10;radius<=46;radius+=3){
+      for(let step=0;step<24;step++){
+        const ang=(step*Math.PI*2)/24+(s.day%7)*0.11
+        const x=Math.round(cx+Math.cos(ang)*radius),y=Math.round(cy+Math.sin(ang)*radius)
+        if(x<4||x>=cols-4||y<5||y>=rows-4)continue
+        const p=y*cols+x
+        if(occupiedExtra(s,p,spacing)||!yard(map,p,[]))continue
+        const sc=scoreBuildingSite(map,map.seed,i,p,kind,tectonics,strict)
+        if(sc>bestScore){bestScore=sc;bestP=p}
       }
-      city.extra=[...extra,{p,kind,level:1}]
-      c.stores=Math.max(0,c.stores-6)
-      record(b,i,'城区向外扩建新街区「'+kind+'」')
-      return true
+      if(bestP!==undefined&&bestScore>=35)break
     }
+    return bestP
   }
-  return false
+  const allowRelax=kind!=='城镇陵园'&&!/监牢|监狱|拘留|矫正|火药|炼油|化肥|反物质/.test(kind)
+  const chosen=pickSite(true)??(allowRelax?pickSite(false):undefined)
+  if(chosen===undefined)return false
+  if(project){
+    const {payer,need}=projectFunding(b,i,12)
+    if(!transfer(b,payer,firm(i,1),need,'工程'))return false
+    adjust(s,i,materials)
+  }
+  city.extra=[...extra,{p:chosen,kind,level:1}]
+  c.stores=Math.max(0,c.stores-6)
+  record(b,i,'城区向外扩建新街区「'+kind+'」')
+  return true
 }
 function nextSettlementId(b:Civic){
   return b.settlements.reduce((m,v)=>Math.max(m,v.id??v.town),7)+1

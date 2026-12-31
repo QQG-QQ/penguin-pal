@@ -191,6 +191,12 @@ function recovery(s:Society,i:number,labor:number[],p:number){
   if(!labor[0]&&!labor[1]&&!labor[3])return
   if(basin&&!r.protected&&stock(s,i,'木材')<5&&basin.reserves[2]>=3&&adjust(s,i,{木材:2}))basin.reserves[2]-=3
   if(labor[0]&&stock(s,i,'肥料')<5&&stock(s,i,'废料')>=4)adjust(s,i,{废料:-4,肥料:1})
+  if((labor[0]||labor[1]||labor[3])&&stock(s,i,'废料')>24){
+    const waste=stock(s,i,'废料')
+    const clear=Math.min(waste-12,Math.max(8,Math.ceil(waste*0.25)))
+    const wantFert=stock(s,i,'肥料')<40?Math.min(Math.floor(clear/4),40-stock(s,i,'肥料')):0
+    adjust(s,i,wantFert?{废料:-clear,肥料:wantFert}:{废料:-clear})
+  }
   if(!labor[1]&&!labor[3])return
   if(labor[1]&&stock(s,i,'燃料')<5&&adjust(s,i,{废料:-2,燃料:1}))r.pollution++
   if(labor[1]&&g.fleet>=45&&!stock(s,i,'零件')&&stock(s,i,'废料')>=4)
@@ -213,10 +219,11 @@ function services(map:Network,s:Society,i:number,crew:ReturnType<typeof workforc
   const source=Math.ceil(t.water*(4+level('水井')*5+level('水塔')*3))
   const basin=basinAt(s,t.p),grid=r.upkeep!
   const surface=Math.min(source,Math.floor(t.fresh*(onDuty.has(specialist(r,'水利员'))?8:6)))
-  const supply=Math.min(source,surface+(basin?.water??0))
+  const groundAvail=Math.max(0,(basin?.water??0)-18)
+  const supply=Math.min(source,surface+groundAvail)
   r.water=c.event==='干旱'?Math.floor(supply/3):grid.houses>=80?Math.floor(supply/2):supply
   const pumped=Math.min(r.water,Math.max(0,80-stock(s,i,'水')))
-  if((labor[0]||labor[3])&&pumped&&adjust(s,i,{水:pumped})&&basin)basin.water-=Math.max(0,pumped-surface)
+  if((labor[0]||labor[3])&&pumped&&adjust(s,i,{水:pumped})&&basin)basin.water=Math.max(18,basin.water-Math.max(0,pumped-surface))
   recovery(s,i,labor,t.p)
   if(labor[1]&&stock(s,i,'电力')<8){
     if(adjust(s,i,{燃料:-1,电力:4+level('电力站')*4+Number(onDuty.has(specialist(r,'电工')))*2,废料:1}))r.pollution++
@@ -230,7 +237,11 @@ function services(map:Network,s:Society,i:number,crew:ReturnType<typeof workforc
     record(b,i,'用木材和余料制成农具')
   }
   if(onDuty.has(specialist(r,'回收技师'))&&stock(s,i,'零件')<4)adjust(s,i,{废料:-4,电力:-1,零件:1})
-  if(labor[3]&&level('排水站')&&adjust(s,i,{电力:-1,废料:-1}))r.pollution=Math.max(0,r.pollution-3)
+  if((labor[1]||labor[3])&&(level('排水站')||level('回收站'))){
+    const waste=stock(s,i,'废料')
+    const clear=waste>20?Math.min(waste,4+level('排水站')*3+level('回收站')*4):waste>0?1:0
+    if(clear&&adjust(s,i,{电力:-1,废料:-clear}))r.pollution=Math.max(0,r.pollution-3)
+  }
   if(labor[0]&&t.harbor&&basin&&s.day%7===0&&basin.reserves[0]>=6&&stock(s,i,'鱼')<10&&
     !r.protected&&c.event!=='洪水'&&adjust(s,i,{燃料:-1,鱼:3})){
     basin.reserves[0]-=3;provisions(r).fished+=3
@@ -299,7 +310,7 @@ function factory(map:Network,s:Society,i:number,hands:number){
     const wanted=['矿砂','钢材','零件','工具','成品','粮食','肥料','燃料'] as const
     const urgency=(j:number)=>(j===6?Math.min(12,stock(s,i,'废料')):0)+(j===7&&stock(s,i,'燃料')<4?30:0)
       +(j===2&&stock(s,i,'零件')<2||j===3&&stock(s,i,'工具')<4?20:0)-stock(s,i,wanted[j])
-    const possible=recipes.map((_,j)=>j).filter(j=>(j!==6||stock(s,i,'肥料')<24||stock(s,i,'废料')>12)&&
+    const possible=recipes.map((_,j)=>j).filter(j=>(j!==6||stock(s,i,'肥料')<24)&&
       (j!==7||stock(s,i,'燃料')<12)&&(j!==0||stock(s,i,'矿砂')<36)&&recipes[j].sites.some(k=>service(plan,c,k))&&
       (j!==0||r.ore>=6&&!r.protected)&&fits(s,i,adaptedLot(recipes[j].lot)))
     r.order=possible.sort((a,d)=>urgency(d)-urgency(a))[0]??-1
@@ -311,7 +322,8 @@ function factory(map:Network,s:Society,i:number,hands:number){
   }
   r.work+=Math.min(8,hands)+r.tech
   if(r.work<recipe.days*4)return
-  const lot=adaptedLot(recipe.lot)
+  const rawLot=adaptedLot(recipe.lot)
+  const lot=rawLot.肥料&&stock(s,i,'肥料')>=40?({...rawLot,肥料:0}):rawLot
   if(adjust(s,i,lot)){
     if(r.order===0)r.ore-=6
     if(lot.工具){

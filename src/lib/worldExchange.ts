@@ -33,9 +33,36 @@ export function sale(w:World,i:number){
   if(!r||!shopOpen(r))return '店铺尚未营业。'
   const display=consign(w,i)
   if(display)return display
-  const item=bag.fish?'fish':'fruit',n=item==='fish'?1:2,k=item==='fish'?'鱼':'果蔬'
+  const shop=firm(i,2)
+  if((w.animals?.meat??0)>=2){
+    const price=Math.max(2,r.price)*2
+    if(b.cash[shop]>=price&&bag.coin===b.cash.pet){
+      const order=contract(b,{town:i,kind:'买卖',a:shop,b:'pet',sum:price,due:b.day,rate:0})
+      if(order&&petPay(w,shop,-price,'采购')){
+        w.animals!.meat=w.animals!.meat!-2
+        const tc=w.civ?.towns[i]
+        if(tc)tc.stock.肉类=Math.min(999999,(tc.stock.肉类??0)+2)
+        order.state='履行'
+        return '卖出2份牧场鲜肉，收到 '+price+' 枚贝币。'
+      }
+    }
+  }
+  const item=bag.fish?'fish':bag.fruit>=2?'fruit':bag.egg>=4?'egg':bag.milk>=3?'milk':'fruit'
+  if(item==='egg'||item==='milk'){
+    const n=item==='egg'?4:3,label=item==='egg'?'鸡蛋':'鲜奶'
+    const price=Math.max(1,r.price-1)*2
+    if(b.cash[shop]<price||bag.coin!==b.cash.pet)return '店里暂时收不下这批货。'
+    const order=contract(b,{town:i,kind:'买卖',a:shop,b:'pet',sum:price,due:b.day,rate:0})
+    if(!order||!petPay(w,shop,-price,'采购'))return '这次没有成交。'
+    bag[item]-=n
+    const tc=w.civ?.towns[i]
+    if(tc)tc.stock.蛋奶=Math.min(999999,(tc.stock.蛋奶??0)+2)
+    order.state='履行'
+    return '卖出'+n+'份'+label+'，收到 '+price+' 枚贝币。'
+  }
+  const n=item==='fish'?1:2,k=item==='fish'?'鱼':'果蔬'
   if(bag[item]<n)return '暂时没有准备出售的东西。'
-  const price=Math.max(1,r.price-1)*n,shop=firm(i,2)
+  const price=Math.max(1,r.price-1)*n
   if(!fits(w.society,i,{[k]:n})||b.cash[shop]<price||bag.coin!==b.cash.pet)return '店里暂时收不下这批货。'
   const order=contract(b,{town:i,kind:'买卖',a:shop,b:'pet',sum:price,due:b.day,rate:0})
   if(!order||!petPay(w,shop,-price,'采购'))return '这次没有成交。'
