@@ -843,31 +843,42 @@ export interface ResidentRealEcon {
   id:number
   name:string
   role:string
+  status:string
+  hoursWorked:number
   monthlyWage:number
   personalAssets:number
   monthlyExpense:number
 }
 
-// Map visible micro-residents to realistic RMB-scale monthly wages & personal assets (single-source, zero double counting!).
+// Map visible micro-residents to realistic RMB-scale monthly wages & personal assets reconciled with actual employment,
+// contracted wage (w[7]), retirement, sick leave, and tracked paidHours (zero double counting!).
 export function sampleResidentEconomics(s:Society,civ:CivState,i:number,limit=6):ResidentRealEcon[]{
   const tc=civ.towns[i],econ=tc?.econ,b=s.civic
   if(!econ||!s.registry||!b)return []
+  const rate=yuanPerMicroCoin(econ.currencyEra)
   const out:ResidentRealEcon[]=[]
   for(const [slot,row] of s.registry.rows.entries()){
     if(row[3]!==i||row[5]<0)continue
     const key=row[0],prof=profile(s,slot)
     if(prof.age<18)continue
     const w=b.workers[key]
-    const skill=w?.[1]??1,edu=w?.[2]??1,sec=w?.[0]??-1
+    const skill=w?.[1]??1,edu=w?.[2]??1,sec=w?.[0]??-1,contractWeekly=w?.[7]??0
+    const retired=prof.age>=65
+    const sick=row[5]>s.day
     const empCo=sec>=0?b.regions[i]?.companies[sec]:undefined
-    const employed=sec>=0&&(!empCo||(!empCo.closed&&empCo.staff>0))&&!econ.firms[sec]?.bankrupt
+    const employerClosed=sec>=0&&(!!empCo?.closed||!!econ.firms[sec]?.bankrupt)
+    const employed=!retired&&sec>=0&&!employerClosed&&(!empCo||empCo.staff>0)
+    const hoursWorked=b.paidHours?.[key]??0
     const secMult=sec===4?1.45:sec===1?1.15:sec===3?1.1:sec===5?1.08:sec===2?1.0:sec===0?0.82:0.35
-    const wage=!employed?0:clampMoney(Math.round(econ.avgWageMonthly*secMult*(0.65+skill*0.07+edu*0.09)))
+    const modelWage=Math.round(econ.avgWageMonthly*secMult*(0.65+skill*0.07+edu*0.09))
+    const contractedYuan=contractWeekly>0?Math.round(contractWeekly*4*rate*(sick?0.5:1)):modelWage
+    const wage=!employed?0:clampMoney(contractWeekly>0?Math.round(contractedYuan*0.6+modelWage*0.4):modelWage)
+    const status=retired?'退休':sick?'休病假':employerClosed?'停业待岗':employed?'在岗':'待业'
     const tierBase=edu>=4||skill>=7?econ.householdTiers[2]*0.35:edu>=2||skill>=4?econ.householdTiers[1]:econ.householdTiers[0]
     const microCash=b.cash[person(key)]??0
-    const personalAssets=clampMoney(Math.round(tierBase+microCash*yuanPerMicroCoin(econ.currencyEra)))
+    const personalAssets=clampMoney(Math.round(tierBase+microCash*rate))
     const monthlyExpense=clampMoney(Math.round(econ.householdConsumption*(0.7+edu*0.08)))
-    out.push({id:key,name:prof.name,role:employed?prof.role:`${prof.role}(待岗)`,monthlyWage:wage,personalAssets,monthlyExpense})
+    out.push({id:key,name:prof.name,role:prof.role,status,hoursWorked,monthlyWage:wage,personalAssets,monthlyExpense})
     if(out.length>=limit)break
   }
   return out

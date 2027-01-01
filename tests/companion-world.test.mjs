@@ -6318,4 +6318,35 @@ test('经济专项审查回归：E01权威国库联动/E02重整对手分录/E03
     assert.ok((x.civ.towns[a].econ.monthExports??0)>0,'E10: 始发城真实交割后必须计入当月出口货值')
     assert.equal(x.civ.towns[a].econ.monthExports,x.civ.towns[end].econ.monthImports,'E10: 双城交割的出口与进口货值必须严格相等、内贸净额抵销')
   }
+
+  // E11: 宏观人口用电物理联动 + 居民退休/考勤/实际工资核对 + 预算瓶颈与在建已承诺额诊断
+  {
+    const x1=structuredClone(base),x2=structuredClone(base)
+    x1.abyss.towns[0].techEra=4;x2.abyss.towns[0].techEra=4
+    x1.civ.towns[0].econ.macroPop=x1.civ.towns[0].demo.total
+    x2.civ.towns[0].econ.macroPop=x2.civ.towns[0].demo.total+18000
+    x1.society.day++;x1.society.civic.day=x1.society.day
+    x2.society.day++;x2.society.civic.day=x2.society.day
+    civSim.stepCivDay(net,x1.society,x1.abyss,x1)
+    civSim.stepCivDay(net,x2.society,x2.abyss,x2)
+    assert.ok(x2.civ.towns[0].powerDemand>x1.civ.towns[0].powerDemand,'E11: 宏观都市人口增长必须真实拉高物理电力负荷')
+
+    // 居民退休必须显示退休且月薪归零
+    const xr=structuredClone(base)
+    const firstAdult=xr.society.registry.rows.find(r=>r[3]===0&&r[5]>=0&&xr.society.day-r[1]>=18*365)
+    assert.ok(firstAdult)
+    firstAdult[1]=xr.society.day-70*365
+    const sample=econMod.sampleResidentEconomics(xr.society,xr.civ,0,20).find(r=>r.id===firstAdult[0])
+    assert.ok(sample&&sample.status==='退休'&&sample.monthlyWage===0,'E11: 退休居民月薪须为 0 且状态标明退休')
+
+    // 预算诊断必须准确统计在建已承诺额并给出无法立项的真实原因
+    const xd=structuredClone(base)
+    xd.civ.towns[0].econ.treasury=0
+    xd.civ.towns[0].queue=[{id:888,category:'facility',kind:'woodyard',p:net.towns[0].p+12,era:0,progress:1,totalWork:4,paidYuan:4000}]
+    for(const j of [0,2,5])xd.society.civic.cash[ledger.firm(0,j)]=0
+    xd.society.civic.regions[0].companies[4].closed=true
+    const diag=civSim.diagnoseTownBottlenecks(net,xd.society,xd.abyss,xd.civ,0)
+    assert.equal(diag.committedYuan,4000,'E11: 必须准确汇总在建项目已承诺人民币预算')
+    assert.match(diag.budgetBlocker,/银行停业/,'E11: 必须向界面准确报告国库不足且银行停业的真实立项阻塞原因')
+  }
 })

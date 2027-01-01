@@ -1076,7 +1076,8 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
   const capacity=Math.max(100,Math.ceil(tc.demo.total*0.8))
   const batteries=civ.facilities.filter(f=>f.town===i&&f.kind==='battery_station'&&f.hp>0).length
   const storageCap=batteries*180
-  const expectedDemand=era<=2?0:Math.round((6+era*9)*scale+tc.gov.drones*2)
+  const urbanPower=era<=2?0:Math.floor(Math.max(0,(tc.econ?.macroPop??tc.demo.total)-tc.demo.total)/900)
+  const expectedDemand=era<=2?0:Math.round((6+era*9)*scale+tc.gov.drones*2+urbanPower)
   const powerCap=Math.max(60,expectedDemand*2)+storageCap
   const capFor=(g:string)=>g==='电力'?powerCap:g==='粮食'||g==='饲料'?capacity*2:capacity
   const addCapped=(g:string,qty:number)=>{
@@ -1542,7 +1543,7 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
     }
   }
   tc.powerGen=Math.round(powerGen)
-  tc.powerDemand=era<=2?0:Math.round((6+era*9)*scale+(tc.gov.drones*2))
+  tc.powerDemand=expectedDemand
   tc.foodOutput=foodOut
   tc.livestockOutput=liveOut
   stepTownPollution(map,s,civ,tc,i,season,monthly,ashDays,pollutionAdd,activeParks)
@@ -3181,6 +3182,9 @@ export interface TownDiagnostics {
   era:TechEra
   civEra:TechEra
   treasury:number
+  availableTreasuryYuan:number
+  committedYuan:number
+  budgetBlocker:string
   coFundingAvail:number
   bankOpen:boolean
   hasBondDefault:boolean
@@ -3198,9 +3202,16 @@ export interface TownDiagnostics {
 export function diagnoseTownBottlenecks(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,i:number):TownDiagnostics{
   const tc=civ.towns[i],td=abyss?.towns[i],b=s.civic,r=b?.regions[i],era=townEra(abyss,i)
   const treasury=b?(b.cash[office(i)]??0):0
+  const availableTreasuryYuan=tc.econ?.treasury??0
+  const committedYuan=(tc.queue??[]).reduce((n,q)=>n+(q.paidYuan??0),0)
   const coFundingAvail=b?[2,0,5].reduce((m,j)=>!r?.companies[j]?.closed?Math.max(m,Math.max(0,(b.cash[firm(i,j)]??0)-100)):m,0):0
   const bankOpen=!!(r&&!r.companies[4]?.closed)
   const hasBondDefault=!!b?.contracts.some(c=>c.b===office(i)&&c.kind==='债券'&&c.state==='违约')
+  const minProjCash=era>=3?22:8
+  const minProjYuan=tc.econ?minProjCash*yuanPerMicroCoin(tc.econ.currencyEra):0
+  const budgetBlocker=tc.econ&&availableTreasuryYuan<minProjYuan&&coFundingAvail<minProjCash
+    ?(!bankOpen?'国库余额不足且银行停业无法发债':hasBondDefault?'国库余额不足且存在违约债券禁贷':'国库可动用余额低于基建门槛')
+    :''
   const keyGoods=['粮食','水','原木','石材','煤炭','铁矿','钢材','砖瓦水泥','机械零件','电子芯片']
   const scarcestGoods=keyGoods.filter(g=>(tc.stock[g]??0)<6).slice(0,4)
   const inboundGoods:Record<string,number>={}
@@ -3219,7 +3230,7 @@ export function diagnoseTownBottlenecks(map:Network,s:Society,abyss:AbyssState|u
   const rd=td?eraReadiness(map,s,td,civ):{ok:true,missing:''}
   const rs=td?researchStatus(map,s,td):undefined
   return {
-    town:i,era,civEra:tc.domains?.civEra??0,treasury,coFundingAvail,bankOpen,hasBondDefault,
+    town:i,era,civEra:tc.domains?.civEra??0,treasury,availableTreasuryYuan,committedYuan,budgetBlocker,coFundingAvail,bankOpen,hasBondDefault,
     powerGen:tc.powerGen,powerDemand:tc.powerDemand,powerDeficit:tc.powerDeficit,
     scarcestGoods,inboundGoods,idleFactoryReason,
     eraBlocker:rd.ok?'':rd.missing,researchHold:rs?.hold??'',

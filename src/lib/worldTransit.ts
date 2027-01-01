@@ -10,7 +10,7 @@ import {file} from './worldLaw'
 import {companyKind,facility,service} from './worldTown'
 import {routeIndex,routeProfile,walkDuration,walkingSpeed} from './worldTravel'
 import {industry,staffed} from './worldTrades'
-import {recordEconTradeDelivery,resourceUnits} from './worldEconomy'
+import {recordEconTradeDelivery,resourceUnits,yuanPerMicroCoin} from './worldEconomy'
 import {abandon,account,adjust,availableFood,capacity,contract,firm,fits,foodReserve,office,person,provisions,record,resettleTown,stock,transfer,type Good,type Run} from './worldLedger'
 
 export const modes=[
@@ -588,6 +588,11 @@ function deliver(w:World,map:Network,line:Run){
     transfer(b,'escrow',order.b,order.sum,'货款');order.state='履行'
     const buyer=account(b,order.a)
     if(buyer)buyer.expense+=order.sum
+    const tf=w.civ?.towns[from],tb=w.civ?.towns[to]
+    if(order.sum>0&&(tf?.econ||tb?.econ)){
+      const era=tf?.econ?.currencyEra??tb?.econ?.currencyEra??0
+      recordEconTradeDelivery(tf?.econ,tb?.econ,order.sum*yuanPerMicroCoin(era))
+    }
     const depot=b.regions[to].depot
     for(const k of Object.keys(line.cargo) as Good[]){
       const units=line.cargo[k]!

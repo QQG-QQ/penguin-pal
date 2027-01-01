@@ -369,7 +369,7 @@ function fmtPop(n:number){
         <details v-if="residentSamples.length" class="sub">
           <summary>具名居民月薪与个人资产抽样（{{residentSamples.length}} 人）</summary>
           <small v-for="res in residentSamples" :key="'res'+res.id">
-            <b>{{res.name}}</b>（{{res.role}}）· 月薪 {{formatMoney(res.monthlyWage,activeEcon.currencyEra)}} · 月消费 {{formatMoney(res.monthlyExpense,activeEcon.currencyEra)}} · 个人资产 {{formatMoney(res.personalAssets,activeEcon.currencyEra)}}
+            <b>{{res.name}}</b>（{{res.role}} · {{res.status}}<template v-if="res.hoursWorked"> · 本周{{res.hoursWorked}}h</template>）· 月薪 {{formatMoney(res.monthlyWage,activeEcon.currencyEra)}} · 月消费 {{formatMoney(res.monthlyExpense,activeEcon.currencyEra)}} · 个人资产 {{formatMoney(res.personalAssets,activeEcon.currencyEra)}}
           </small>
         </details>
         <details v-if="activeEcon.ledger.length" class="sub">
@@ -379,8 +379,12 @@ function fmtPop(n:number){
           </small>
         </details>
       </div>
-      <div v-if="townDiag&&(townDiag.eraBlocker||townDiag.idleFactoryReason||townDiag.scarcestGoods.length||townDiag.hasBondDefault)" class="box">
-        <b>AI 城市瓶颈诊断</b>
+      <div v-if="townDiag&&(townDiag.eraBlocker||townDiag.idleFactoryReason||townDiag.budgetBlocker||townDiag.committedYuan||townDiag.scarcestGoods.length||townDiag.hasBondDefault)" class="box">
+        <b>AI 城市瓶颈与预算诊断</b>
+        <small v-if="townDiag.committedYuan||townDiag.budgetBlocker">
+          在建已承诺工程款 {{formatMoney(townDiag.committedYuan,activeEcon?.currencyEra??activeEra)}}
+          <template v-if="townDiag.budgetBlocker"> · <b style="color:#b8382c">{{townDiag.budgetBlocker}}</b></template>
+        </small>
         <small v-if="townDiag.idleFactoryReason">工业状态：{{townDiag.idleFactoryReason}} · 银行{{townDiag.bankOpen?'正常':'停业'}}{{townDiag.hasBondDefault?' · 存在债券违约':''}}</small>
         <small v-if="townDiag.scarcestGoods.length">紧缺物资：{{townDiag.scarcestGoods.join('、')}}</small>
         <small v-if="townDiag.eraBlocker">时代瓶颈：{{townDiag.eraBlocker}}</small>
@@ -481,6 +485,7 @@ function fmtPop(n:number){
 .card{border-bottom:1px solid #e7d4af;padding-bottom:6px}
 .card summary{font-weight:600;color:#41566a;cursor:pointer;margin:4px 0}
 .sub summary{font-size:11px;font-weight:600;color:#684e34;cursor:pointer;margin:3px 0}
+.sub small{display:block;padding:2px 0;border-top:1px dotted #e8d8b7}
 .box,.item{border-top:1px dashed #e2cca2;padding:5px 0;display:grid;gap:2px}
 .town-tabs,.inline-links{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
 button{border:0;font:inherit;color:inherit;cursor:pointer;background:transparent}
