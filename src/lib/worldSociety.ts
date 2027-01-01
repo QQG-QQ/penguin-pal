@@ -12,7 +12,7 @@ import {environment} from './worldNature'
 import {cols,distance,noise,path,rows,sightAt,sites,terrain,xOf,yOf} from './worldMap'
 import {neighbors} from './worldRegions'
 import {designFor} from './worldInteriors'
-import {cityLots,companyKind,develop,facility,initialCity,kindMatches,service,validCity} from './worldTown'
+import {cityLots,companyKind,develop,facility,initialCity,kindMatches,service,validCity,type District} from './worldTown'
 import {migrate,profile,startRegistry,validRegistry,vitalDay,type Registry} from './worldPopulation'
 import {abyssDay,ensureAbyss} from './worldAbyss'
 import {ensureCiv,stepCivDay} from './worldCivSim'
@@ -379,10 +379,17 @@ function homesAt(s:Society,map:Network,town:number){
   if(!c?.city)return []
   const occupied=c.city.levels.length-(c.vacant??0)
   const plan=map.layout.districts[town]
-  return cityLots(plan,c.city).filter(a=>!a.removed&&a.hp>0&&(a.index<occupied||a.index>=plan.parcels.length)&&
-    kindMatches(a.kind,'民居')).map(a=>a.p)
+  const seen=new Set<number>(),out:number[]=[]
+  for(const a of cityLots(plan,c.city)){
+    if(a.removed||a.hp<=0||(a.index>=occupied&&a.index<plan.parcels.length))continue
+    if(!kindMatches(a.kind,'民居')&&a.kind!=='茅草屋')continue
+    if(seen.has(a.p))continue
+    seen.add(a.p);out.push(a.p)
+  }
+  return out
 }
 function localHome(homes:number[],who:ReturnType<typeof profile>){
+  if(!homes.length)return undefined
   const family=who.age<18&&who.parent>=0?who.parent:who.key
   return homes[family%homes.length]
 }
@@ -453,13 +460,26 @@ function localDayTrip(w:SocietyWorld,f:Frame,who:Passenger,town:number,home:numb
   const plan=workRoute(w.society,f,who,town,home)
   return plan?travelDay(f,who,plan):atHome(home)
 }
+const extraPaths=new WeakMap<District,Map<number,number[]>>()
+function districtPath(map:Network,plan:District,town:number,p:number){
+  const core=plan.paths.get(p)
+  if(core?.length)return core
+  let cache=extraPaths.get(plan)
+  if(!cache)extraPaths.set(plan,cache=new Map())
+  let route=cache.get(p)
+  if(!route){
+    route=walk(map,map.towns[town].p,p)
+    cache.set(p,route)
+  }
+  return route.length?route:undefined
+}
 function workRoute(s:Society,f:Frame,who:Passenger,town:number,home:number):Journey|undefined{
   const {key,role,age,sick}=who,count=s.counts[town],plan=f.map.layout.districts[town]
   if(age<6||role==='待业居民')return
   const job=sick?{kind:'医院',p:facility(plan,count,'医院')??facility(plan,count,'诊所')}:assignment(f.map,s,town,role,key)
   const hours=shift(s.day,key,job.kind)
   if(!hours||job.p===undefined&&(sick||role==='学生'||role==='教师'))return
-  const a=plan.paths.get(home),b=plan.paths.get(job.p??f.map.towns[town].market)
+  const a=districtPath(f.map,plan,town,home),b=districtPath(f.map,plan,town,job.p??f.map.towns[town].market)
   if(!a?.length||!b?.length)return
   const work=!sick&&(job.p!==undefined||s.civic?.workers[key]?.[0]===2)
   return {...hours,out:street(a,b),move:false,purpose:sick?'就医':work?'工作':'在街区活动',indoors:job.p!==undefined,work}
@@ -570,7 +590,7 @@ export function locations(w:SocietyWorld){
     const who=profile(s,id)
     const home=visit?.at?visit.host:localHome(homes[town]??=homesAt(s,f.map,town),who)
     if(home===undefined&&id>=neighbors.length)return
-    const p=id<neighbors.length?resident(w,id,f).p:localDayTrip(w,f,who,town,home).p
+    const p=id<neighbors.length?resident(w,id,f).p:localDayTrip(w,f,who,town,home!).p
     found.set(key,p)
     return p
   }}
@@ -621,7 +641,9 @@ function roster(s:Society,f:Frame){
   for(let id=neighbors.length;id<rows.length;id++){
     const who=profile(s,id),town=rows[id][3]
     if(who.sick||!homes[town].length)continue
-    const plan=workRoute(s,f,who,town,localHome(homes[town],who))
+    const home=localHome(homes[town],who)
+    if(home===undefined)continue
+    const plan=workRoute(s,f,who,town,home)
     if(!plan?.work||plan.out.length<2)continue
     const inside=plan.indoors?plan.out[plan.out.length-1]:undefined
     list[town].push({...who,plan,inside,working:true})

@@ -51,23 +51,47 @@ function festivalOn(day:number){
 function localDay(t:Date){
   return Date.UTC(t.getFullYear(),t.getMonth(),t.getDate())/dayLength
 }
-export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp?:number}){
+function weatherNoise(a:number,b:number){
+  const s=Math.sin(a*127.1+b*311.7)*43758.5453123
+  return s-Math.floor(s)
+}
+export function worldWeather(day:number,season:number,hour:number,seed=0,at=day*dayLength):Weather{
+  const block=Math.floor(Math.max(0,Math.min(23.99,hour))/6)
+  const u=weatherNoise(day*13+block*5+season*31,seed*7+19)
+  const sky=season===1
+    ?(u<.46?0:u<.67?2:u<.77?6:u<.88?1:u<.97?5:4)
+    :season===3
+      ?(u<.40?0:u<.62?2:u<.77?6:u<.92?3:u<.97?4:1)
+      :season===2
+        ?(u<.48?0:u<.70?2:u<.82?6:u<.92?1:u<.98?4:5)
+        :(u<.44?0:u<.66?2:u<.79?6:u<.92?1:u<.97?4:5)
+  const base=[16,27,16,2][season]??16
+  const daily=(weatherNoise(day*17,seed+53)-.5)*6
+  const diurnal=-Math.cos(((hour-4)/24)*Math.PI*2)*4.5
+  const skyAdj=sky===0?2:sky===1||sky===5?-2.5:sky===3?-3:sky===6?-1:0
+  const temperature=Math.round(base+daily+diurnal+skyAdj)
+  return {at,sky,city:'世界气候',temperature,rise:null,set:null}
+}
+export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp?:number;seed?:number}){
   const t=new Date(w.time),year=t.getFullYear(),month=t.getMonth()+1,date=t.getDate()
   const day=localDay(t)
   const season=Math.floor((month+9)%12/3)
   const hour=t.getHours()+t.getMinutes()/60+t.getSeconds()/3600
   const real=realTime(w),today=new Date(real),obs=w.weather
   const holiday=real===w.time?day:localDay(today),realFestival=festivalOn(holiday)
+  const worldFestival=festivalOn(day)
   let dayStart=w.clock?.dayStart??day
   if(w.clock&&w.clock.realAt<today.setHours(0,0,0,0)){
     const elapsed=(real-today.getTime())*(w.clock.paused?0:w.clock.rate)
     dayStart=localDay(new Date(w.time-elapsed))
   }
-  const weather=freshWeather(obs,real)
-  const localSun=holiday===day?weather:undefined
+  const liveWeather=freshWeather(obs,real)
+  const simulated=holiday!==day
+  const weather=simulated?worldWeather(day,season,hour,w.seed??0,w.time):liveWeather
+  const localSun=holiday===day?liveWeather:undefined
   const rise=localSun?.rise??360,set=localSun?.set??1080
-  return {year,month,date,day,season,hour,festival:dayStart===day?realFestival:'',realFestival,dayStart,real,localSun,
-    sky:weather?.sky??7,weather,rise:rise/60,set:set/60,night:hour*60<rise||hour*60>=set}
+  return {year,month,date,day,season,hour,festival:dayStart===day?realFestival:'',realFestival,worldFestival,dayStart,real,localSun,
+    simulated,liveWeather,sky:weather?.sky??7,weather,rise:rise/60,set:set/60,night:hour*60<rise||hour*60>=set}
 }
 export function timeLabel(at:number){
   const d=new Date(at)

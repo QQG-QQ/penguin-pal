@@ -545,7 +545,7 @@ function proposal(plan:District,c:Census,day:number){
   for(let i=0;i<n;i++){
     if(lotRemoved(city,i)||lotHp(city,i)<100)continue
     const p=plan.parcels[i].p,kind=lotKind(plan,city,i)
-    const pressure=kind==='民居'&&c.people>n*5?1.4:1
+    const pressure=(kindMatches(kind,'民居')||kind==='茅草屋')&&c.people>n*5?1.4:1
     const value=pressure*(1+noise(p,day))/levels[i]
     if(value>score){best=i;score=value}
   }

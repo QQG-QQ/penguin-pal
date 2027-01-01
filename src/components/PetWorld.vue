@@ -48,8 +48,11 @@ const clockLabels={foreground:'观看时',background:'后台运行',offline:'退
 const birthday=ref(localBirthday()??''),birthdayError=ref('')
 const today=computed(()=>new Date(date.value?.real??0))
 const celebration=computed(()=>{
+  const cur=date.value
+  if(!cur)return ''
+  if(cur.simulated)return cur.worldFestival
   const d=today.value,md=[d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,'0')).join('-')
-  return [date.value?.realFestival,birthday.value===md?'生日快乐':''].filter(Boolean).join(' · ')
+  return [cur.realFestival,birthday.value===md?'生日快乐':''].filter(Boolean).join(' · ')
 })
 function updateBirthday(e:Event){
   try{
@@ -301,6 +304,7 @@ const weather=computed(()=>date.value?.sky??7)
 const weatherSource=computed(()=>{
   const obs=date.value?.weather
   if(!obs)return ''
+  if(date.value?.simulated)return '世界自然气候 · 随季节与昼夜变化'
   const cached=snapshot.value?.weatherStatus?'上次观测':'更新'
   return obs.city+' · IP 估算 · '+timeLabel(obs.at)+' '+cached
 })
@@ -478,7 +482,7 @@ onBeforeUnmount(()=>{
           <div class="season">{{seasons[date.season]}}</div>
           <div><b>{{date.year}}年{{date.month}}月{{date.date}}日</b>
             <span>{{celebration||(!zoom?'风屿大陆与西岸':placeName)}}　{{timeLabel(world.time)}}</span></div>
-          <div class="weather" :title="['wttr.in',weatherSource,weatherStatus].filter(Boolean).join(' · ')">
+          <div class="weather" :title="[date.simulated?'':'wttr.in',weatherSource,date.simulated?'':weatherStatus].filter(Boolean).join(' · ')">
             <component v-if="date.weather" :is="[date.night?Moon:Sun,CloudRain,Cloud,Snowflake,CloudFog,CloudLightning,Cloud][weather]" :size="20"/>
             {{skies[weather]}} {{date.weather?date.weather.temperature+'°C':''}}
           </div>

@@ -199,10 +199,26 @@ const jobs:Record<string,ObjectKind[]>={
   农户:['磨盘','育苗床'],面包师:['炉灶'],医生:['诊台'],铁匠:['熔炉','工作台'],退休居民:['长椅','椅子']
 }
 function useBy(w:World,p:Place,person:LocalPerson){
-  const {hour}=calendar(w)
+  const {hour,day}=calendar(w)
   if(habitats[p.kind])return ['观察点','水潭']
   if(person.sick)return ['诊台','药柜','床']
-  if(designFor(p.kind).gate==='私宅')return hour<6||hour>=21?['床']:Math.floor(hour)===12||hour>=17&&hour<19?['炉灶','沙发']:['沙发','椅子','镜子']
+  if(designFor(p.kind).gate==='私宅'){
+    if(hour<6||hour>=21)return ['床','椅子','沙发']
+    const phase=Math.floor(noise(person.key+day*17,Math.floor(hour/2)+p.p)*10)
+    if(Math.floor(hour)===12||hour>=17&&hour<19){
+      return phase<4?['炉灶','椅子','储物柜']:phase<7?['沙发','椅子','镜子']:['床','椅子','储物柜']
+    }
+    if(hour>=19){
+      if(person.age<14||person.age>=65||phase<3)return ['床','椅子','衣柜']
+      if(phase<5)return ['炉灶','椅子','储物柜']
+      if(phase<7)return ['书架','望远镜','长椅','储物柜','粮箱','沙发']
+      return ['沙发','椅子','镜子']
+    }
+    if(phase<3)return ['炉灶','椅子','储物柜']
+    if(phase<5)return ['床','椅子','衣柜']
+    if(phase<7)return ['书架','望远镜','长椅','储物柜','粮箱','沙发']
+    return ['沙发','椅子','镜子']
+  }
   return jobs[person.role]??['办公桌','柜台','仪表','工作台','资料柜','椅子']
 }
 export type Occupant={key:number;age:number;sick:boolean;role:string;object:number;elapsed:number}
@@ -224,17 +240,32 @@ function interiorPeople(w:World,town:number){
 const serviceRooms=Object.fromEntries(civilJobs.slice(1).map((role,i)=>[role,civilRooms[i+1]]))
 function seats(w:World,p:Place,people:LocalPerson[]){
   const visitors:Occupant[]=[],inside=interior(p,w.spaces?.places[p.id])
-  const usage=inside.items.map(()=>0)
+  const usage=inside.items.map(()=>0),roomLoad=inside.areas.map(()=>0)
   const {stay}=w.job
-  if(w.job.act!=='visit'&&stay?.id===p.id&&w.time>=stayTime(w)&&usage[stay.object]!==undefined)usage[stay.object]++
+  if(w.job.act!=='visit'&&stay?.id===p.id&&w.time>=stayTime(w)&&usage[stay.object]!==undefined){
+    usage[stay.object]++
+    roomLoad[inside.items[stay.object].room]++
+  }
+  const isHome=designFor(p.kind).gate==='私宅'
+  const {hour}=calendar(w),night=hour<6||hour>=21
   for(const a of people){
     const wishes=useBy(w,p,a)
-    const room=a.sick||designFor(p.kind).gate==='私宅'?undefined:serviceRooms[a.role]
+    const room=a.sick||isHome?undefined:serviceRooms[a.role]
     for(const kind of wishes){
-      const object=inside.items.findIndex((o,i)=>o.kind===kind&&usage[i]<objects[o.kind].capacity&&
-        (!room||inside.areas[o.room].name===room))
+      let object=-1,bestScore=Infinity
+      for(let i=0;i<inside.items.length;i++){
+        const o=inside.items[i]
+        if(o.kind!==kind||usage[i]>=objects[o.kind].capacity)continue
+        if(room&&inside.areas[o.room].name!==room)continue
+        if(isHome&&inside.areas[o.room].staff)continue
+        const score=isHome
+          ?roomLoad[o.room]*4+usage[i]*2+(night&&inside.areas[o.room].name==='卧室'?-3:0)+noise(a.key+i*7,p.p)
+          :i
+        if(score<bestScore){bestScore=score;object=i}
+      }
       if(object<0)continue
       usage[object]++
+      roomLoad[inside.items[object].room]++
       visitors.push({key:a.key,role:a.role,age:a.age,sick:a.sick,elapsed:a.elapsed,object})
       break
     }
@@ -253,7 +284,9 @@ function meetingSpot(w:World,place:Place,key:number){
   if(!person)return
   const map=interior(place,w.spaces?.places[place.id])
   const lobby=map.areas.findIndex(a=>!a.staff)
-  const object=person.object??map.items.findIndex(o=>o.room===lobby)
+  const targetRoom=person.object!==undefined?map.items[person.object].room:(person.room??lobby)
+  let object=person.object??map.items.findIndex(o=>o.room===targetRoom)
+  if(object<0)object=map.items.findIndex(o=>o.room===lobby)
   const item=map.items[object]
   if(item&&!map.areas[item.room].staff)return {item,object,map}
 }
@@ -269,7 +302,31 @@ export function visitStay(w:World,host:number,to:number){
 export function roomVisitors(w:World,p:Place){
   const people=visitors(w,p),assigned=seats(w,p,people)
   const objects=new Map(assigned.map(a=>[a.key,a.object]))
-  return people.map(a=>({...a,object:objects.get(a.key)}))
+  const map=interior(p,w.spaces?.places[p.id])
+  const publicRooms=map.areas.map((a,i)=>a.staff?-1:i).filter(i=>i>=0)
+  const lobby=publicRooms[0]??0
+  const roomLoad=map.areas.map(()=>0)
+  for(const {object} of assigned)roomLoad[map.items[object].room]++
+  const isHome=designFor(p.kind).gate==='私宅'
+  const {hour,day}=calendar(w),night=hour<6||hour>=21
+  return people.map(a=>{
+    const object=objects.get(a.key)
+    if(object!==undefined)return {...a,object,room:map.items[object].room}
+    let room=lobby
+    if(publicRooms.length>1){
+      let best=Infinity
+      for(const r of publicRooms){
+        const name=map.areas[r].name
+        const bias=isHome
+          ?(night&&name==='卧室'?-3:(hour>=17&&hour<19&&name==='厨房'?-1.5:0))
+          :0
+        const score=roomLoad[r]*3+bias+noise(a.key*19+day*7+Math.floor(hour/2),p.p+r*13)
+        if(score<best){best=score;room=r}
+      }
+    }
+    roomLoad[room]++
+    return {...a,object,room}
+  })
 }
 function activityDay(w:World){
   // Use a single working-hour sample for distant rooms, independent of the camera.

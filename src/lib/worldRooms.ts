@@ -1,7 +1,8 @@
 import {arrivalTime} from './worldJourney'
 import type {World} from './companionWorld'
 import {accessReason,activeStay,roomVisitors,placeById} from './worldPlaces'
-import {backDoor,cellX,cellY,entrance,habitats,indoorRoute,interior,objects,roomAt,side,stride,type Furniture,type Interior,type Place} from './worldInteriors'
+import {backDoor,cellX,cellY,designFor,entrance,habitats,indoorRoute,interior,objects,roomAt,side,stride,type Furniture,type Interior,type Place} from './worldInteriors'
+import {neighbors} from './worldRegions'
 import {noise,yOf} from './worldMap'
 import {uniform} from './worldScenery'
 import {serviceDisplay} from './worldExchange'
@@ -263,29 +264,92 @@ function fauna(ctx:Ctx,v:View,t:number,w:World){
     if(!i)caption(ctx,species,x,y-36)
   }
 }
-function visitorPositions(w:World,place:Place,map:Interior){
-  const visitors=roomVisitors(w,place)
+export function visitorPositions(w:World,place:Place,map:Interior,focusKey?:number){
+  let visitors=roomVisitors(w,place)
   if(!visitors.length)return []
+  const publicRooms=map.areas.map((area,i)=>area.staff?-1:i).filter(i=>i>=0)
+  const lobby=publicRooms[0]??0
+  // For private residences, show a realistic household slice instead of cramming 15+ residents into one apartment.
+  if(designFor(place.kind).gate==='私宅'){
+    const cap=Math.max(4,publicRooms.length*2)
+    if(visitors.length>cap){
+      const day=calendar(w).day
+      const mustKeep=(k:number)=>k===w.job.visitKey||k===focusKey||k<neighbors.length
+      const pinned=visitors.filter(a=>mustKeep(a.key))
+      const others=visitors.filter(a=>!mustKeep(a.key))
+        .sort((x,y)=>noise(x.key*29+day,place.p)-noise(y.key*29+day,place.p))
+      visitors=[...pinned,...others.slice(0,Math.max(0,cap-pinned.length))]
+    }
+  }
   const reserved=new Set(map.items.map(item=>item.at))
   const free=new Map<number,number[]>()
   for(const cell of map.cells){
-    if(cellY(cell)<6||cellY(cell)>=12||reserved.has(cell)||map.links.has(cell)||cellX(cell)===10)continue
-    const room=roomAt(cell)
+    const y=cellY(cell),x=cellX(cell),room=roomAt(cell)
+    if(y<6||y>=12||reserved.has(cell)||map.links.has(cell))continue
+    if(room===0&&y>=11&&Math.abs(x-10)<=1)continue
     if(!free.has(room))free.set(room,[])
     free.get(room)!.push(cell)
   }
   const taken=new Set<number>()
-  const lobby=map.areas.findIndex(area=>!area.staff)
+  const takenByRoom=new Map<number,number[]>()
+  const markTaken=(cell:number)=>{
+    taken.add(cell)
+    const room=roomAt(cell)
+    let list=takenByRoom.get(room)
+    if(!list)takenByRoom.set(room,list=[])
+    list.push(cell)
+  }
+  const nearItemSpot=(item:Furniture)=>{
+    const room=item.room,ix=cellX(item.at),iy=cellY(item.at)
+    const offsets=[-1,1,-side,side,-2,2,-side-1,-side+1,side-1,side+1,-2*side,2*side]
+    let best:number|undefined,bestDist=Infinity
+    for(const d of offsets){
+      const c=item.at+d
+      if(roomAt(c)!==room||!map.cells.has(c)||taken.has(c)||reserved.has(c)||map.links.has(c))continue
+      const y=cellY(c),x=cellX(c)
+      if(y<5||y>=12||(room===0&&y>=11&&Math.abs(x-10)<=1))continue
+      const dist=(x-ix)**2+(y-iy)**2
+      if(dist<bestDist){bestDist=dist;best=c}
+    }
+    return best
+  }
+  const pickScatteredSpot=(room:number,key:number)=>{
+    const pool=free.get(room)
+    if(!pool?.length)return undefined
+    const occ=takenByRoom.get(room)??[]
+    let bestIdx=-1,bestScore=-Infinity
+    for(let i=0;i<pool.length;i++){
+      const c=pool[i]
+      if(taken.has(c))continue
+      const x=cellX(c),y=cellY(c)
+      let minDist=99
+      for(const o of occ){
+        const d=Math.abs(x-cellX(o))+Math.abs(y-cellY(o))
+        if(d<minDist)minDist=d
+      }
+      // Prefer spreading away from existing occupants and staying in natural room interior (y=7..10, x=4..15)
+      const spread=occ.length?Math.min(minDist,5)*4:0
+      const interiorBonus=(y>=7&&y<=10?3.5:0)+(x>=4&&x<=15?1.5:0)-(y===11?2.5:0)
+      const score=spread+interiorBonus+noise(key*37+place.p,c)*2.5
+      if(score>bestScore){bestScore=score;bestIdx=i}
+    }
+    if(bestIdx<0)return undefined
+    const [picked]=pool.splice(bestIdx,1)
+    return picked
+  }
   return visitors.map(a=>{
     const item=a.object===undefined?undefined:map.items[a.object]
-    const at=item&&!taken.has(item.at)?item.at:free.get(item?.room??lobby)?.pop()??item?.at??entrance
-    taken.add(at)
+    const targetRoom=item?item.room:(a.room??lobby)
+    const at=item&&!taken.has(item.at)
+      ?item.at
+      :(item?nearItemSpot(item):undefined)??pickScatteredSpot(targetRoom,a.key)??item?.at??entrance
+    markTaken(at)
     return {a,at,pos:move(map,at,0,a.elapsed===120?120:a.elapsed/(w.clock?.rate??1))}
   })
 }
 export function occupiedRoom(w:World,place:Place,key?:number){
   const map=interior(place,w.spaces?.places[place.id])
-  return visitorPositions(w,place,map).find(({a,pos})=>
+  return visitorPositions(w,place,map,key).find(({a,pos})=>
     (key===undefined||a.key===key)&&!map.areas[pos.room].staff)?.pos.room
 }
 function crowd(ctx:Ctx,v:View,w:World,t:number){

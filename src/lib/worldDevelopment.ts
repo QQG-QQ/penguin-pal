@@ -6,7 +6,7 @@ import {adjust,contract,districtTitles,firm,office,outpostKinds,outpostLots,proj
 import {produceDay} from './worldProduction'
 import {financeDay,financeMonth} from './worldFinance'
 import {governance} from './worldLaw'
-import {buildable,develop,offsets,townBlueprints} from './worldTown'
+import {buildable,cityLots,develop,kindMatches,offsets,townBlueprints} from './worldTown'
 import {eraSuburbPools} from './worldCivData'
 import type {TectonicState} from './worldTectonics'
 import {minSpacingFor,scoreBuildingSite} from './worldZoning'
@@ -137,7 +137,9 @@ export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?
   if(!city||(!project&&city.levels.length<Math.min(plan.parcels.length,8))||c.stores<(project?55:35))return false
   const extra=city.extra??[]
   if(!project&&extra.length>=28)return false
-  if(!project&&era===undefined&&c.people<=(city.levels.length+extra.length)*3.6)return false
+  const homesCount=cityLots(plan,city).filter(a=>!a.removed&&a.hp>0&&(kindMatches(a.kind,'民居')||a.kind==='茅草屋')).length
+  const crowdedHousing=!project&&c.people>Math.max(1,homesCount)*8
+  if(!project&&era===undefined&&!crowdedHousing&&c.people<=(city.levels.length+extra.length)*3.6)return false
   const materials={木材:-4,工具:-1,钢材:-1}
   const factory=b.regions[i].companies[1]
   if(project&&(factory.closed||!factory.staff||extra.some(e=>e.kind===project)||!fits(s,i,materials)))return false
@@ -146,7 +148,8 @@ export function expandSuburb(map:Network,s:Society,i:number,era?:number,project?
   const pool=eraSuburbPools[tech]
   const memorialCount=s.registry?.memorials.filter(m=>m[3]===i).length??0
   const wantsCemetery=!project&&memorialCount>=4&&!extra.some(e=>e.kind==='城镇陵园')&&extra.length>=1
-  const kind=project??(wantsCemetery?'城镇陵园':pool[(extra.length+i+s.day)%pool.length])
+  const wantsHousing=!project&&!wantsCemetery&&(homesCount===0||c.people/Math.max(1,homesCount)>6)
+  const kind=project??(wantsCemetery?'城镇陵园':wantsHousing?pool[0]:pool[(extra.length+i+s.day)%pool.length])
   if(!townBlueprints.includes(kind as typeof townBlueprints[number]))return false
   const spacing=Math.max(4,minSpacingFor(kind))
   const pickSite=(strict:boolean)=>{

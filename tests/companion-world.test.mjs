@@ -2318,11 +2318,12 @@ test('世界时钟跨日不重复放假，天气与生日沿用现实日历且�
   for(let i=0;i<24;i++)advance(w,w.time+3600000,mind)
   const d=calendar(w)
   assert.equal(d.real,now+24*60000)
-  assert.equal(d.sky,1)
+  assert.equal(d.simulated,true)
+  assert.ok(d.sky>=0&&d.sky<=6,'加速跨日后应使用世界自然气候而非锁死现实天气')
   assert.equal(d.festival,'')
   assert.ok(d.realFestival.includes('除夕'))
   assert.ok(w.society.day===d.day)
-  assert.equal(calendar({...w,time:now+90*60000*60}).weather,undefined)
+  assert.equal(calendar({...w,time:now+90*60000*60}).liveWeather,undefined)
   assert.equal(calendar({...w,time:now+17*3600000*60}).festival,'春节')
   assert.ok(!JSON.stringify(w.clock).includes('02-29'))
   for(const bad of [{paused:1},{offline:true},{rate:2},{realAt:-1},{dayStart:.1},{city:'other'}]){
@@ -4146,4 +4147,88 @@ test('污染联动、因地制宜分区（含城镇陵园）、分级建筑建�
   assert.equal(rw2.job.act,'rest')
   assert.match(rw2.job.thought,/野果还没长熟/)
   assert.equal(rw2.animals.pendingFeed,undefined)
+})
+
+test('私宅室内分房与站位防扎堆、扩建优先补住房与城郊民居通勤',()=>{
+  const evening=new Date(2027,5,14,19,50).getTime()
+  const w=createWorld(53451,evening,mind)
+  const net=civ.civilization(w.seed)
+  const {spaces,roomVisitors}=deps['./worldPlaces']
+  const {interior,cellY}=deps['./worldInteriors']
+  const {visitorPositions}=deps['./worldRooms']
+  const dev=deps['./worldDevelopment']
+
+  // 1. Force many residents into town 0 and check a residential house at 19:50
+  const town0Houses=spaces(w).filter(p=>p.town===0&&p.id.startsWith('t0_')&&deps['./worldTown'].kindMatches(p.kind,'民居'))
+  assert.ok(town0Houses.length>0)
+  // Upgrade first house to 砖木民居 and inject extra town-0 residents to simulate crowded evening
+  const house=town0Houses[0]
+  const reg=w.society.registry
+  const baseKey=reg.next
+  for(let k=0;k<32;k++){
+    reg.rows.push([baseKey+k,w.society.day-9000-(k%5)*1200,k%2,0,-1,0,0,0])
+    reg.next++
+  }
+  w.society.counts[0].people+=32
+
+  const allVis=roomVisitors(w,house)
+  assert.ok(allVis.length>=8,'测试需构造足够多同住居民')
+  // Visitors must be distributed across multiple rooms, not 100% dumped into room 0 (客厅)
+  const visRooms=new Set(allVis.map(v=>v.room))
+  assert.ok(visRooms.size>=2,'19:50 私宅居民应分散到多个房间，而非全挤进客厅')
+
+  const planMap=interior(house,w.spaces?.places[house.id])
+  const placed=visitorPositions(w,house,planMap)
+  const publicRooms=planMap.areas.filter(a=>!a.staff).length
+  assert.ok(placed.length<=Math.max(4,publicRooms*2)+4,'私宅同屏展示人数应受限，不再二十人挤爆一室')
+  const placedRooms=new Set(placed.map(v=>v.pos.room))
+  assert.ok(placedRooms.size>=2,'同屏渲染居民应自然分散在客厅、厨房、卧室等房间')
+  const room0Placed=placed.filter(v=>v.pos.room===0)
+  assert.ok(room0Placed.length<=4,'客厅不应挤满十几人')
+  // Check nobody forms a bottom-row queue line at y=11 across all living-room standers
+  const y11Count=room0Placed.filter(v=>cellY(v.at)===11).length
+  assert.ok(y11Count<=2,'客厅站位不应齐刷刷排在最底下一排 y=11')
+
+  // 2. When housing is crowded, expandSuburb prioritizes building residential housing
+  w.society.counts[0].stores=200
+  const extraBefore=(w.society.counts[0].city.extra??[]).length
+  assert.equal(dev.expandSuburb(net,w.society,0,1,undefined,w.tectonics),true)
+  const builtKind=w.society.counts[0].city.extra[extraBefore].kind
+  assert.equal(builtKind,'砖木民居','住房拥挤时城镇扩建应优先建当前时代民居')
+
+  // 3. Era 0 茅草屋 counts as housing and suburb residents can still commute on workdays
+  const midday=new Date(2026,11,29,11,0).getTime()
+  const w2=createWorld(53451,midday,mind)
+  w2.society.counts[0].stores=200
+  assert.equal(dev.expandSuburb(net,w2.society,0,0,undefined,w2.tectonics),true)
+  const thatch=w2.society.counts[0].city.extra.find(e=>e.kind==='茅草屋')
+  assert.ok(thatch,'时代0住房紧张时应扩建茅草屋')
+  const walkers=society.localTravelers(w2,0,true)
+  assert.ok(walkers.length>0)
+})
+
+test('加速世界跨入夏季不再锁死现实冬雨与现实元旦，按季节昼夜动态变化天气',()=>{
+  const realJan1=new Date(2027,0,1,8,10).getTime()
+  const june11=new Date(2027,5,11,13,0).getTime()
+  const w=createWorld(53451,june11,mind)
+  const timer=deps['./worldClock']
+  w.clock={...timer.defaultTime,rate:360,foreground:360,realAt:realJan1,dayStart:calendar({time:june11}).day}
+  w.stamp=june11
+  w.weather={at:realJan1,city:'RealCity',sky:1,rise:430,set:1030,temperature:6}
+
+  const skiesSeen=new Set(),temps=[]
+  for(let d=0;d<14;d++){
+    for(const h of [9,15]){
+      const t=june11+d*dayLength+(h-13)*3600000
+      const c=calendar({...w,time:t})
+      assert.equal(c.simulated,true)
+      assert.equal(c.season,1,'6月应为夏季')
+      skiesSeen.add(c.sky)
+      temps.push(c.weather.temperature)
+      if(d===6)assert.equal(c.worldFestival,'','6月17日不应显示现实元旦')
+    }
+  }
+  assert.ok(skiesSeen.size>=3,'两周夏季天气应有晴/多云/雨等多种变化，不应一直下雨')
+  assert.ok(skiesSeen.has(0),'两周夏季应包含晴天')
+  assert.ok(Math.min(...temps)>=18&&Math.max(...temps)>=26,'夏季世界气温应合理，不应卡在现实冬季6°C')
 })
