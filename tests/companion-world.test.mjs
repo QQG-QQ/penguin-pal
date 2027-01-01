@@ -6339,6 +6339,29 @@ test('经济专项审查回归：E01权威国库联动/E02重整对手分录/E03
     const sample=econMod.sampleResidentEconomics(xr.society,xr.civ,0,20).find(r=>r.id===firstAdult[0])
     assert.ok(sample&&sample.status==='退休'&&sample.monthlyWage===0,'E11: 退休居民月薪须为 0 且状态标明退休')
 
+    // 居民月薪与个人资产须按个人购买力换算，严禁错乘宏观基建汇率导致 20x-80x 虚高
+    const xw=structuredClone(base),t2=xw.civ.towns[0]
+    xw.abyss.towns[0].techEra=2
+    t2.econ.currencyEra=2
+    t2.econ.avgWageMonthly=2800
+    t2.econ.householdConsumption=1500
+    t2.econ.householdTiers=[12000,36000,120000]
+    const activeWorker=xw.society.registry.rows.find(r=>r[3]===0&&r[5]>=0&&xw.society.day-r[1]>=20*365&&xw.society.day-r[1]<60*365&&(xw.society.civic.workers[r[0]]?.[0]??-1)>=0)
+    assert.ok(activeWorker)
+    const wk=xw.society.civic.workers[activeWorker[0]]
+    wk[0]=1;wk[1]=4;wk[2]=2;wk[7]=5
+    xw.society.civic.regions[0].companies[1].closed=false
+    xw.society.civic.regions[0].companies[1].staff=4
+    xw.society.civic.cash[ledger.person(activeWorker[0])]=30
+    const healthySample=econMod.sampleResidentEconomics(xw.society,xw.civ,0,30).find(r=>r.id===activeWorker[0])
+    assert.ok(healthySample,'E11: 应能抽样到在岗工人')
+    assert.ok(healthySample.monthlyWage>=1800&&healthySample.monthlyWage<=6000,`E11: 银元时代工人月薪应在合理购买力区间，实得=${healthySample.monthlyWage}`)
+    assert.ok(healthySample.personalAssets<100_000,`E11: 持有 30 微观币不应错乘宏观汇率暴涨，实得=${healthySample.personalAssets}`)
+    // 休病假工资须统一按 5 折计算
+    activeWorker[5]=xw.society.day+5
+    const sickSample=econMod.sampleResidentEconomics(xw.society,xw.civ,0,30).find(r=>r.id===activeWorker[0])
+    assert.ok(sickSample&&sickSample.status==='休病假'&&Math.abs(sickSample.monthlyWage-Math.round(healthySample.monthlyWage*0.5))<=2,'E11: 休病假月薪须统一按在岗工资 5 折计算')
+
     // 预算诊断必须准确统计在建已承诺额并给出无法立项的真实原因
     const xd=structuredClone(base)
     xd.civ.towns[0].econ.treasury=0

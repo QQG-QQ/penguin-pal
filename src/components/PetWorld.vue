@@ -1,42 +1,40 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
-import {Backpack,BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Compass,Eye,Flame,Heart,House,LocateFixed,Map as MapIcon,Maximize,Minimize,Minus,Moon,Plus,Snowflake,Sun,Star,Users,X} from '@lucide/vue'
-import {actions,calendar,crops,destination,fish,items,location,mature,neighbors,nextSite,projects,seasons,skies,timeLabel,wishes} from '../lib/companionWorld'
+import {BookOpen,Cloud,CloudFog,CloudLightning,CloudRain,Compass,Eye,Flame,Heart,House,LocateFixed,Map as MapIcon,Maximize,Minimize,Minus,Moon,Plus,Snowflake,Sun,X} from '@lucide/vue'
+import {actions,calendar,crops,destination,items,location,mature,neighbors,nextSite,projects,seasons,skies,timeLabel} from '../lib/companionWorld'
 import {daylight,rains} from '../lib/worldCalendar'
 import {journeyInfo} from '../lib/worldJourney'
-import {flora,microclimate} from '../lib/worldBiosphere'
-import {cropArt} from '../lib/worldFarmArt'
+import {microclimate} from '../lib/worldBiosphere'
 import {X as tileX,Y as tileY} from '../lib/worldScenery'
 import {channelName,localBirthday,type Snapshot} from '../lib/worldLife'
 import {speeds,clockModes,type ClockMode} from '../lib/worldClock'
 import {flight,surveyPoint} from '../lib/worldSurvey'
 import {inMarin,marin} from '../lib/worldEarth'
 import {inside,environment} from '../lib/worldNature'
-import CivilWorld from './CivilWorld.vue'
 import WorldAbyss from './WorldAbyss.vue'
 import WorldCiv from './WorldCiv.vue'
+import WorldFeed from './WorldFeed.vue'
 import {known,square} from '../lib/worldKnowledge'
-import WorldEvents from './WorldEvents.vue'
-import WorldGuide from './WorldGuide.vue'
 import {painter,type Camera} from '../lib/worldPaint'
 import {detailZoom,featureAt,maxZoom,panorama,placeAt,scaleFor,worldHeight,worldPoint,worldWidth,zoomAt,type MapFeature} from '../lib/worldCamera'
 import {cols,fields,plots,regionOf,regions,rows,tile,xOf,yOf} from '../lib/worldMap'
 import {occupiedRoom,roomView,type RoomCamera} from '../lib/worldRooms'
 import {accessReason,spaces} from '../lib/worldPlaces'
-import {habitats,interior,objects,type Place} from '../lib/worldInteriors'
+import {habitats,interior,type Place} from '../lib/worldInteriors'
 import {civilization,zones} from '../lib/worldCivilization'
-import {ledgerPartyName,summarizeLedger} from '../lib/worldLedger'
-import {currentEvents,resident} from '../lib/worldSociety'
+import {resident} from '../lib/worldSociety'
 import {citySummary} from '../lib/worldTown'
 import {censusByAge,personName} from '../lib/worldPopulation'
 import {rules} from '../lib/worldClimate'
 import {atlasHeight,atlasNorth,atlasPainter,atlasWest,atlasWidth,atlasX,atlasY,inAtlas,zoneColors} from '../lib/worldAtlas'
 import {describeLivestock,livestockCapacity,mountTrait} from '../lib/worldAnimals'
-import {allPetBuilds,customPlotMature,demolishedPetLandmarks,expansionRegionName} from '../lib/worldExpansion'
+import {allPetBuilds,customPlotMature,expansionRegionName} from '../lib/worldExpansion'
 import {farmDuration} from '../lib/worldExchange'
 import {describeScar} from '../lib/worldTerrain'
 import {describeTectonicMod} from '../lib/worldTectonics'
 import {companionArtwork} from '../lib/companionArtwork'
+import {personalVehicleSpecs} from '../lib/worldCivData'
+import {techEras} from '../lib/worldAbyssData'
 
 const snapshot=shallowRef<Snapshot>(),canvas=ref<HTMLCanvasElement>()
 const world=computed(()=>snapshot.value?.world)
@@ -74,20 +72,7 @@ const farm=computed(()=>{
   return {baseCleared,extra,ruined,cleared:baseCleared+extra-ruined,planted,ready}
 })
 const petBuilds=computed(()=>world.value?allPetBuilds(world.value,projects):[])
-const removedPetBuilds=computed(()=>world.value?demolishedPetLandmarks(world.value,projects):[])
-const petLedger=computed(()=>{
-  const entries=world.value?.society.civic?.entries
-  if(!entries||!net.value)return undefined
-  const summary=summarizeLedger(entries,key=>key==='pet')
-  return {
-    ...summary,
-    rows:summary.rows.slice(0,24).map(r=>({...r,partyName:ledgerPartyName(net.value!,r.party,personName)}))
-  }
-})
-const vCrop={mounted(canvas:HTMLCanvasElement,{value}:{value:string}){
-  const ctx=canvas.getContext('2d')!
-  cropArt((x,y,a,b,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,a,b)},12,18,value,1)
-}}
+const petVehicle=computed(()=>personalVehicleSpecs.find(v=>v.id===world.value?.civ?.pet.vehicleId))
 const goal=computed(()=>{
   const w=world.value,p=w&&nextSite(w)
   if(!w||!p)return
@@ -98,10 +83,17 @@ const goal=computed(()=>{
   })
   return {title,supplies}
 })
-const tabs=[{title:'日记',icon:BookOpen},{title:'背包',icon:Backpack},{title:'家园',icon:House},{title:'图鉴',icon:Compass},{title:'纪事',icon:Users},{title:'行程',icon:Compass},{title:'深渊',icon:Flame},{title:'文明',icon:MapIcon}]
+type TabKey='feed'|'home'|'trip'|'abyss'|'civ'
+const tabs:{key:TabKey;title:string;icon:typeof BookOpen}[]=[
+  {key:'feed',title:'动态',icon:BookOpen},
+  {key:'home',title:'家园',icon:House},
+  {key:'trip',title:'行程',icon:Compass},
+  {key:'abyss',title:'深渊',icon:Flame},
+  {key:'civ',title:'文明',icon:MapIcon}
+]
 const journey=computed(()=>world.value?journeyInfo(world.value):undefined)
 const formatDistance=(metres:number)=>metres<1000?Math.round(metres)+' 米':(metres/1000).toFixed(1)+' 公里'
-const tab=ref(0),follow=ref(true),zoom=ref(1.15),disconnected=ref(false)
+const tab=ref<TabKey>('feed'),follow=ref(true),zoom=ref(1.15),disconnected=ref(false)
 const camera:Camera={zoom:zoom.value,follow:true,x:.5,y:.5}
 const overview=ref(false),immersive=ref(false),viewed=ref(0),mini=ref<HTMLCanvasElement>(),atlas=ref<HTMLCanvasElement>()
 const position=computed(()=>world.value?location(world.value).from:0)
@@ -595,88 +587,53 @@ onBeforeUnmount(()=>{
       <section class="activity">
         <b v-if="journey?.away">{{journey.mode}} · {{journey.destination}}</b>
         <b v-else>{{follow&&activeRoom?activeRoom.name:flightView?'热气球考察':location(world).walking&&area!==target?'前往'+regions[target].name:actions[world.job.act]}}</b>
-        <div class="progress"><i :style="{width:100*(world.time-world.job.start)/(world.job.end-world.job.start)+'%'}"/></div>
-        <p>{{world.job.thought}}</p>
-        <span><Star :size="14" fill="currentColor"/>今日心愿　{{wishes[world.wish]}}</span>
-        <small v-if="world.aiOrder||world.aiPlan" class="plan">
-          <template v-if="world.aiPlan?.goal"><b>记挂目标</b> · {{world.aiPlan.goal}}<br/></template>
-          <b>{{world.aiOrder?'下一步打算':'AI 思路'}}</b> · {{world.aiOrder?.thought||world.aiPlan?.thought||''}}
-          <template v-if="world.aiOrder">（{{world.aiOrder.act==='tame'?'寻访驯兽':world.aiOrder.act==='livestock'?'添养家畜':world.aiOrder.act==='event'?'回应见闻':actions[world.aiOrder.act]}}<template v-if="world.aiOrder.region!==undefined"> · {{regions[world.aiOrder.region]?.name}}</template><template v-else-if="world.aiOrder.exploreUnknown"> · 探索未知方向</template><template v-else-if="world.aiOrder.balloon"> · 热气球远航</template>）</template>
-        </small>
+        <div class="progress"><i :style="{width:Math.max(0,Math.min(100,100*(world.time-world.job.start)/Math.max(1,world.job.end-world.job.start)))+'%'}"/></div>
       </section>
-      <nav><button v-for="(t,i) in tabs" :key="t.title" :aria-pressed="tab===i" :class="{selected:tab===i}" @click="tab=i"><component :is="t.icon" :size="16"/>{{t.title}}</button></nav>
+      <nav><button v-for="t in tabs" :key="t.key" :aria-pressed="tab===t.key" :class="{selected:tab===t.key}" @click="tab=t.key"><component :is="t.icon" :size="16"/>{{t.title}}</button></nav>
       <article :key="tab">
-        <template v-if="tab===0">
-          <div class="intent">
-            <p v-if="journey?.away">预计抵达 {{journey.eta}} <button @click="tab=5">查看行程</button></p>
-            <p v-else>预计 {{timeLabel(world.job.end)}} 结束{{world.energy<18?' · 需要恢复体力':goal?' · 筹备'+goal.title:''}}</p>
-            <small>所有行动、路线、建设与应对均由 AI 自主决策执行，无需人工确认。</small>
+        <template v-if="tab==='feed'">
+          <div v-if="journey?.away" class="intent">
+            <p>预计抵达 {{journey.eta}} <button @click="tab='trip'">查看行程</button></p>
           </div>
-          <div v-for="(entry,i) in world.journal" :key="entry.at+'-'+i" class="entry">
-            <small>{{entry.oldDay?'旧历程 · 第 '+entry.oldDay+' 天':new Date(entry.at).toLocaleDateString('zh-CN')+' · '+timeLabel(entry.at)}} <Star v-if="entry.important" :size="12" fill="currentColor"/></small>
-            <p>{{entry.text}}</p>
-          </div>
+          <WorldFeed :world="world" :enabled="!!snapshot.canSuggest&&!disconnected"
+            @look="lookAtTile" @send="listener.postMessage($event)"/>
         </template>
-        <template v-else-if="tab===1">
-          <h2>随身物资</h2>
-          <div class="bag"><div v-for="(name,key) in items" :key="key">{{name}} <b>{{world.bag[key]}}</b></div></div>
-          <details v-if="petLedger" class="district" open>
-            <summary>收入与支出 · 结余 {{world.bag.coin}} 贝币</summary>
-            <div class="ledger-sum">
-              <span class="in">近期收入 <b>+{{petLedger.income}}</b></span>
-              <span class="out">近期支出 <b>-{{petLedger.expense}}</b></span>
-              <span>净收支 <b>{{petLedger.net>=0?'+':''}}{{petLedger.net}}</b></span>
-            </div>
-            <div v-if="petLedger.items.length" class="ledger-cats">
-              <div v-for="c in petLedger.items" :key="c.item" class="ledger-cat">
-                <span>{{c.item}}</span>
-                <span>
-                  <b v-if="c.income" class="in">+{{c.income}}</b>
-                  <b v-if="c.expense" class="out">-{{c.expense}}</b>
-                </span>
-              </div>
-            </div>
-            <div v-if="petLedger.rows.length" class="ledger-rows">
-              <small v-for="(row,idx) in petLedger.rows.slice(0,12)" :key="idx" class="ledger-row">
-                <span>第 {{row.day}} 天 · {{row.item}}（{{row.partyName}}）</span>
-                <b :class="row.dir">{{row.dir==='in'?'+':'-'}}{{row.amount}}</b>
-              </small>
-            </div>
-            <small v-else>近期暂无贝币收支记录。</small>
-          </details>
-          <h2>收藏 · {{world.collection.length}}</h2>
-          <p>{{world.collection.join('、')||'还在寻找第一件藏品。'}}</p>
-          <h2>探索足迹</h2>
-          <p>矿洞 {{world.depth}} 层 · 工具 {{world.tool}} 级 · 收获 {{world.harvest}} 次</p>
-        </template>
-        <template v-else-if="tab===2">
+        <template v-else-if="tab==='home'">
           <template v-if="goal">
             <h2>正在筹备 · {{goal.title}}</h2>
             <div class="bag"><div v-for="s in goal.supplies" :key="s.item">{{s.item}} <b>{{Math.min(s.have,s.need)}} / {{s.need}}</b></div></div>
           </template>
-          <h2>动物伙伴 · {{world.animals?.tamed.length??0}} 只 · 每日需果蔬 {{Math.ceil((world.animals?.livestock.length??0)/6)}} · 累计出栏 {{world.animals?.harvested??0}} · 鲜肉 {{world.animals?.meat??0}}</h2>
+          <template v-if="world.civ">
+            <h2>装备与载具 · {{techEras[world.civ.pet.gearEra].name}}</h2>
+            <p class="hint">武装：<b>{{world.civ.pet.weapon}}</b> · {{world.civ.pet.armor}}</p>
+            <p class="hint">
+              载具：<b>{{petVehicle?petVehicle.name:'步行 / 活体坐骑'}}</b>
+              <template v-if="petVehicle">（油电 {{world.civ.pet.vehicleFuel}}%）</template>
+              <template v-if="world.civ.pet.wanted>0"> · <b style="color:#b8382c">通缉度 {{world.civ.pet.wanted}}</b></template>
+            </p>
+          </template>
+          <h2>动物与牧场</h2>
+          <p class="hint">伙伴 {{world.animals?.tamed.length??0}} 只 · 家畜 {{world.animals?.livestock.length??0}}/{{livestockCapacity(world)}} 只<template v-if="world.animals?.harvested"> · 累计出栏 {{world.animals.harvested}}</template></p>
           <template v-if="world.animals?.tamed.length">
             <div v-for="t in world.animals.tamed" :key="t.id" class="entry">
               {{t.nick}} · {{t.name}}（{{t.role==='mount'?'坐骑'+(mountTrait(t.kind)?' · '+mountTrait(t.kind):''):'伙伴'}} · 亲密 {{t.bond}}{{t.role==='mount'&&world.animals.mount===t.id?' · 骑乘中':''}}）
             </div>
           </template>
-          <p v-else class="hint">外出带些果蔬或鲜鱼，有机会结识坐骑与宠物。</p>
-          <details class="district" :open="!!world.animals?.livestock.length">
-            <summary>牧场家畜 · {{world.animals?.livestock.length??0}} / {{livestockCapacity(world)}} 只</summary>
+          <details class="district" :open="!!world.animals?.livestock.length&&world.animals.livestock.length<=8">
+            <summary>牧场家畜明细（{{world.animals?.livestock.length??0}} 只）</summary>
             <template v-if="world.animals?.livestock.length">
               <small v-for="a in world.animals.livestock" :key="a.id">{{describeLivestock(a,world.time)}}</small>
             </template>
-            <small v-else>建成鸡舍或牛棚后自动入栏，每日需投喂果蔬。</small>
-            <small v-if="world.animals?.huntedCount">生态限猎补给 {{world.animals.huntedCount}} 次</small>
+            <small v-else>建成鸡舍或牛棚后自动入栏。</small>
           </details>
           <h2>家园与农田</h2>
-          <p>农田已垦 {{farm?.cleared}} 块（基础 {{farm?.baseCleared}}<template v-if="farm?.extra"> + 自由开垦 {{farm.extra}}</template>，已种 {{farm?.planted}}，成熟 {{farm?.ready}}<template v-if="farm?.ruined">，受损 {{farm.ruined}}</template> · 无上限）</p>
+          <p class="hint">已垦 {{farm?.cleared}} 块 · 已种 {{farm?.planted}} · 成熟 {{farm?.ready}}<template v-if="farm?.ruined"> · 受损 {{farm.ruined}}</template></p>
           <div class="facilities">
             <button @click="watchFarm(false)">查看菜园</button>
             <button v-if="world.beds.length>plots.length" @click="watchFarm(true)">查看西侧农田</button>
-            <button v-if="world.customPlots?.length" @click="watchCustomFarm">定位自由农田（{{world.customPlots.length}}）</button>
+            <button v-if="world.customPlots?.length" @click="watchCustomFarm">自由农田（{{world.customPlots.length}}）</button>
           </div>
-          <h2>桌宠建筑 · {{petBuilds.length}} 处（点击定位 · 无上限）</h2>
+          <h2>桌宠建筑 · {{petBuilds.length}} 处</h2>
           <div v-if="petBuilds.length" class="facilities">
             <button v-for="b in petBuilds" :key="b.uid" :class="{damaged:b.hp<100}"
               :title="b.region+' · '+b.level+'级 · '+(b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好')+' · 点击定位'"
@@ -684,42 +641,9 @@ onBeforeUnmount(()=>{
               {{b.name}}<template v-if="b.level>1"> · {{b.level}}级</template><template v-if="b.hp===0"> · 废墟</template><template v-else-if="b.hp<100"> · {{b.hp}}%</template>
             </button>
           </div>
-          <p v-else class="hint">当前为小帐篷，建成后可点击任意建筑直达位置。</p>
-          <details v-if="removedPetBuilds.length" class="sub">
-            <summary>已拆除旧址（{{removedPetBuilds.length}} 处）</summary>
-            <div class="facilities">
-              <button v-for="b in removedPetBuilds" :key="b.uid" class="damaged" :title="b.region+' · 已拆除空地'" @click="locateBuild(b.p)">
-                {{b.name}}（已拆除）
-              </button>
-            </div>
-          </details>
-          <p v-if="world.decor.length">布置：{{world.decor.join('、')}}</p>
-          <p v-if="watching">{{watching.name}} · 到访 {{watching.state?.visits??0}} 次 · 物资 {{watching.state?.stock??0}}</p>
-          <h2>聚落与工程 · {{world.society.counts.reduce((n,c)=>n+c.people,0)}} 人</h2>
-          <div class="facilities lot-view" role="group" aria-label="选择建筑观察方式">
-            <button :aria-pressed="!showInterior" @click="showInterior=false">看外观</button>
-            <button :aria-pressed="showInterior" @click="showInterior=true">看内部</button>
-          </div>
-          <details v-for="(town,i) in towns" :key="town.p" class="district" :open="town.detail.workProgress>=0">
-            <summary>{{town.name}} · {{town.people}}人<span v-if="town.detail.work" class="tag">{{town.detail.work}}</span></summary>
-            <div class="work-box">
-              <p><b>工程：</b>{{town.detail.work||'暂无在建'}}<small v-if="town.detail.work"> · {{town.detail.workNote}}</small></p>
-              <div v-if="town.detail.workProgress>=0" class="progress"><i :style="{width:town.detail.workProgress+'%'}"/></div>
-            </div>
-            <button class="place" @click="lookAtTile(town.detail.square)">查看街区 ↗<small>{{town.event}} · 库存 {{town.stores}}<template v-if="town.sick"> · 患病 {{town.sick}}</template></small></button>
-            <details class="sub">
-              <summary>查看建筑（{{town.detail.buildings.length}} 处）</summary>
-              <div class="facilities">
-                <button v-for="b in town.detail.buildings" :key="b.p+'-'+(b.primary?'p':'a')"
-                  :class="{damaged:b.removed||b.hp<100}"
-                  :title="b.removed?'已拆除空地':b.hp===0?'已毁废墟':b.hp<100?'受损 '+b.hp+'%':'完好'"
-                  @click="inspectLot(i,b.p)">
-                  {{b.kind}}{{b.level>1?' · '+b.level+'级':''}}<template v-if="b.removed"> · 已拆</template><template v-else-if="b.hp===0"> · 废墟</template><template v-else-if="b.hp<100"> · {{b.hp}}%</template>
-                </button>
-              </div>
-            </details>
-          </details>
-          <details class="district" :open="acquaintances.length>0&&acquaintances.length<=6">
+          <p v-else class="hint">当前为小帐篷，建成后可点击直达。</p>
+          <p v-if="world.decor.length" class="hint">布置：{{world.decor.join('、')}}</p>
+          <details class="district" :open="acquaintances.length>0&&acquaintances.length<=5">
             <summary>熟识邻居 · {{acquaintances.length}} 人</summary>
             <template v-if="acquaintances.length">
               <button v-for="a in acquaintances" :key="a.key" class="person" @click="watchNeighbor(a)">
@@ -727,14 +651,25 @@ onBeforeUnmount(()=>{
                 <small>{{regions[regionOf(a.p)].name}} · 来往 {{world.friends[a.id]}} 次</small>
               </button>
             </template>
-            <small v-else>暂未结识邻居，外出拜访后会显示在这里。</small>
+            <small v-else>外出拜访后会显示在这里。</small>
           </details>
           <details class="district">
-            <summary>城镇生活与产业</summary>
-            <CivilWorld :world="world" @look="lookAtTile"/>
-          </details>
-          <details v-if="world.society.history.length" class="district"><summary>地方纪事 · {{world.society.history.length}}</summary>
-            <p v-for="e in currentEvents(world)" :key="e.date">{{e.date}}　{{e.text}}</p>
+            <summary>查看城镇街区与建筑室内（{{towns.length}} 城）</summary>
+            <div class="facilities lot-view" role="group" aria-label="选择建筑观察方式">
+              <button :aria-pressed="!showInterior" @click="showInterior=false">看外观</button>
+              <button :aria-pressed="showInterior" @click="showInterior=true">看内部</button>
+            </div>
+            <details v-for="(town,i) in towns" :key="town.p" class="sub">
+              <summary>{{town.name}} · {{town.people}}人<span v-if="town.detail.work"> · {{town.detail.work}}</span></summary>
+              <button class="place" @click="lookAtTile(town.detail.square)">定位街区 ↗</button>
+              <div class="facilities">
+                <button v-for="b in town.detail.buildings.filter(x=>!x.removed)" :key="b.p+'-'+(b.primary?'p':'a')"
+                  :class="{damaged:b.hp<100}"
+                  @click="inspectLot(i,b.p)">
+                  {{b.kind}}{{b.level>1?' · '+b.level+'级':''}}<template v-if="b.hp===0"> · 废墟</template><template v-else-if="b.hp<100"> · {{b.hp}}%</template>
+                </button>
+              </div>
+            </details>
           </details>
           <details v-if="memorials.length" class="district"><summary>居民纪念册 · {{memorials.length}} 位</summary>
             <p v-for="m in memorials" :key="m[0]" class="entry">
@@ -743,24 +678,23 @@ onBeforeUnmount(()=>{
             </p>
           </details>
         </template>
-        <template v-else-if="tab===5&&journey">
+        <template v-else-if="tab==='trip'&&journey">
           <h2>当前位置 · {{regions[area].name}}</h2>
           <section class="roadbook">
             <b>{{journey.away?journey.mode+' → '+journey.destination:actions[world.job.act]}}</b>
             <template v-if="journey.away">
               <div v-if="journey.total" class="progress"><i :style="{width:100*journey.done/journey.total+'%'}"/></div>
               <p v-if="journey.total">已行 {{formatDistance(journey.done)}} · 余 {{formatDistance(journey.total-journey.done)}}</p>
-              <p v-if="journey.ticket">{{journey.ticket}} · 票价 {{world.job.march?.paid??'—'}} 贝币</p>
+              <p v-if="journey.ticket">{{journey.ticket}}</p>
               <p>预计抵达 {{journey.eta}}</p>
             </template>
             <p v-else>当前没有在途行程</p>
             <button @click="follow=true;outside()">跟随企鹅</button>
-            <p v-if="world.job.resupply">{{world.job.thought}}</p>
           </section>
           <h2>随身补给</h2>
           <div class="bag">
             <span>口粮 {{world.pack?.food??0}} 份</span><span>饮水 {{world.pack?.water??0}} 份</span>
-            <span>贝币 {{world.bag.coin}}</span><span>帐篷 {{world.pack?.tent??0}} 夜</span>
+            <span>帐篷 {{world.pack?.tent??0}} 夜</span>
             <span v-if="world.pack?.pass">返程船票 1 张</span>
           </div>
           <details v-if="acquaintances.length" class="district">
@@ -771,36 +705,8 @@ onBeforeUnmount(()=>{
             </button>
           </details>
         </template>
-        <WorldEvents v-else-if="tab===4" :world="world" :enabled="!!snapshot.canSuggest&&!disconnected"
-          @look="lookAtTile" @send="listener.postMessage($event)"/>
-        <WorldAbyss v-else-if="tab===6" :world="world" @look="lookAtTile"/>
-        <WorldCiv v-else-if="tab===7" :world="world" @look="lookAtTile"/>
-        <template v-else>
-          <template v-if="local">
-            <h2>镜头所在地 · {{activeRoom?.place.kind??local.c.habitat}}</h2>
-            <p>{{local.temperature}} ℃ · 湿度 {{local.humidity}}%</p>
-            <details v-if="local.basin"><summary>当地植被与生态</summary>
-              <p>野生种群 {{local.basin.game??'—'}}</p>
-              <div class="bag"><div v-for="(name,i) in flora" :key="name">{{name}}<b>{{local.basin.plants[i]}}</b></div></div>
-            </details>
-          </template>
-          <details v-if="activeRoom" open><summary>当前房间设施</summary>
-            <template v-for="(o,k) in objects" :key="k">
-              <p v-if="activeRoom.map.items.some(a=>a.room===activeRoom?.room&&a.kind===k)">{{k}} · {{o.verb}}{{o.energy?' · 体力 +'+o.energy:''}}</p>
-            </template>
-          </details>
-          <h2>地区 · {{explored}} / {{regions.length}}</h2>
-          <button v-for="(region,i) in regions" :key="region.name" class="place" @click="lookAt(i)">
-            <i :style="{background:region.tint}"></i>{{region.name}}<small>{{world.lands[i].visits?region.special:'未到访'}}</small>
-          </button>
-          <WorldGuide :world="world" :near="near" @look="survey"/>
-          <template v-for="book in [{name:'鱼类',list:fish},{name:'作物',list:crops}]" :key="book.name">
-            <h2>{{book.name}} · {{book.list.filter(s=>world?.collection.includes(s)).length}} / {{book.list.length}}</h2>
-            <div class="catalog"><span v-for="s in book.list" :key="s" :class="{found:world.collection.includes(s)}">
-              <canvas v-if="book.list===crops" v-crop="s" width="24" height="24" aria-hidden="true"></canvas>{{s}}
-            </span></div>
-          </template>
-        </template>
+        <WorldAbyss v-else-if="tab==='abyss'" :world="world" @look="lookAtTile"/>
+        <WorldCiv v-else-if="tab==='civ'" :world="world" @look="lookAtTile"/>
       </article>
       <footer v-if="snapshot.storage&&snapshot.storage!=='本机存档'">{{snapshot.storage}}</footer>
     </aside>

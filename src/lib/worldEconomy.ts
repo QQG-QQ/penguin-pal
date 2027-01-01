@@ -855,7 +855,9 @@ export interface ResidentRealEcon {
 export function sampleResidentEconomics(s:Society,civ:CivState,i:number,limit=6):ResidentRealEcon[]{
   const tc=civ.towns[i],econ=tc?.econ,b=s.civic
   if(!econ||!s.registry||!b)return []
-  const rate=yuanPerMicroCoin(econ.currencyEra)
+  // Personal micro-coin purchasing power anchored to real town average monthly wage (~18 micro coins/month = 4.5 coins/week),
+  // distinct from macro urban infrastructure yuanPerMicroCoin(era) so individual wages/assets never inflate by 20x-80x.
+  const personalCoinYuan=Math.max(10,econ.avgWageMonthly/18)
   const out:ResidentRealEcon[]=[]
   for(const [slot,row] of s.registry.rows.entries()){
     if(row[3]!==i||row[5]<0)continue
@@ -870,13 +872,14 @@ export function sampleResidentEconomics(s:Society,civ:CivState,i:number,limit=6)
     const employed=!retired&&sec>=0&&!employerClosed&&(!empCo||empCo.staff>0)
     const hoursWorked=b.paidHours?.[key]??0
     const secMult=sec===4?1.45:sec===1?1.15:sec===3?1.1:sec===5?1.08:sec===2?1.0:sec===0?0.82:0.35
-    const modelWage=Math.round(econ.avgWageMonthly*secMult*(0.65+skill*0.07+edu*0.09))
-    const contractedYuan=contractWeekly>0?Math.round(contractWeekly*4*rate*(sick?0.5:1)):modelWage
-    const wage=!employed?0:clampMoney(contractWeekly>0?Math.round(contractedYuan*0.6+modelWage*0.4):modelWage)
+    const modelWage=Math.round(econ.avgWageMonthly*secMult*(0.72+skill*0.06+edu*0.08))
+    const contractedYuan=contractWeekly>0?Math.round((contractWeekly/4.5)*econ.avgWageMonthly*secMult):modelWage
+    const baseWage=contractWeekly>0?Math.round(contractedYuan*0.6+modelWage*0.4):modelWage
+    const wage=!employed?0:clampMoney(Math.round(baseWage*(sick?0.5:1)))
     const status=retired?'退休':sick?'休病假':employerClosed?'停业待岗':employed?'在岗':'待业'
     const tierBase=edu>=4||skill>=7?econ.householdTiers[2]*0.35:edu>=2||skill>=4?econ.householdTiers[1]:econ.householdTiers[0]
     const microCash=b.cash[person(key)]??0
-    const personalAssets=clampMoney(Math.round(tierBase+microCash*rate))
+    const personalAssets=clampMoney(Math.round(tierBase+microCash*personalCoinYuan))
     const monthlyExpense=clampMoney(Math.round(econ.householdConsumption*(0.7+edu*0.08)))
     out.push({id:key,name:prof.name,role:prof.role,status,hoursWorked,monthlyWage:wage,personalAssets,monthlyExpense})
     if(out.length>=limit)break
