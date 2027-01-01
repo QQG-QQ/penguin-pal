@@ -1,6 +1,7 @@
 import type {World} from './companionWorld'
 import {civilization,nearTown,openLand,wilderness} from './worldCivilization'
 import {blocked,catalog,dutyAt,dutyPosition,hourMs,type Incident,type Kind} from './worldEventData'
+import {tectonicBlocked} from './worldTectonics'
 import {calendar} from './worldCalendar'
 import {routeProfile,walkingSpeed,walkDuration} from './worldTravel'
 import {availableFood,firm,office,stock,transfer} from './worldLedger'
@@ -60,7 +61,7 @@ function response(e:Incident,a:LocalPerson){
 function approach(w:World,a:Pick<LocalPerson,'p'|'role'>,target:number,wait=false){
   const map=civilization(w.seed)
   const ranger=a.role==='护林员'||a.role==='科研员'
-  const route=path(w.seed,a.p,target,[],p=>p===a.p||(wait||!blocked(w.events,p))&&
+  const route=path(w.seed,a.p,target,[],p=>p===a.p||(wait||!blocked(w.events,p))&&!tectonicBlocked(w,p)&&
     map.layout.land.get(p)?.street!==false&&(openLand(w.seed,p)||ranger&&wilderness(environment(w.seed,xOf(p),yOf(p)))===1))
   return route.length<=(wait?240:120)?route:[]
 }
@@ -182,7 +183,8 @@ export function rememberCrew(w:World,e:Incident){
   const keys=Object.keys(book.service)
   for(const key of keys.slice(0,-96))delete book.service[Number(key)]
   const aid=helpers.filter(d=>roles[e.kind]?.includes(d.role)||d.task==='协助救援')
-  return aid.length+e.help
+  const petAid=e.help?e.help+Math.floor((w.civ?.pet.gearEra??0)/3):0
+  return aid.length+petAid
 }
 export function participants(e:Pick<Incident,'kind'|'people'>){
   return (e.people.length?e.people.slice(0,3).map(personName).join('、')+' · ':'')+catalog[e.kind].name

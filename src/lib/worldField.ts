@@ -3,12 +3,13 @@ import type {FieldUnit} from './worldCivData'
 import type {Network} from './worldCivilization'
 import {blocked} from './worldEventData'
 import {cols,connected,distance,passable,path,terrain} from './worldMap'
+import {tectonicBlocked} from './worldTectonics'
 import {cityTile,facility} from './worldTown'
 import {routeIndex,routeProfile,street,walkingSpeed} from './worldTravel'
 
 export const fieldStep=300000
 export const shiftMs=8*3600000
-type FieldWorld=Pick<World,'society'|'events'|'built'>
+type FieldWorld=Pick<World,'society'|'events'|'built'>&Partial<Pick<World,'tectonics'>>
 
 export function patrolPost(map:Network,w:FieldWorld,i:number){
   const plan=map.layout.districts[i],c=w.society.counts[i]
@@ -36,7 +37,7 @@ export function patrolLeg(map:Network,w:FieldWorld,u:FieldUnit,alert?:number){
 }
 
 function clearTile(map:Network,w:FieldWorld,p:number){
-  return !blocked(w.events,p)&&cityTile(map.layout,w.society.counts,p,w.built)?.street!==false
+  return !blocked(w.events,p)&&!tectonicBlocked(w,p)&&cityTile(map.layout,w.society.counts,p,w.built)?.street!==false
 }
 
 function openTile(map:Network,w:FieldWorld,p:number){
@@ -87,7 +88,7 @@ export function fieldPace(u:FieldUnit,sky:number){
 }
 
 function fieldIndex(map:Network,u:FieldUnit,ms:number,w:FieldWorld){
-  const route=u.route!,profile=routeProfile(map,route)
+  const route=u.route!,profile=routeProfile(map,route,w.tectonics)
   const start=u.progress*profile.effort
   const end=start+ms*(u.pace??0)/3600
   const index=routeIndex(profile.costs,end)

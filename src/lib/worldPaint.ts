@@ -14,7 +14,7 @@ import {eventPoint,eventRegion,marin,type Kind} from './worldEventData'
 import {inMarin} from './worldEarth'
 import {civilization,locality} from './worldCivilization'
 import {fieldDay,localTravelers,resident} from './worldSociety'
-import {cityTile,offsets,type District} from './worldTown'
+import {cityTile,type District} from './worldTown'
 import {rules} from './worldClimate'
 import {buildings,overgrown,projectModel} from './worldBuildings'
 import {balloon,streams,tint,vegetation,wildFloor,wildTree} from './worldWilderness'
@@ -24,7 +24,7 @@ import type {Climate} from './worldEarth'
 import type {Encounter} from './worldEcology'
 import {companionArtwork} from './companionArtwork'
 import {calendar,dayLength,location,mature,neighbors,playbackTime,type World} from './companionWorld'
-import {belt,biome,blendColor,cols,dune,fields,fromVillage,glacier,lift,sea,seaDepth,noise,north,plots,maxLevel,regions,rows,sites,terrain,tile,waterfalls,west,wet,xOf,yOf} from './worldMap'
+import {belt,biome,blendColor,cols,distance,dune,fields,fromVillage,glacier,lift,sea,seaDepth,noise,north,plots,maxLevel,regions,rows,sites,terrain,tile,waterfalls,west,wet,xOf,yOf} from './worldMap'
 import {crops,works} from './worldRegions'
 import {X,Y,cascade,ledge,stall,undergrowth,uniform,type Brush} from './worldScenery'
 import {wildlife} from './worldFauna'
@@ -35,8 +35,8 @@ import {activeMount,companionPets,isAdultLivestock,type TamedAnimal} from './wor
 import {dayLength as worldDayMs} from './worldCalendar'
 import {saplingStage,scarKinds,scarMap,type TerrainScar} from './worldTerrain'
 import {tectonicModMap,type TectonicMod} from './worldTectonics'
-import {detailZoom,projection,scaleFor,unit,worldWidth as width,worldHeight as height} from './worldCamera'
-export {scaleFor} from './worldCamera'
+import {buildRoadOverlay,detailZoom,projection,scaleFor,townEraOf,unit,worldWidth as width,worldHeight as height} from './worldCamera'
+export {buildRoadOverlay,scaleFor} from './worldCamera'
 
 type Ctx=CanvasRenderingContext2D
 const ink='#50383b',wood='#a35d3c',light='#ffd582'
@@ -140,7 +140,7 @@ function wild(r:Brush,c:Cell,p:number,tone:string[],n:number){
     }
   }else tree(r,x,y,tone,n)
 }
-type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;yards:Set<number>;scars:Map<number,TerrainScar>;tectonics:Map<number,TectonicMod>}
+type TerrainView={w:World;season:number;read:Sample;detours:Set<number>;pavedRoads:Set<number>;modernRoads:Set<number>;yards:Set<number>;scars:Map<number,TerrainScar>;tectonics:Map<number,TectonicMod>}
 function drawTectonicFloor(r:Brush,p:number,mod:TectonicMod){
   const [,kind,elevDelta,,intensity]=mod,u=xOf(p)*unit,v=Y(p)-12,cx=u+12,cy=v+12
   if(kind==='lake'){
@@ -274,19 +274,50 @@ function ground(r:Brush,p:number,view:TerrainView){
       cropArt(r,u+12,v+15,crop.name,district.growth/(100*crop.days))
   }
   if(kind==='trail'||road&&!wet(kind)){
-    const paved=land.lot&&land.lot.town>=0&&w.society.counts[land.lot.town].people>=60
+    const townIdx=land.lot&&land.lot.town>=0?land.lot.town:-1
+    const townEra=townIdx>=0?townEraOf(w,townIdx):0
+    const modern=view.modernRoads.has(p)||townEra>=4
+    const paved=modern||view.pavedRoads.has(p)||(townIdx>=0&&(w.society.counts[townIdx].people>=60||townEra>=2))
     const plaza=land.lot?.paving==='plaza',main=land.lot?.paving==='main'
-    r(u,v,24,24,paved?plaza?'#e2cfab':main?'#cbbda6':'#dbc4a2':'#ebc883')
-    if(paved)for(let j=0;j<3;j++){
-      r(u,v+j*8,24,1,'#7a645437')
-      r(u+(j%2?6:16),v+j*8,1,8,'#80675244')
-      r(u+(j%2?7:1),v+j*8+1,13,1,'#fff8ca69')
+    const isRoadAt=(q:number)=>detours.has(q)||!!cityTile(map.layout,w.society.counts,q,w.built)?.street||terrain(w.seed,q)==='trail'
+    if(modern&&!plaza){
+      const futuristic=townEra>=5
+      r(u,v,24,24,futuristic?(main?'#344252':'#3d4e61'):(main?'#49505a':'#565e69'))
+      const hConn=isRoadAt(tile(x-1,y))||isRoadAt(tile(x+1,y))
+      const vConn=isRoadAt(tile(x,y-1))||isRoadAt(tile(x,y+1))
+      const stripe=futuristic?(townEra===6?'#ff80ec':'#68ebff'):'#f2e39b'
+      if(hConn&&!vConn)r(u+4,v+11,14,2,stripe)
+      else if(vConn&&!hConn)r(u+11,v+4,2,14,stripe)
+      else r(u+10,v+10,4,4,futuristic?'#68ebff99':'#d8e2eb88')
+      for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
+        if(isRoadAt(tile(x+dx,y+dy)))continue
+        r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,futuristic?'#85a6bd':'#a8b1bc')
+      }
+    }else if(townEra===3&&!plaza){
+      // Setts in staggered courses, with stone gutters along the street edge.
+      r(u,v,24,24,'#514c50')
+      for(let row=0;row<4;row++)for(let col=-1;col<3;col++){
+        const left=col*8+(row%2)*4
+        const x0=Math.max(0,left),x1=Math.min(24,left+7)
+        if(x1>x0)r(u+x0,v+row*6,x1-x0,5,main?'#887b73':(row+col)%2?'#a08d7d':'#988373')
+      }
+      for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
+        if(isRoadAt(tile(x+dx,y+dy)))continue
+        r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,'#c4b6a0')
+      }
+    }else{
+      r(u,v,24,24,paved?plaza?'#e2cfab':main?'#cbbda6':'#dbc4a2':'#ebc883')
+      if(paved)for(let j=0;j<3;j++){
+        r(u,v+j*8,24,1,'#7a645437')
+        r(u+(j%2?6:16),v+j*8,1,8,'#80675244')
+        r(u+(j%2?7:1),v+j*8+1,13,1,'#fff8ca69')
+      }
+      for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
+        if(isRoadAt(tile(x+dx,y+dy)))continue
+        r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,paved?'#988673':'#d0b465')
+      }
+      if(!paved){r(u+5+n*9,v+6,5,3,'#d6ad65');r(u+6,v+16*n,6,2,'#ffe0a0')}
     }
-    for(const [dx,dy] of [[0,1],[0,-1],[1,0],[-1,0]]){
-      if(cityTile(map.layout,w.society.counts,tile(x+dx,y+dy),w.built)?.street||terrain(w.seed,tile(x+dx,y+dy))==='trail')continue
-      r(u+(dx>0?21:0),v+(dy>0?21:0),dx?3:24,dy?3:24,paved?'#988673':'#d0b465')
-    }
-    if(!paved){r(u+5+n*9,v+6,5,3,'#d6ad65');r(u+6,v+16*n,6,2,'#ffe0a0')}
   }
   const scar=view.scars.get(p)
   if(scar)drawScarFloor(r,p,scar,w.time)
@@ -308,6 +339,11 @@ function ground(r:Brush,p:number,view:TerrainView){
   if(!road&&!(kind==='crossing'&&w.built.includes('bridge'))&&p!==sites.bridge&&kind!=='ford')return
   if(!road&&kind==='ford'&&!(x>west&&x<west+34&&y===north+12))return
   if(!road&&!w.built.includes('bridge')){stone(r,u+6,v+12);stone(r,u+19,v+15);return}
+  if(view.modernRoads.has(p)){
+    r(u,v-1,24,26,'#3a414a');r(u+1,v+1,22,22,'#5b6470');r(u+5,v+11,14,2,'#f2e39b')
+    for(const k of [-3,21]){r(u,v+k,24,4,'#9aa5b1');r(u+2,v+k-3,4,7,'#3a414a')}
+    return
+  }
   for(let j=0;j<3;j++){r(u+j*8,v-2,8,29,ink);r(u+j*8+1,v,7,25,'#cf8551');r(u+j*8+1,v,2,24,'#f4b36a')}
   for(const k of [-4,20]){r(u,v+k,24,5,wood);r(u,v+k,24,2,light);r(u+2,v+k-4,5,9,ink)}
 }
@@ -464,12 +500,14 @@ function terrainBlock(view:TerrainView,bx:number,by:number){
       const local=inside(x,y)
       const affected=local?eventRegion(tile(x,y)):inMarin(x,y)?eventRegion(marin):-1
       const damage=w.events?.habitat[affected]??0
-      if(damage&&n*100<damage&&cell.cover>.2&&cell.depth===0&&!(local&&wet(terrain(w.seed,tile(x,y))))){
-        if(local&&civilization(w.seed).layout.land.has(tile(x,y)))continue
-        const u=x*unit+12,v=local?Y(tile(x,y)):y*unit+12
+      const tp=local?tile(x,y):-1
+      const nearHome=local&&distance(tp,w.home)<=3
+      if(damage&&cell.kind==='tree'&&n*100<damage&&cell.depth===0&&!nearHome&&!(local&&wet(terrain(w.seed,tp)))){
+        if(local&&(civilization(w.seed).layout.land.has(tp)||detours.has(tp)||view.yards.has(tp)))continue
+        const u=x*unit+12,v=local?Y(tp):y*unit+12
         oval(r,u,v,9,4,'#65453788')
         r(u-3,v-7,6,8,'#685649');r(u-2,v-7,4,2,'#b89a6b')
-        if(damage<35)r(u+3,v-5,5,4,'#80aa48')
+        if(damage<60)r(u+3,v-5,5,4,'#80aa48')
         continue
       }
       if(!local){
@@ -525,9 +563,11 @@ function forestFloor(r:Brush,p:number,b:Basin,n:number,season:number){
 function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
   const blocks=new Map<string,HTMLCanvasElement>()
   let detours=new Set<number>()
-  const yards=new Set<number>()
+  let pavedRoads=new Set<number>()
+  let modernRoads=new Set<number>()
+  let yards=new Set<number>()
   const r=brush(ctx)
-  let revision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined,scars=new Map<number,TerrainScar>(),tectonics=new Map<number,TectonicMod>()
+  let revision='',roadRevision='',read:Sample,animals:ReturnType<typeof wildlife>,climate:Climate|undefined,scars=new Map<number,TerrainScar>(),tectonics=new Map<number,TectonicMod>()
   return (w:World,cam:Camera,left:number,top:number,t:number)=>{
     const size=scaleFor(ctx.canvas,cam.zoom)
     if(cam.zoom<detailZoom){
@@ -542,27 +582,16 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
     const scarKey=w.scars?.length?w.scars.reduce((acc,s)=>acc+s[1]+s[3]*10+(s[2]%997),w.scars.length*1000):0
     const tectKey=w.tectonics?.mods.length?w.tectonics.mods.reduce((acc,m)=>acc+(m[0]%997)+m[2]*7+m[4]*19,w.tectonics.mods.length*1000):0
     const extraKey=w.society.counts.reduce((acc,c)=>acc+(c.city?.extra?.length??0),0)
+    const civKey=[w.civ?.facilities.length??0,w.civ?.zones.length??0,w.society.counts.map((_,i)=>townEraOf(w,i)).join(''),w.society.civic?.roads.length??0,w.society.civic?.settlements.reduce((n,s)=>n+s.homes,0)??0].join('-')
     const expKey=(w.customPlots?.length??0)*1000+(w.customBuilds?.length??0)+extraKey*17
-    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey,tectKey,expKey].join('/')
+    const roadKey=[w.seed,w.events?.revision,w.built.join(','),tectKey,expKey,civKey].join('/')
+    const season=calendar(w).season,key=[w.seed,season,w.society.day,w.events?.revision,w.built.join(','),scarKey,tectKey,expKey,civKey].join('/')
     if(key!==revision||cam.climate!==climate){
       blocks.clear();revision=key;climate=cam.climate;scars=scarMap(w);tectonics=tectonicModMap(w)
-      detours=new Set(Object.values(w.events?.routes??{}).flat())
-      yards.clear()
-      for(let i=0;i<w.beds.length;i++)yards.add(fields[i])
-      for(const b of w.customPlots??[])yards.add(b.p)
-      for(const b of w.customBuilds??[])for(const d of offsets)yards.add(b.p+d)
-      for(const c of w.society.counts){
-        for(const ex of c.city?.extra??[]){
-          detours.add(ex.p)
-          for(const d of offsets)yards.add(ex.p+d)
-        }
-      }
-      for(const site of w.society.civic?.settlements??[]){
-        for(const p of site.spur)detours.add(p)
-        for(const lot of outpostLots(site)){
-          for(const d of offsets)yards.add(lot.p+d)
-          for(let q=Math.min(site.p,lot.p);q<=Math.max(site.p,lot.p);q++)detours.add(q)
-        }
+      if(roadKey!==roadRevision){
+        roadRevision=roadKey
+        const overlay=buildRoadOverlay(w)
+        detours=overlay.detours;pavedRoads=overlay.pavedRoads;modernRoads=overlay.modernRoads;yards=overlay.yards
       }
       read=natureCache(w.seed,climate).read
       animals=wildlife(w.seed,read)
@@ -571,7 +600,7 @@ function groundCache(ctx:Ctx,atlas:ReturnType<typeof atlasPainter>){
     const endY=Math.ceil((top+ctx.canvas.height/size)/side)
     for(let by=Math.floor(top/side);by<endY;by++)for(let bx=Math.floor(left/side);bx<endX;bx++){
       const id=bx+','+by
-      const block=blocks.get(id)??terrainBlock({w,season,read,detours,yards,scars,tectonics},bx,by)
+      const block=blocks.get(id)??terrainBlock({w,season,read,detours,pavedRoads,modernRoads,yards,scars,tectonics},bx,by)
       blocks.delete(id);blocks.set(id,block)
       if(blocks.size>28)blocks.delete(blocks.keys().next().value!)
       ctx.drawImage(block,bx*side,by*side)
@@ -631,37 +660,52 @@ function townSquare(r:Brush,plan:District,market:number,t:number,open:boolean,ha
     r(u-15,v-3,31,3,'#e8a05d')
   }
 }
-function waterfront(r:Brush,p:number,people:number,t:number){
+function waterfront(r:Brush,p:number,people:number,t:number,era=0){
   const x=X(p),y=Y(p)+6,h=people>=70?118:62
+  const modern=era>=3,future=era>=5
   const plank=(u:number,v:number,w:number)=>{
     r(u+2,v+5,w+2,8,'#173c4c66');r(u,v,w,7,ink)
-    r(u+1,v,w-2,6,'#ab6241');r(u+1,v,w-2,2,'#e6a667')
+    r(u+1,v,w-2,6,future?'#b9d4e6':modern?'#6e7b87':'#ab6241')
+    r(u+1,v,w-2,2,future?'#68ebff':modern?'#a3b1bd':'#e6a667')
   }
   for(let j=0;j<h;j+=7)plank(x-18,y+j,36)
   if(people>=70)for(let j=h-22;j<h;j+=7)plank(x-62,y+j,124)
   for(const d of [-1,1])for(let j=1;j<h;j+=26){
     const u=x+16*d,v=y+j
-    r(u-3,v-7,7,14,ink);r(u-2,v-5,5,8,wood);r(u-2,v-7,5,3,'#ffdfa0')
+    r(u-3,v-7,7,14,ink);r(u-2,v-5,5,8,modern?'#536270':wood);r(u-2,v-7,5,3,future?'#68ebff':'#ffdfa0')
   }
   if(people<70)return
-  r(x-12,y-35,9,61,ink);r(x-10,y-32,5,55,'#a95e36')
+  // Crane: wooden derrick (Era 0-2) -> red/yellow steel gantry crane (Era 3-4) -> cyan energy crane (Era 5-6)
+  const craneCol=future?'#dbeeff':modern?'#d95836':'#a95e36'
+  const boomCol=future?'#68ebff':modern?'#f0be4a':'#e29b49'
+  r(x-12,y-35,9,61,ink);r(x-10,y-32,5,55,craneCol)
   for(let j=0;j<9;j++)r(x-8+j*3,y-9-j*3,4,5,ink)
-  r(x-16,y-38,55,8,ink);r(x-14,y-36,51,3,'#e29b49')
-  r(x+32,y-31,2,33,ink);r(x+24,y+1,18,15,ink);r(x+26,y+3,14,11,light)
-  for(const [a,b] of [[-12,71],[0,75],[-7,62],[-43,h-10],[26,h-5]]){
-    r(x+a,y+b-10,13,13,ink);r(x+1+a,y+b-9,11,10,'#c78343')
-    r(x+1+a,y+b-10,11,3,light);r(x+4+a,y+b-10,2,11,'#835840')
+  r(x-16,y-38,55,8,ink);r(x-14,y-36,51,3,boomCol)
+  r(x+32,y-31,2,33,ink);r(x+24,y+1,18,15,ink);r(x+26,y+3,14,11,modern?'#2c749e':light)
+  const boxes=[[-12,71],[0,75],[-7,62],[-43,h-10],[26,h-5]] as const
+  for(const [bi,[a,b]] of boxes.entries()){
+    r(x+a,y+b-10,13,13,ink)
+    r(x+1+a,y+b-9,11,10,modern?['#2c749e','#c94a38','#3d8c66'][bi%3]:'#c78343')
+    r(x+1+a,y+b-10,11,3,future?'#68ebff':light);r(x+4+a,y+b-10,2,11,'#835840')
   }
   for(const d of [-1,1]){
     const u=x+53*d,v=y+64+Math.sin(t/900+d)*2
     if(!sea(xOf(p)+2*d,yOf(p)+3))continue
     oval(r,u,v+8,29,8,'#12466966')
     r(u-28,v,56,9,ink);r(u-22,v+7,44,6,ink)
-    r(u-25,v+2,50,6,d>0?'#b64c38':'#3d7386');r(u-27,v,54,2,'#ffdd8f')
-    r(u-4,v-55,3,56,ink);r(u-1,v-54,13,6,'#e56342')
-    for(let j=0;j<10;j++){
-      r(u,v-46+j*4,3+2*j,4,j<3?'#ffd598':'#fff4d9')
-      r(u-8-j,v-32+j*3,3+j,3,'#e3c998')
+    if(modern){
+      // Container freighter / futuristic ocean vessel
+      r(u-25,v+2,50,6,future?'#dceefa':d>0?'#325d78':'#9c3d35');r(u-27,v,54,2,future?'#68ebff':'#e0e6eb')
+      r(u-16,v-14,32,14,ink);r(u-14,v-12,28,12,future?'#eef8ff':'#e3ecf2')
+      r(u-8,v-22,16,9,ink);r(u-6,v-20,12,6,future?'#68ebff':'#2f5d75')
+      if(!future){r(u+8,v-26,6,14,ink);r(u+9,v-25,4,12,'#c94836')}
+    }else{
+      r(u-25,v+2,50,6,d>0?'#b64c38':'#3d7386');r(u-27,v,54,2,'#ffdd8f')
+      r(u-4,v-55,3,56,ink);r(u-1,v-54,13,6,'#e56342')
+      for(let j=0;j<10;j++){
+        r(u,v-46+j*4,3+2*j,4,j<3?'#ffd598':'#fff4d9')
+        r(u-8-j,v-32+j*3,3+j,3,'#e3c998')
+      }
     }
   }
 }
@@ -669,13 +713,13 @@ function settlement(r:Brush,w:World,i:number,t:number,ctx:Ctx){
   const map=civilization(w.seed),town=map.towns[i],count=w.society.counts[i]
   const plan=map.layout.districts[i]
   const d=daylight(calendar(w),yOf(town.p))
-  if(count.city)buildings(r,plan,count.city,{ctx,night:d.night,t,region:w.society.civic?.regions[i],
+  if(count.city)buildings(r,plan,count.city,{ctx,era:townEraOf(w,i),night:d.night,t,region:w.society.civic?.regions[i],
     festival:!!(d.festival||localFestival(map,i,d.day)),hour:d.hour,dry:![1,3,5].includes(d.sky)})
   const stand=w.society.civic?.stall
   if(i)townSquare(r,plan,town.market,t,count.people>0&&count.event!=='洪水',stand?.town===i)
   if(stand?.town===i)produceStand(r,X(town.market),Y(town.market)-3,stand.units)
   if(!i)return
-  if(plan.quay!==undefined)waterfront(r,plan.quay,count.people,t)
+  if(plan.quay!==undefined)waterfront(r,plan.quay,count.people,t,townEraOf(w,i))
   if(count.event==='洪水')for(let j=0;j<6;j++)
     oval(r,X(plan.square)+j*15-54,Y(plan.square)+30+Math.sin(j+t/1300)*6,27,6,'#69bdccad')
   const aqi=w.civ?.towns[i]?.env?.aqi??0
@@ -698,12 +742,14 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   const map=civilization(w.seed)
   const walkers:ReturnType<typeof localTravelers>=[]
   const colors=new Map<number,string>()
+  const eras=new Map<number,number>()
   for(let i=0;i<map.towns.length;i++){
     const inView=visible(map.towns[i].p)||!!w.society.counts[i].city?.extra?.some(e=>visible(e.p))
     if(!inView&&!fieldDay(w.society,i)&&!w.society.civic?.lines.some(l=>l.foot&&l.from===i))continue
     if(inView)settlement(r,w,i,t,ctx)
     const locals=localTravelers(w,i).filter(a=>inView||visible(a.p))
-    for(const a of locals)colors.set(a.key,culture(map,i).tint)
+    const e=townEraOf(w,i)
+    for(const a of locals){colors.set(a.key,culture(map,i).tint);eras.set(a.key,e)}
     walkers.push(...locals)
   }
   for(const site of w.society.civic?.settlements??[]){
@@ -711,6 +757,16 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
     for(const lot of outpostLots(site)){
       projectModel(r,lot.p,lot.kind,site.empty?0:t,!site.empty&&calendar(w).night)
       if(site.empty)overgrown(r,lot.p,Math.min(100,site.empty*20))
+    }
+    if(!site.empty&&!site.fallen&&!calendar(w).night&&(site.people??0)>0){
+      const shown=Math.min(5,Math.max(1,Math.ceil((site.people??0)/5)))
+      const tintCol=culture(map,site.town).tint
+      for(let k=0;k<shown;k++){
+        const phase=t/1600+k*1.7+site.p*0.03
+        const vx=X(site.p)+Math.cos(phase)*28+(k%3-1)*10
+        const vy=Y(site.p)+Math.sin(phase*0.8)*14+8
+        r(vx-4,vy-12,8,7,tintCol);r(vx-4,vy-18,8,6,'#ffc594');r(vx-5,vy-19,10,3,'#583b3a')
+      }
     }
   }
   for(const [id,kind] of [['pier','河畔凉亭'],['coop','鸡舍'],['barn','牛棚'],['beacon','山顶灯塔']] as const){
@@ -731,6 +787,7 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
   for(let id=0;id<neighbors.length;id++){
     const a=resident(w,id)
     colors.set(a.key,culture(map,a.town).tint)
+    eras.set(a.key,townEraOf(w,a.town))
     if(a.alive&&a.inside===undefined&&a.task!=='休息'&&a.task!=='在家'&&visible(a.p))walkers.push(a)
   }
   const aboard=new Set(w.society.civic?.lines.filter(l=>!l.foot&&l.depart<=w.time).flatMap(l=>l.riders.concat(l.guests??[])))
@@ -744,9 +801,10 @@ function populationLayer(r:Brush,w:World,t:number,visible:(p:number)=>boolean,ct
     const x=X(plot)+(X(q)-X(p))*fraction,y=Y(plot)+(Y(q)-Y(p))*fraction
     if(sea(xOf(p),yOf(p)))boat(r,x,y)
     const u=x+(p===q?index:key)%3*6-6,v=y+Math.sin(t/630+key)*2
-    if(age<18)villager((a,b,c,d,color)=>r(u+a*.78,v+b*.78,c*.78,d*.78,color),0,0,key)
+    const era=eras.get(key)??0
+    if(age<18)villager((a,b,c,d,color)=>r(u+a*.78,v+b*.78,c*.78,d*.78,color),0,0,key,era)
     else{
-      villager(r,u,v,key)
+      villager(r,u,v,key,era)
       if(!sick)uniform(r,u,v,role)
     }
     if(age>=65){r(u-9,v-24,18,6,'#d1cfc9');r(u+8,v-10,2,12,wood)}
@@ -759,11 +817,21 @@ function boat(r:Brush,x:number,y:number){
   r(x-27,y+1,55,9,ink);r(x-25,y+2,51,6,wood);r(x-20,y+8,40,5,ink)
   r(x-21,y-36,3,40,wood);r(x-34,y-33,13,21,'#fff6df');r(x-27,y-35,6,5,'#d66e4d')
 }
-function villager(r:Brush,x:number,y:number,i:number){
+function villager(r:Brush,x:number,y:number,i:number,era=0){
   oval(r,x,y,9,4,'#36374255')
-  r(x-6,y-11,12,11,['#cc6650','#3c7791','#aa75a2','#47866a'][i%4])
-  r(x-7,y-22,14,12,'#ffbf86');r(x-9,y-24,18,6,i%2?'#70413c':'#eea243')
-  r(x-4,y-16,2,3,ink);r(x+3,y-16,2,3,ink)
+  // 7-era clothing evolution: primitive hide -> linen robes -> industrial coat -> modern jacket -> future/interstellar techwear.
+  const body=era===0?['#9e734b','#856244','#a88356','#7a593d'][i%4]
+    :era<=2?['#cc6650','#3c7791','#aa75a2','#47866a'][i%4]
+    :era===3?['#566370','#7d5246','#3e5c6b','#695d4c'][i%4]
+    :era===4?['#2f7db8','#d95b43','#389474','#7a5fa8'][i%4]
+    :['#dceef8','#d2e4f0','#e4e8f7','#cbe8e8'][i%4]
+  r(x-6,y-11,12,11,body)
+  if(era>=5)r(x-6,y-7,12,2,era===6?'#ff80ec':'#68ebff')
+  else if(era===3)r(x-6,y-3,12,2,'#363c42')
+  r(x-7,y-22,14,12,'#ffbf86')
+  r(x-9,y-24,18,6,era>=5?'#34495e':i%2?'#70413c':'#eea243')
+  if(era>=5)r(x-5,y-17,10,2,'#68ebff') // subtle futuristic visor accent
+  else{r(x-4,y-16,2,3,ink);r(x+3,y-16,2,3,ink)}
 }
 function landscape(r:Brush,w:World){
   fence(r,X(plots[0])-13,Y(plots[0])-17,8)

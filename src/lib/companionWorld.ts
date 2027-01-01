@@ -5,12 +5,12 @@ import type {AbyssState} from './worldAbyssData'
 import type {CivState} from './worldCivData'
 import {fieldStep as civStep} from './worldField'
 import {buyPetCivUpgrade,ensureCiv,petPersonalVehicle,stepCivRealtime} from './worldCivSim'
-import {buildDisplayName,customBlueprints,customPlotMature,defaultProjectLocation,demolishCustomBuild,demolishLandmark,findBuildTileForPlace,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
-import {recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
-import {ensureTectonics,type TectonicState} from './worldTectonics'
+import {canPlaceBuilding,buildDisplayName,customBlueprints,customPlotMature,defaultProjectLocation,demolishCustomBuild,demolishLandmark,findBuildTileForPlace,findOpenBuildTile,findOpenFarmTile,nextCustomBuildId,pickPetBlueprintIndex,projectLocation,recordChronicle,repairCustomBuild,repairLandmark,repurposeCustomBuild,repurposeLandmark,upgradeLandmark,type CustomBuild,type CustomBuildJob,type CustomPlot,type LandmarkMod,type WorldAiOrder,type WorldBrainPlan,type WorldMemory} from './worldExpansion'
+import {plantRegrowthSaplings,recordMiningPit,recordTreeCut,type TerrainScar} from './worldTerrain'
+import {ensureTectonics,tectonicBlocked,type TectonicState} from './worldTectonics'
 import {routeProfile,walkIndex} from './worldTravel'
 import {firstShifts,initializeServices} from './worldProduction'
-import {adjust,firm,petPay,startCivic} from './worldLedger'
+import {adjust,firm,office,petPay,startCivic} from './worldLedger'
 import {boarding,farmDuration,gather,onBoard,property,rideJob,sale,tend,useHoe} from './worldExchange'
 import {knowsRegion,learn,sight,trace} from './worldKnowledge'
 import {blocked,catalog,closures,hourMs,marin,responses,risky,type EventBook,type Response} from './worldEventData'
@@ -249,6 +249,14 @@ function morning(w:World,m:Mind){
   if(w.morningDay!==undefined&&w.morningDay<day){
     villageDay(w)
     w.feeling=Math.trunc(w.feeling/2)
+    if(w.civ){
+      const localTown=nearTown(civilization(w.seed),destination(w))
+      const aqi=w.civ.towns[localTown]?.env?.aqi??0
+      if(aqi>=70){
+        w.feeling=Math.max(-15,w.feeling-1)
+        note(w,'清晨空气雾蒙蒙的（AQI '+aqi+'），出门前戴好了口罩，希望城镇早点治理好污染。')
+      }
+    }
   }
   w.morningDay=day
   const preference:Record<Mind['personality'],Wish[]>={quiet:['angler','garden'],gentle:['garden','ranch'],playful:['wander','builder'],warm:['friends','ranch']}
@@ -336,6 +344,12 @@ function choices(w:World,m:Mind){
   }
   if(rains(sky)||sky===3){weights.cook*=3;weights.fish*=w.built.includes('pier')?2:.2;weights.explore*=.3}
   if(w.beds.some((_,i)=>mature(w,i))||w.customPlots?.some(b=>customPlotMature(w,b,farmDuration(w,0))))weights.farm+=8
+  const atHomeValley=regionOf(destination(w))===0
+  if(atHomeValley&&hungryLivestockCount(w)>0){
+    const feedNeed=Math.ceil((w.animals?.livestock.length??0)/6)
+    if(b.fruit>=feedNeed&&w.society.civic?.garden.fed!==w.society.day)weights.feed+=2
+  }
+  if(b.coin<10&&(b.fruit>=6||b.fish>=3))weights.trade+=4
   if(m.preference){
     for(const [act,bonus] of Object.entries(m.preference) as [Action,number][]){
       if(weights[act]>0&&bonus>0)weights[act]+=bonus
@@ -495,8 +509,10 @@ function chooseRegion(w:World,m:Mind,act:Action){
   if(act==='rest'&&here)return here
   if(!['fish','wood','forage','explore','mine','visit','trade'].includes(act)||w.energy<24||sky===5||hour>21.85)return 0
   const aiRegion=w.aiPlan?.region
+  const resIdx=['fish','mine','wood','forage'].indexOf(act)
+  const localEmpty=resIdx>=0&&basinAt(w.society,destination(w))?.reserves[resIdx]===0
   const chance=act==='explore'?.76:goals[w.wish].includes(act)?.36:.18
-  const desire=chance*(.35+w.energy/100)*(m.personality==='playful'?1.35:1)*(rains(sky)?.45:1)+(aiRegion&&aiRegion!==here&&unlocked(aiRegion,w.built)?.25:0)
+  const desire=chance*(.35+w.energy/100)*(m.personality==='playful'?1.35:1)*(rains(sky)?.45:1)+(aiRegion&&aiRegion!==here&&unlocked(aiRegion,w.built)?.25:0)+(localEmpty?.35:0)
   if(roll(w)>desire+(here?.28:0))return 0
   const net=civilization(w.seed)
   const weights=regions.map(({center},i)=>{
@@ -504,6 +520,7 @@ function chooseRegion(w:World,m:Mind,act:Action){
     const town=knowsRegion(w,i)?districtTown(net,i):undefined,land=w.lands[i]
     if((act==='visit'||act==='trade')&&!town)return 0
     if(act==='mine'&&!openLand(w.seed,sights[i][0].p))return 0
+    if(resIdx>=0&&basinAt(w.society,center)?.reserves[resIdx]===0)return 0
     let weight=land.visits?1:act==='explore'?(petPersonalVehicle(w)?7:5):(petPersonalVehicle(w)?5:3)
     if(i===here)weight*=5
     else if(w.time-land.last<3600000)weight*=.25
@@ -548,7 +565,7 @@ function excursion(w:World,m:Mind,act:Action){
 }
 function journey(w:World,from:number,to:number){
   const net=civilization(w.seed)
-  return path(w.seed,from,to,w.built,p=>p===from||!blocked(w.events,p)&&cityTile(net.layout,w.society.counts,p,w.built)?.street!==false)
+  return path(w.seed,from,to,w.built,p=>p===from||!blocked(w.events,p)&&!tectonicBlocked(w,p)&&cityTile(net.layout,w.society.counts,p,w.built)?.street!==false)
 }
 function eventPlan(w:World,m:Mind):Job|undefined{
   const b=w.events
@@ -1164,12 +1181,31 @@ function produce(w:World,act:Action){
       recordMiningPit(w,destination(w))
       if(w.depth%5===0||roll(w)<.13){b.gem++;collect(w,'星辉晶石');return '矿洞深处有晶石在发光！'}
       return vary(w,['从矿洞第 '+w.depth+' 层带回了石头和铁矿。','在矿洞第 '+w.depth+' 层敲下一背篓石料和铁矿。','顺着第 '+w.depth+' 层岩壁采了些结实的石头和铁矿。'])
-    case 'wood':
+    case 'wood':{
+      const habLoss=w.events?.habitat[region]??0
+      if(habLoss>=30){
+        plantRegrowthSaplings(w,destination(w))
+        if(w.events){
+          w.events.habitat[region]=Math.max(0,habLoss-Math.min(5,3+Math.floor(w.tool/2)))
+          w.events.revision++
+        }
+        if(gather(w,destination(w),2,1)){
+          b.wood++
+          return vary(w,['这片林地受损严重，先补种了一批树苗，只顺手捡了点枯枝。','看到满地枯桩心里发紧，放下锯子栽下几株新苗，顺手收了点枯枝。'])
+        }
+        return vary(w,['这片林地储量见底已无可拾木材，先补种了一批树苗帮林地缓口气。','看到满地枯桩且林木储量为零，放下锯子专心栽下几株新苗。'])
+      }
       if(!gather(w,destination(w),2,2))return vary(w,['把这片林子留给小动物。','林子里树苗刚冒尖，先不砍这片了。','听了一会儿林风，决定今天先不动这片树。'])
       if(w.time-land.cut<dayLength){b.wood++;return vary(w,['小树还在长，沿路捡了一捆枯枝。','沿着林边拾了些干透的落枝绑成一捆。'])}
       land.cut=w.time;b.wood+=3+w.tool+Number(region===2)+Number(w.built.includes('sawmill'))
       recordTreeCut(w,destination(w))
+      if(habLoss>0&&w.events){
+        plantRegrowthSaplings(w,destination(w))
+        w.events.habitat[region]=Math.max(0,habLoss-2)
+        w.events.revision++
+      }
       return vary(w,['锯好了木材，也在树桩旁种下了树苗。','备齐一捆带着松香的木料，顺手补栽了新苗。','砍完木头码放整齐，心里踏实了不少。'])
+    }
     case 'forage':{
       fieldWater(w,destination(w))
       if(w.job.tameKind){
@@ -1228,7 +1264,8 @@ function finishEvent(w:World){
   if(!e)return '到达时现场已经安静下来了。'
   e.choice=response
   const name=catalog[e.kind].name
-  if(response==='帮忙')e.help++
+  const gearEra=w.civ?.pet.gearEra??0
+  if(response==='帮忙')e.help=1
   if(response==='社交'){
     const other=encounter(w,destination(w))
     if(other){learn(w,other.p,'交谈',other.key);w.friends[other.id]++;return '在「'+name+'」遇到了'+other.name+'，聊了一会儿。'}
@@ -1238,9 +1275,22 @@ function finishEvent(w:World){
     if(!w.collection.includes(item))w.collection.push(item)
     w.affinity.explore=Math.min(7,w.affinity.explore+.25)
   }
-  w.feeling=Math.max(-15,Math.min(15,w.feeling+(risky(e.kind)?-1:1)))
-  if(risky(e.kind))recordChronicle(w,calendar(w).day,'disaster_lived',regionOf(destination(w)),4)
-  return '「'+name+'」 · '+(response==='避险'?'走到了安全地带。':response==='帮忙'?'搭了把手。':response==='社交'?'在附近等了一会儿。':'花了一点时间'+response+'。')
+  const danger=risky(e.kind)
+  w.feeling=Math.max(-15,Math.min(15,w.feeling+(danger?(gearEra>=2?0:-1):1)))
+  let bountyNote=''
+  if(danger){
+    recordChronicle(w,calendar(w).day,'disaster_lived',regionOf(destination(w)),4)
+    if(response==='帮忙'&&w.civ){
+      const town=e.town>=0?e.town:nearTown(civilization(w.seed),destination(w))
+      const reward=4+gearEra*2
+      const paid=w.society.civic?petPay(w,office(town),-reward,'赏金'):(w.bag.coin+=reward,true)
+      w.civ.pet.bounties++
+      const tc=w.civ.towns[town]
+      if(tc)tc.gov.approval=Math.min(100,tc.gov.approval+3)
+      if(paid)bountyNote='（获城镇嘉奖 '+reward+' 枚贝币）'
+    }
+  }
+  return '「'+name+'」 · '+(response==='避险'?'走到了安全地带。':response==='帮忙'?'搭了把手'+bountyNote+'。':response==='社交'?'在附近等了一会儿。':'花了一点时间'+response+'。')
 }
 function finishCustomBuild(w:World,job:CustomBuildJob){
   if(job.op==='repair'&&job.id!==undefined){
@@ -1264,6 +1314,7 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
   }
   if(job.op==='repurposeLandmark'&&job.landmark&&job.bp!==undefined){
     const spec=customBlueprints[job.bp]
+    if(!canPlaceBuilding(w,job.p))return '这里已不适合施工，保留材料，重新选址。'
     if(!spec||!pay(w,{wood:4,stone:6}))return '改建材料不够，先放一放。'
     const oldName=w.landmarkMods?.[job.landmark]?.name??projects[job.landmark as Project]?.[0]??job.landmark
     repurposeLandmark(w,job.landmark,job.bp)
@@ -1314,6 +1365,7 @@ function finishCustomBuild(w:World,job:CustomBuildJob){
   }
   if(job.op==='new'&&job.bp!==undefined){
     const spec=customBlueprints[job.bp]
+    if(!canPlaceBuilding(w,job.p))return '这里已不适合施工，保留材料，重新选址。'
     if(!spec||!pay(w,spec.cost))return '材料不够，先放一放。'
     w.customBuilds??=[]
     const name=buildDisplayName(spec,job.p)

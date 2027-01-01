@@ -12,11 +12,11 @@ import {environment} from './worldNature'
 import {cols,distance,noise,path,rows,sightAt,sites,terrain,xOf,yOf} from './worldMap'
 import {neighbors} from './worldRegions'
 import {designFor} from './worldInteriors'
-import {cityLots,companyKind,develop,facility,initialCity,kindMatches,service,validCity,type District} from './worldTown'
+import {cityLots,companyKind,develop,facilities,facility,initialCity,kindMatches,service,validCity,type District} from './worldTown'
 import {migrate,profile,startRegistry,validRegistry,vitalDay,type Registry} from './worldPopulation'
 import {abyssDay,ensureAbyss} from './worldAbyss'
 import {ensureCiv,stepCivDay} from './worldCivSim'
-import {ensureTectonics,stepTectonicsDay} from './worldTectonics'
+import {ensureTectonics,stepTectonicsDay,tectonicBlocked} from './worldTectonics'
 import {stepRanchDay} from './worldAnimals'
 import type {World} from './companionWorld'
 
@@ -177,10 +177,10 @@ function advanceDay(map:Network,s:Society,friends?:number[],book?:EventBook,weat
     const changed=develop(map.layout.districts[i],c,s.day)
     if(changed)notes.unshift(map.towns[i].name+changed)
   }
-  const census=host?.civ&&s.counts.map(c=>({people:c.people,births:0}))
+  const census=host?.civ&&s.counts.map(c=>({people:c.people,births:0,deaths:0}))
   notes.unshift(...vitalDay(map,s,friends,census,book?.bonds))
-  if(s.civic)civilDay(map,s,book,weather)
-  if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host)
+  if(s.civic)civilDay(map,s,book,weather,host)
+  if(abyss&&home!==undefined)abyssDay(map,s,home,abyss,friends,host,census)
   if(host?.civ)stepCivDay(map,s,abyss,host,census)
   if(host)stepTectonicsDay(map,s,abyss,host.civ,host)
   if(host?.animals){
@@ -241,13 +241,14 @@ export function residence(map:Network,town:number,id:number){
   if(!town&&id<2)return [sites.visit,sites.craft][id]
   return houses[id%Math.min(houses.length,2)]??t.lots[id%t.lots.length]
 }
-function walk(map:Network,from:number,to:number){
+function walk(map:Network,from:number,to:number,tectonics?:World['tectonics']){
   for(const {paths} of map.layout.districts){
     const a=paths.get(from),b=paths.get(to)
     if(!a||!b)continue
-    return street(a,b)
+    const route=street(a,b)
+    if(!tectonics?.mods.length||!route.some(p=>tectonicBlocked({tectonics},p)))return route
   }
-  return path(map.seed,from,to,[],p=>map.layout.land.get(p)?.street!==false&&openLand(map.seed,p))
+  return path(map.seed,from,to,[],p=>map.layout.land.get(p)?.street!==false&&openLand(map.seed,p)&&(!tectonics?.mods.length||!tectonicBlocked({tectonics},p)))
 }
 function travelRoute(map:Network,from:number,to:number,id:number,options:{book?:EventBook;bySea?:boolean}){
   const {book,bySea=false}=options
@@ -308,6 +309,10 @@ function assignment(map:Network,s:Society,town:number,role:string,key:number){
   const specialistId=s.civic?.regions[town].industry?.staff.indexOf(key)??-1
   const place=trades[specialistId]?.place??workplace[role]
   const kind=role==='工人'||place==='工坊'?plan.parcels[7]?.kind:role==='商人'?companyKind(map.towns[town]):place
+  if(kind==='学校'){
+    const schools=facilities(plan,c,'学校')
+    if(schools.length)return {kind,p:schools[key%schools.length]}
+  }
   const p=facility(plan,c,kind)
   if(p!==undefined)return {kind,p}
   const other=role==='商人'?'杂货铺':role==='科研员'?'图书馆':''
@@ -334,6 +339,9 @@ type Frame={map:Network;now:number;midnight:number;sky:number;stops:RoadStop[];f
 function frame(w:SocietyWorld):Frame{
   const a=w.society.civic?.attendance,stops=(a?.roads??[]).slice(),date=calendar(w)
   for(const e of closures(w.events))stops.push([e.p,e.start,Infinity])
+  for(const mod of w.tectonics?.mods??[]){
+    if(mod[1]==='lava'||mod[1]==='volcano'||mod[1]==='lake')stops.push([mod[0],mod[3]*dayLength,Infinity])
+  }
   return {map:civilization(w.seed),now:w.time,midnight:new Date(w.time).setHours(0,0,0,0),
     sky:a?.sky??date.sky,stops,festival:!!date.festival}
 }
@@ -456,7 +464,19 @@ function localDayTrip(w:SocietyWorld,f:Frame,who:Passenger,town:number,home:numb
     const a=travelDay(f,who,trip)
     return {...a,survey:trip.out[trip.out.length-1]}
   }
-  if(w.society.counts[town].event==='洪水'||f.festival&&!who.sick)return atHome(home)
+  if(w.society.counts[town].event==='洪水')return atHome(home)
+  if(f.festival&&!who.sick){
+    if(who.age>=6&&noise(who.key+w.society.day*7,town)<.45){
+      const plan=f.map.layout.districts[town]
+      const target=who.key%2?plan.square:f.map.towns[town].market
+      const a=districtPath(f.map,plan,town,home),b=districtPath(f.map,plan,town,target)
+      if(a?.length&&b?.length){
+        const start=9+noise(who.key,17)*2.5
+        return travelDay(f,who,{out:street(a,b),start,end:start+4.5,purpose:'参加节日集会',move:false,indoors:false})
+      }
+    }
+    return atHome(home)
+  }
   const plan=workRoute(w.society,f,who,town,home)
   return plan?travelDay(f,who,plan):atHome(home)
 }
@@ -654,11 +674,14 @@ function roster(s:Society,f:Frame){
 type Present=Pick<LocalPerson,'key'|'role'|'inside'|'working'|'sick'>
 function credit(s:Society,town:number,people:Present[]){
   const b=s.civic!,a=b.attendance!
-  const teacher=people.find(p=>p.working&&p.role==='教师'&&p.inside!==undefined)
+  const classrooms=new Set<number>()
+  for(const p of people){
+    if(p.working&&!p.sick&&!b.visitors?.[p.key]&&p.role==='教师'&&p.inside!==undefined)classrooms.add(p.inside)
+  }
   for(const p of people){
     if(!p.working||p.sick||b.visitors?.[p.key])continue
     if(p.role==='学生'){
-      if(teacher&&teacher.inside===p.inside)a.lessons[p.key]=(a.lessons[p.key]??0)+1
+      if(p.inside!==undefined&&classrooms.has(p.inside))a.lessons[p.key]=(a.lessons[p.key]??0)+1
       continue
     }
     const sector=b.workers[p.key]?.[0]

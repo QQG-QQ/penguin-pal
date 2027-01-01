@@ -1,9 +1,10 @@
 import type {Society} from './worldSociety'
 import type {Network} from './worldCivilization'
-import {techEras,type TownDefense,type MonsterMaterial} from './worldAbyssData'
+import {techEras,type TechEra,type TownDefense,type MonsterMaterial} from './worldAbyssData'
+import {buildingEraOf,eraTargetKind,type CivState,type TownCivState,type TownDomains} from './worldCivData'
 import {adjust,firm,projectFunding,record,transfer,type Region,type Lot} from './worldLedger'
 import {industry} from './worldTrades'
-import {service} from './worldTown'
+import {cityLots,service} from './worldTown'
 
 type Trial={name:string;after?:string;site?:string;practice?:(r:Region)=>boolean;requires?:string}
 const trials:Trial[][]=[
@@ -122,7 +123,113 @@ function runTrials(map:Network,s:Society,t:TownDefense){
   record(b,i,'完成试制 '+trial.name+'，成果用于民用研究')
 }
 
-export function stepTechnology(map:Network,s:Society,t:TownDefense){
+const clamp100=(n:number)=>Math.max(0,Math.min(100,Math.round(n)))
+
+export function computeTownDomains(map:Network,s:Society,i:number,td:TownDefense|undefined,tc:TownCivState,civ:CivState):TownDomains{
+  const c=s.counts[i],r=s.civic?.regions[i],plan=map.layout.districts[i]
+  const era=(td?.techEra??0) as TechEra
+  const lots=c.city?cityLots(plan,c.city).filter(l=>l.primary&&!l.removed&&l.hp>0):[]
+  const avgLotEra=lots.length?lots.reduce((sum,l)=>sum+buildingEraOf(l.kind),0)/lots.length:0
+  const pending=lots.filter(l=>eraTargetKind(l.kind,era)).length
+  const buildCompletion=lots.length?(lots.length-pending)/lots.length:1
+  const team=researchShift(s,i)
+  const assets=tc.assets
+  const townFacs=civ.facilities.filter(f=>f.town===i&&f.hp>0)
+  const townZones=civ.zones.filter(z=>z.town===i&&z.hp>0)
+  const townRails=(civ.railways??[]).filter(rl=>(map.links[rl.link]?.a===i||map.links[rl.link]?.b===i)&&rl.builtPct>=100&&rl.hp>0)
+  const pavedRoads=(s.civic?.roads??[]).filter(idx=>map.links[idx]?.a===i||map.links[idx]?.b===i).length
+
+  const science=clamp100(
+    (r?.tech??0)*6+service(plan,c,'科研站')*14+Math.min(20,(team?.members.length??0)*3)+Math.min(18,(r?.industry?.surveys??0)*3)
+  )
+  const industryScore=clamp100(
+    Math.min(24,(r?.orders??0)*0.8)+Math.min(24,(assets?.machines??0)*8)+Math.min(16,(assets?.robots??0)*8)+
+    (service(plan,c,'木工坊')+service(plan,c,'冶炼厂')+service(plan,c,'化工')+service(plan,c,'电子'))*6+
+    (r?.companies[1]?.closed?0:10)
+  )
+  const agro=clamp100(
+    Math.min(24,townZones.length*6)+Math.min(28,(assets?.tractors??0)*7)+
+    townZones.filter(z=>z.kind==='greenhouse').length*12+townZones.filter(z=>z.kind==='vertical_farm'||z.kind==='protein_lab').length*18+
+    ((tc.stock.化肥??0)>0?10:0)+((r?.food?.pressure??0)>0?-15:10)
+  )
+  const urban=clamp100(avgLotEra*14+buildCompletion*16+Math.min(12,lots.length*0.4)-(r?.upkeep?.sewage??0)*0.15)
+  const powerRatio=tc.powerDemand>0?Math.min(1,Math.max(0,(tc.powerDemand-tc.powerDeficit)/tc.powerDemand)):(townFacs.some(f=>f.active)?0.85:0.4)
+  const energy=clamp100(
+    powerRatio*42+Math.min(30,townFacs.filter(f=>f.active).length*7)+
+    (service(plan,c,'电力站')?12:0)+((tc.grid?.storageCap??0)>0?10:0)+
+    (townFacs.some(f=>f.active&&f.era>=5)?14:townFacs.some(f=>f.active&&f.era>=4)?8:0)
+  )
+  const transit=clamp100(
+    service(plan,c,'车站')*14+pavedRoads*8+townRails.length*18+
+    townRails.filter(rl=>rl.gauge==='electric').length*10+townRails.filter(rl=>rl.gauge==='maglev').length*18+
+    Math.min(18,(assets?.locomotives??0)*6+(assets?.trucks??0)*4)+Math.min(14,(assets?.spacecraft??0)*14)
+  )
+  const military=clamp100(
+    Math.min(30,(td?.wall??0)*0.25)+Math.min(25,(tc.forces.army+tc.forces.militia)*1.2)+
+    Math.min(20,tc.forces.vehicles*5)+Math.min(15,tc.gov.drones*3)+((tc.stock.高能军备??0)>0?15:(tc.stock.热兵器弹药??0)>0?8:0)
+  )
+  const hospPower=tc.grid?.hospitalPowered!==false&&r?.upkeep?.power!==false
+  const medical=clamp100(
+    service(plan,c,'诊所')*10+service(plan,c,'医院')*(hospPower?22:8)+
+    Math.min(20,((r?.stock.药材??0)+(tc.stock.现代医药??0))*1.5)+
+    (lots.some(l=>l.kind==='医疗舱中心'||l.kind==='行星医疗中枢')?24:0)+Math.max(0,15-(tc.env?.aqi??0)*0.25)
+  )
+  const education=clamp100(
+    service(plan,c,'学校')*18+service(plan,c,'图书馆')*10+Math.min(50,(team?.education??0)*0.65)
+  )
+  const info=clamp100(
+    (r?.upkeep?.signal?28:0)+service(plan,c,'通信站')*16+service(plan,c,'电子')*14+
+    Math.min(22,(tc.stock.电子芯片??0)*1.5)+Math.min(20,tc.gov.drones*4)
+  )
+  const automation=clamp100(
+    Math.min(36,(assets?.machines??0)*6)+Math.min(40,(assets?.robots??0)*12)+
+    lots.filter(l=>l.kind==='自动化工厂'||l.kind==='自主机械工厂'||l.kind==='机甲工坊').length*12+
+    ((tc.stock.电子芯片??0)>0?10:0)
+  )
+  const living=clamp100(
+    45+(tc.gov.approval-50)*0.5-((tc.env?.aqi??0)*0.35)-((r?.food?.pressure??0)*0.8)+
+    ((tc.stock.布匹成衣??0)>0?8:0)+((tc.stock.耐储食品??0)>0?6:0)+(hospPower?6:-10)
+  )
+  // Derived comprehensive civEra: requires at least 4 of 6 core physical domains to meet era thresholds.
+  const core=[industryScore,agro,urban,energy,transit,living]
+  const thresholds=[0,16,30,44,58,72,84]
+  let civEra:TechEra=0
+  for(let e=1 as TechEra;e<=6;e=(e+1) as TechEra){
+    if(core.filter(v=>v>=thresholds[e]).length>=4&&science>=thresholds[e]-6)civEra=e
+  }
+  return {science,industry:industryScore,agro,urban,energy,transit,military,medical,education,info,automation,living,civEra}
+}
+
+export function eraReadiness(map:Network,s:Society,t:TownDefense,civ?:CivState):{ok:boolean;missing:string}{
+  if(!civ)return {ok:true,missing:''}
+  const i=t.town,c=s.counts[i],plan=map.layout.districts[i],tc=civ.towns[i],next=techEras[t.techEra+1]
+  if(!next||!tc||!c.city)return {ok:true,missing:''}
+  const lots=cityLots(plan,c.city).filter(l=>l.primary&&!l.removed&&l.hp>0)
+  const prevEra=t.techEra
+  const builtRatio=lots.length?lots.filter(l=>buildingEraOf(l.kind)>=prevEra).length/lots.length:1
+  if(next.era>=2&&builtRatio<0.35)return {ok:false,missing:`需完成更多「${techEras[prevEra].name}」配套建设`}
+  if(next.era===3){
+    const hasPower=tc.powerGen>0||service(plan,c,'电力站')>0||civ.facilities.some(f=>f.town===i&&f.hp>0&&f.era>=2)
+    if(!hasPower)return {ok:false,missing:'缺少工业动力/矿能设施'}
+  }
+  if(next.era===4){
+    if(tc.powerDemand>0&&tc.powerDeficit>tc.powerDemand*0.5)return {ok:false,missing:'城市供电尚不稳定'}
+    if(builtRatio<0.45)return {ok:false,missing:'工业时代建筑普及不足'}
+  }
+  if(next.era===5){
+    const hasModernInd=(tc.stock.电子芯片??0)>0||(tc.assets?.machines??0)>=1||service(plan,c,'电子')>0
+    if(!hasModernInd)return {ok:false,missing:'缺少电子芯片或机械设备产线'}
+    if(builtRatio<0.5)return {ok:false,missing:'信息时代设施普及不足'}
+  }
+  if(next.era===6){
+    const hasAero=(tc.assets?.spacecraft??0)>=1||service(plan,c,'航天设施')>0||service(plan,c,'科研站')>0
+    if(!hasAero)return {ok:false,missing:'缺少航天或高阶科研设施'}
+    if(builtRatio<0.55)return {ok:false,missing:'未来时代设施普及不足'}
+  }
+  return {ok:true,missing:''}
+}
+
+export function stepTechnology(map:Network,s:Society,t:TownDefense,civ?:CivState){
   const i=t.town,b=s.civic
   const d=t.development??={ore:0,energy:0,projects:[],decline:0}
   const risk=instability(s,t)
@@ -138,6 +245,7 @@ export function stepTechnology(map:Network,s:Society,t:TownDefense){
   if(d.projects.length<trials[t.techEra+1].length)return
   const state=researchStatus(map,s,t)!
   if(!state.ready)return
+  if(!eraReadiness(map,s,t,civ).ok)return
   const {next,funding}=state
   if(!transfer(b,funding.payer,firm(i,1),funding.need,'科研投入'))return
   t.techEra=next.era

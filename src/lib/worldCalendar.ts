@@ -55,24 +55,26 @@ function weatherNoise(a:number,b:number){
   const s=Math.sin(a*127.1+b*311.7)*43758.5453123
   return s-Math.floor(s)
 }
-export function worldWeather(day:number,season:number,hour:number,seed=0,at=day*dayLength):Weather{
+export function worldWeather(day:number,season:number,hour:number,seed=0,at=day*dayLength,ashDays=0):Weather{
   const block=Math.floor(Math.max(0,Math.min(23.99,hour))/6)
   const u=weatherNoise(day*13+block*5+season*31,seed*7+19)
-  const sky=season===1
+  let sky=season===1
     ?(u<.46?0:u<.67?2:u<.77?6:u<.88?1:u<.97?5:4)
     :season===3
       ?(u<.40?0:u<.62?2:u<.77?6:u<.92?3:u<.97?4:1)
       :season===2
         ?(u<.48?0:u<.70?2:u<.82?6:u<.92?1:u<.98?4:5)
         :(u<.44?0:u<.66?2:u<.79?6:u<.92?1:u<.97?4:5)
+  if(ashDays>0&&sky===0&&u>.18)sky=u>.55?4:6
   const base=[16,27,16,2][season]??16
   const daily=(weatherNoise(day*17,seed+53)-.5)*6
   const diurnal=-Math.cos(((hour-4)/24)*Math.PI*2)*4.5
   const skyAdj=sky===0?2:sky===1||sky===5?-2.5:sky===3?-3:sky===6?-1:0
-  const temperature=Math.round(base+daily+diurnal+skyAdj)
+  const ashCool=ashDays>0?-3:0
+  const temperature=Math.round(base+daily+diurnal+skyAdj+ashCool)
   return {at,sky,city:'世界气候',temperature,rise:null,set:null}
 }
-export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp?:number;seed?:number}){
+export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp?:number;seed?:number;tectonics?:{ashDays:number}}){
   const t=new Date(w.time),year=t.getFullYear(),month=t.getMonth()+1,date=t.getDate()
   const day=localDay(t)
   const season=Math.floor((month+9)%12/3)
@@ -87,7 +89,7 @@ export function calendar(w:{time:number;weather?:Weather;clock?:WorldClock;stamp
   }
   const liveWeather=freshWeather(obs,real)
   const simulated=holiday!==day
-  const weather=simulated?worldWeather(day,season,hour,w.seed??0,w.time):liveWeather
+  const weather=simulated?worldWeather(day,season,hour,w.seed??0,w.time,w.tectonics?.ashDays??0):liveWeather
   const localSun=holiday===day?liveWeather:undefined
   const rise=localSun?.rise??360,set=localSun?.set??1080
   return {year,month,date,day,season,hour,festival:dayStart===day?realFestival:'',realFestival,worldFestival,dayStart,real,localSun,

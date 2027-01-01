@@ -24,6 +24,7 @@ import {calendar,timeLabel,freshWeather} from './worldCalendar'
 import {changeRate,clockModes,defaultTime,validClock,validPace,validSpeed,type ClockMode} from './worldClock'
 import {species} from './worldSpecies'
 import {invoke} from '@tauri-apps/api/core'
+import {repairOverlappingSuburbs} from './worldDevelopment'
 import {actions,advance,mature,location,aiThinkingThought,applyPendingAiOrder,createWorld,crops,dayLength,items,neighbors,nextSite,fromPreview,initializeCivic,playbackTime,settleContinent,mindOf,projects,wishes,validIntent,visitTarget,visitOptions,finishTravel,offlineLimit,type RequestAction,type World,type Wish} from './companionWorld'
 import type {Weather} from './worldCalendar'
 import {cols,connected,cottages,distance,fromVillage,passable,regionOf,regions,rows,stops,terrain} from './worldMap'
@@ -150,6 +151,7 @@ export function parseWorld(raw:string|null){
     ensureAbyss(w)
     ensureCiv(w)
     ensureTectonics(w)
+    repairOverlappingSuburbs(net,w.society,w)
     return w
   }catch{return}
 }
@@ -163,14 +165,28 @@ export function loadWorld(id:string,storage:Storage){
   return {saved:backup,recovered:!!backup}
 }
 export function saveWorld(id:string,w:World,storage:Storage){
-  const key=saveKey(id),raw=storage.getItem(key)
+  const key=saveKey(id),backupKey=key+':previous',raw=storage.getItem(key)
   const data=JSON.stringify({...w,weather:undefined})
+  const oldBackup=storage.getItem(backupKey)
+  let wroteBackup=false
+  if(raw&&raw!==data&&parseWorld(raw)){
+    try{storage.setItem(backupKey,raw);wroteBackup=true}catch{/* keep prior backup intact */}
+  }
   try{
-    if(raw&&parseWorld(raw))storage.setItem(key+':previous',raw)
     storage.setItem(key,data)
-  }catch{
-    storage.removeItem(key+':previous')
-    storage.setItem(key,data)
+  }catch(err){
+    const fallback=wroteBackup&&oldBackup?oldBackup:storage.getItem(backupKey)
+    if(storage.getItem(backupKey)!==null){
+      storage.removeItem(backupKey)
+      try{
+        storage.setItem(key,data)
+        return
+      }catch(retryErr){
+        if(fallback!==null)try{storage.setItem(backupKey,fallback)}catch{}
+        throw retryErr
+      }
+    }
+    throw err
   }
 }
 export function worldRecall(id:string,input:string,view?:SyncView){
@@ -473,6 +489,8 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
       knownEra:w.civ.pet.knownEra,
       gearEra:w.civ.pet.gearEra,
       personalGear:`${w.civ.pet.weapon}/${w.civ.pet.armor}`,
+      ...(w.civ.pet.bounties>0?{bounties:w.civ.pet.bounties}:{}),
+      ...(w.civ.pet.wanted>0?{wanted:w.civ.pet.wanted}:{}),
       ...(petPersonalVehicle(w)?{personalVehicle:petPersonalVehicle(w)!.name,vehicleFuel:w.civ.pet.vehicleFuel}:{}),
       nearbyBattles:w.civ.battles.filter(b=>b.status==='active'&&distance(b.p,p.pos)<=45).length,
       nearbyBattleDesc:w.civ.battles.filter(b=>b.status==='active'&&distance(b.p,p.pos)<=45).slice(0,2).map(b=>`${b.attackerName}交战${b.defenderName}`),
@@ -480,6 +498,9 @@ function brainPayload(w:World,doc:SyncDocument,provider:string,streak?:{act:stri
       nearbyChaos:(w.civ.chaos?.chains??[]).map(ch=>ch.steps[ch.steps.length-1]).filter(st=>st&&(regionOf(st.p)===p.region||distance(st.p,p.pos)<=50)).slice(0,2).map(st=>`${st.title}·${st.effect.slice(0,24)}`),
       ...(w.civ.towns.some(t=>(t.env?.aqi??0)>=45)?{
         localPollution:Math.max(...w.civ.towns.map(t=>t.env?.aqi??0))
+      }:{}),
+      ...((w.events?.habitat[p.region]??0)>=15?{
+        habitatDamage:w.events!.habitat[p.region]
       }:{}),
       ...(w.tectonics&&(w.tectonics.ashDays>0||w.tectonics.logs.some(l=>w.society.day-l.day<=7))?{
         ashDays:w.tectonics.ashDays,
@@ -753,7 +774,10 @@ export function worldLife(receive?:(view:SyncView)=>void){
       const weatherStatus=readWeather(w,!!input.allowWeather&&input.native&&mode!=='offline',now)
       if(mode==='observer'||mode==='offline'||now<(w.clock?.realAt??w.stamp)){
         const time=mode==='observer'&&!w.clock?playbackTime(w,now):w.time
-        const reason=mode==='offline'?'等待服务器连接，进度已保留。':mode!=='observer'?'本机时间落后，等待对时。':''
+        const syncDetail=view?.message&&view.message!=='已与服务器同步'?view.message:''
+        const reason=mode==='offline'
+          ?(syncDetail?'等待服务器连接（'+syncDetail+'），进度已保留。':'等待服务器连接，进度已保留。')
+          :mode!=='observer'?'本机时间落后，等待对时。':''
         const clock=w.clock&&{...w.clock,realAt:now}
         latest={...info,world:{...w,time,stamp:time,clock},frozen:!!reason||clock?.paused,notice:reason,weatherStatus,model:reason?'暂停推进':'正在旁观',
           storage:view?.worldPending?'本机待同步':'世界版本 '+view?.world?.revision}

@@ -1323,16 +1323,26 @@ fn world_prompt(data: &Value) -> Result<String, String> {
             text.push_str(&format!(" 眼前动向:{}。", scene.join("，")));
         }
         let local_poll = opt_num("localPollution", 100).unwrap_or(0);
+        let hab_dmg = opt_num("habitatDamage", 100).unwrap_or(0);
         let ash_days = opt_num("ashDays", 365).unwrap_or(0);
+        let bounties = opt_num("bounties", 10000).unwrap_or(0);
+        let wanted = opt_num("wanted", 100).unwrap_or(0);
         let geo_list: Vec<String> = data.get("recentTectonics").and_then(Value::as_array)
             .map(|a| a.iter().take(2).filter_map(|v| v.as_str().filter(|s| safe_short_token(s, 64)).map(String::from)).collect())
             .unwrap_or_default();
-        if local_poll >= 45 || ash_days > 0 || !geo_list.is_empty() {
+        if local_poll >= 45 || hab_dmg >= 15 || ash_days > 0 || !geo_list.is_empty() {
             let mut env_notes = Vec::new();
             if local_poll >= 45 { env_notes.push(format!("城镇最高综合污染AQI {local_poll}")); }
+            if hab_dmg >= 15 { env_notes.push(format!("所在区林地受损{hab_dmg}%（去林间wood可主动植树修复）")); }
             if ash_days > 0 { env_notes.push(format!("火山灰遮蔽剩余{ash_days}天")); }
             if !geo_list.is_empty() { env_notes.push(format!("近期地质活动:[{}]", geo_list.join("；"))); }
             text.push_str(&format!(" 环境与地质:{}。", env_notes.join("，")));
+        }
+        if bounties > 0 || wanted > 0 {
+            let mut rep = Vec::new();
+            if bounties > 0 { rep.push(format!("已获城镇嘉奖{bounties}次")); }
+            if wanted > 0 { rep.push(format!("通缉度{wanted}")); }
+            text.push_str(&format!(" 城镇声望:{}。", rep.join("，")));
         }
         if let Some(shops) = data.get("shopOptions").and_then(Value::as_array) {
             let items: Vec<String> = shops.iter().take(3).filter_map(|o| {

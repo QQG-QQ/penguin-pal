@@ -42,8 +42,21 @@ const siteSuffix:Record<SiteHabitat,string[]>={
   ruin:['古遗迹','沉殿','秘库']
 }
 
+const maxAbyssHistory=200
+const maxAbyssSites=48
+const maxSurfaceNests=12
+const maxAbyssGroups=64
+
+function trimHistory(a:AbyssState){
+  while(a.history.length>maxAbyssHistory){
+    const minorIdx=a.history.findIndex(h=>!h.major)
+    a.history.splice(minorIdx>=0?minorIdx:0,1)
+  }
+}
+
 function addLog(a:AbyssState,day:number,text:string,major=false,p?:number){
   a.history.push(p===undefined?{day,text,major}:{day,text,major,p})
+  if(a.history.length>maxAbyssHistory)trimHistory(a)
 }
 
 function pickCladeForHabitat(seed:number,salt:number,habitat:SiteHabitat,depth:number):MonsterClade{
@@ -216,6 +229,7 @@ export function ensureAbyss(w:Pick<World,'seed'|'society'|'home'|'abyss'|'chroni
     for(const t of w.abyss.pet.tamed){
       if(/#\d+$/.test(t.name))t.name=naturalTamedName(t.clade,t.id)
     }
+    if(w.abyss.history.length>maxAbyssHistory)trimHistory(w.abyss)
   }
   return w.abyss
 }
@@ -307,17 +321,20 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
     const totalHere=sitePop.get(site.id)??g.pop
     const crowding=totalHere/Math.max(1,site.capacity)
     const decay=1/Math.max(90,spec.lifespan)
-    const starve=g.hunger>75?0.04:g.hunger>50?0.012:0
-    const naturalGrowth=tempFit&&crowding<1.05&&g.hunger<45?spec.breedRate*0.26*(1-crowding*0.58)*(1+site.spore*0.003*(g.clade==='fungal'?2:0)):0
-    const netRate=naturalGrowth-decay-starve
+    const starve=g.hunger>75?0.045:g.hunger>50?0.015:0
+    const crowdDeath=crowding>1.05?Math.min(0.14,(crowding-1.0)*0.09):0
+    const naturalGrowth=tempFit&&crowding<1.0&&g.hunger<45?spec.breedRate*0.24*(1-crowding*0.75)*(1+site.spore*0.003*(g.clade==='fungal'?2:0)):0
+    const netRate=naturalGrowth-decay-starve-crowdDeath
     const exact=g.pop*netRate
     const delta=Math.trunc(exact)
-    if(delta>0)g.pop+=delta
+    const capHere=Math.max(20,Math.round(site.capacity*1.25))
+    if(delta>0)g.pop=Math.min(capHere,g.pop+delta)
     else if(delta<0)g.pop=Math.max(0,g.pop+delta)
     const frac=Math.abs(exact-delta)
     if(frac>0&&rng(seed,g.id,day)<frac){
-      g.pop=netRate>=0?g.pop+1:Math.max(0,g.pop-1)
+      g.pop=netRate>=0?Math.min(capHere,g.pop+1):Math.max(0,g.pop-1)
     }
+    sitePop.set(site.id,Math.max(0,(sitePop.get(site.id)??0)+(g.pop-totalHere)))
 
     if((g.hunger>68||!tempFit)&&g.pop<=18&&rng(seed,g.id,day+5)<0.04){
       g.dormantUntil=day+60+Math.floor(rng(seed,g.id,day+9)*240)
@@ -332,17 +349,19 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
         g.pop-=moved
         const existing=a.groups.find(o=>o.siteId===room.id&&o.clade===g.clade&&o.faction===g.faction&&o.dormantUntil<=day)
         if(existing){
-          existing.pop+=moved
+          existing.pop=Math.min(Math.round(room.capacity*1.25),existing.pop+moved)
           existing.biomass+=moved*8
           existing.weaponAdapt=Math.max(existing.weaponAdapt,g.weaponAdapt)
           existing.envAdapt=Math.max(existing.envAdapt,g.envAdapt)
           existing.tier=Math.max(existing.tier,g.tier)
-        }else{
+        }else if(a.groups.length<maxAbyssGroups){
           const child=makeGroup(a,seed,room,g.clade,moved,day,g.faction)
           child.traits=[...g.traits]
           child.weaponAdapt=g.weaponAdapt
           child.envAdapt=g.envAdapt
           a.groups.push(child)
+        }else{
+          g.pop+=moved
         }
         sitePop.set(room.id,(sitePop.get(room.id)??0)+moved)
       }else{
@@ -360,24 +379,29 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
         const area=regionOf(nextP)
         const newDepth=toSurface?0:clamp(site.depth+(rng(seed,g.id,day+23)<0.72?-1:1),1,5)
         const existingNear=a.sites.find(s=>s.id!==site.id&&s.surface===toSurface&&Math.abs(s.depth-newDepth)<=1&&distance(s.p,nextP)<=24)
-        if(existingNear){
-          if(!site.links.includes(existingNear.id))site.links.push(existingNear.id)
-          if(!existingNear.links.includes(site.id))existingNear.links.push(site.id)
+        const surfaceCount=a.sites.filter(s=>s.surface).length
+        const canDigNew=a.sites.length<maxAbyssSites&&a.groups.length<maxAbyssGroups&&(!toSurface||surfaceCount<maxSurfaceNests)
+        const targetExisting=existingNear??(!canDigNew?a.sites.find(s=>s.id!==site.id&&s.surface===toSurface&&(sitePop.get(s.id)??0)<s.capacity):undefined)
+        if(targetExisting){
+          if(!site.links.includes(targetExisting.id))site.links.push(targetExisting.id)
+          if(!targetExisting.links.includes(site.id))targetExisting.links.push(site.id)
           const moved=Math.max(2,Math.floor(g.pop*0.3))
           g.pop-=moved
-          const ally=a.groups.find(o=>o.siteId===existingNear.id&&o.clade===g.clade&&o.faction===g.faction&&o.dormantUntil<=day)
+          const ally=a.groups.find(o=>o.siteId===targetExisting.id&&o.clade===g.clade&&o.faction===g.faction&&o.dormantUntil<=day)
           if(ally){
-            ally.pop+=moved
+            ally.pop=Math.min(Math.round(targetExisting.capacity*1.25),ally.pop+moved)
             ally.biomass+=moved*8
-          }else{
-            const child=makeGroup(a,seed,existingNear,g.clade,moved,day,g.faction)
+          }else if(a.groups.length<maxAbyssGroups){
+            const child=makeGroup(a,seed,targetExisting,g.clade,moved,day,g.faction)
             child.traits=[...g.traits]
             child.weaponAdapt=g.weaponAdapt
             child.tier=g.tier
             a.groups.push(child)
+          }else{
+            g.pop+=moved
           }
-          sitePop.set(existingNear.id,(sitePop.get(existingNear.id)??0)+moved)
-        }else{
+          sitePop.set(targetExisting.id,(sitePop.get(targetExisting.id)??0)+moved)
+        }else if(canDigNew){
           const nearbyCount=a.sites.filter(s=>distance(s.p,nextP)<=48).length
           const veinResources=Math.max(12,(toSurface?70:65+newDepth*14)-nearbyCount*14)
           const newId=a.nextId++
@@ -529,7 +553,7 @@ function resolveSpeciesRelation(a:AbyssState,seed:number,site:UndergroundSite,x:
     const fungi=host===x?y:x
     const infected=Math.min(host.pop,Math.max(1,Math.floor(fungi.pop*0.18)))
     host.pop-=infected;host.losses+=infected
-    fungi.pop+=Math.ceil(infected*0.6)
+    fungi.pop=Math.min(Math.round(site.capacity*1.25),fungi.pop+Math.ceil(infected*0.6))
     site.spore=clamp(site.spore+4,0,100)
   }else if(kind==='symbiosis'){
     site.resources=clamp(site.resources+4,0,280)
@@ -653,7 +677,7 @@ function shelterResidents(a:AbyssState,s:Society,td:TownDefense,p:number,undergr
     !a.groups.some(g=>g.siteId===st.id&&g.pop>0))
   if(site)site.shelterPop+=Math.min(site.capacity-site.shelterPop,present-td.evacuated,6*td.siegeDays)
 }
-function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friends?:number[]){
+function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friends?:number[],census?:{births:number;deaths?:number}[],civ?:import('./worldCivData').CivState){
   const day=a.day
   const siteMap=new Map(a.sites.map(st=>[st.id,st]))
   const fallenFriendKeys:number[]=[]
@@ -687,7 +711,7 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       addLog(a,day,`${map.towns[i].name}与智慧族群${diplomatic.name}达成脆弱停火与有限共存协定。`,true,townPos)
     }
 
-    const milestone=stepTechnology(map,s,td)
+    const milestone=stepTechnology(map,s,td,civ)
     if(milestone){
       addLog(a,a.day,map.towns[i].name+milestone,true,townPos)
       if(s.civic)record(s.civic,i,milestone)
@@ -784,7 +808,7 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
       const rawDead=ratio>0.65?Math.floor((ratio-0.45)*3.4*medicMitigation):0
       const deadCount=Math.min(Math.max(0,s.counts[i].people),rawDead)
       if(deadCount>0){
-        const fallen=applyWarCasualties(s,i,deadCount,friends)
+        const fallen=applyWarCasualties(s,i,deadCount,friends,census)
         td.casualties+=fallen.length
         a.totalCasualties+=fallen.length
         activeRaidTarget.kills+=fallen.length
@@ -924,7 +948,7 @@ function choosePetPath(a:AbyssState,seed:number,homeThreat:number,siteMap:Map<nu
   return pool[Math.floor(rng(seed,a.day,421)*pool.length)]
 }
 
-type ExpansionHost=Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'aiPlan'|'chronicle'>
+type ExpansionHost=Pick<World,'seed'|'home'|'built'|'customBuilds'|'customPlots'|'landmarkMods'|'aiPlan'|'chronicle'>&Partial<Pick<World,'civ'>>
 
 function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number,fallenFriends:number[],host?:ExpansionHost){
   const pet=a.pet,day=a.day
@@ -980,7 +1004,8 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
     }
   }
 
-  const effDefense=pet.ranchDefense+(host?customDefenseBonus(host):0)
+  const gearEra=host?.civ?.pet.gearEra??0
+  const effDefense=pet.ranchDefense+(host?customDefenseBonus(host):0)+gearEra*5
   if(homeThreat>32&&!pet.ranchDestroyed){
     const dmg=Math.max(0,Math.round(homeThreat*0.42-effDefense*0.75))
     if(dmg>0){
@@ -993,7 +1018,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       if(pet.ranchIntegrity===0){
         pet.ranchDestroyed=true
         pet.exiled=true
-        pet.injuryDays=5
+        pet.injuryDays=Math.max(1,5-Math.floor(gearEra/2))
         const safeTown=a.towns.find((t,idx)=>!t.fallen&&!t.underSiege&&s.counts[idx].people>0)
         pet.campTile=safeTown?map.towns[safeTown.town].p:map.towns[0].p
         pet.path='refugee'
@@ -1027,7 +1052,7 @@ function stepPetAbyss(a:AbyssState,seed:number,s:Society,map:Network,home:number
       const target=a.groups.find(g=>g.pop>0&&g.dormantUntil<=day&&(siteMap.get(g.siteId)?.discovered??false))
       if(target&&rng(seed,day,503)<0.35){
         pet.missions++
-        const slay=Math.min(target.pop,2+Math.floor(pet.ranchDefense/25))
+        const slay=Math.min(target.pop,2+Math.floor(pet.ranchDefense/25)+gearEra)
         target.pop-=slay;target.losses+=slay;a.totalMonsterLosses+=slay
         const drop=clades[target.clade].drop
         pet.materials[drop]++
@@ -1137,7 +1162,7 @@ function evaluateOutcome(a:AbyssState,s:Society):WorldOutcome{
   return 'evolving'
 }
 
-export function abyssDay(map:Network,s:Society,home:number,abyss:AbyssState,friends?:number[],host?:ExpansionHost){
+export function abyssDay(map:Network,s:Society,home:number,abyss:AbyssState,friends?:number[],host?:ExpansionHost,census?:{births:number;deaths?:number}[]){
   if(abyss.day>=s.day)return [] as number[]
   abyss.day=s.day
   abyss.seismic=Math.max(0,abyss.seismic-1)
@@ -1149,7 +1174,8 @@ export function abyssDay(map:Network,s:Society,home:number,abyss:AbyssState,frie
   }
 
   stepUnderground(abyss,map.seed,map)
-  const fallenFriends=stepSurfaceAndWar(abyss,map.seed,s,map,friends)
+  const civState=host&&'civ' in host?(host as {civ?:import('./worldCivData').CivState}).civ:undefined
+  const fallenFriends=stepSurfaceAndWar(abyss,map.seed,s,map,friends,census,civState)
   stepPetAbyss(abyss,map.seed,s,map,home,fallenFriends,host)
 
   const activeGroups=abyss.groups.filter(g=>g.pop>0)

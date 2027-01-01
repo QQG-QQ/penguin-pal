@@ -181,7 +181,26 @@ export function atlasPainter(){
         ctx.fillRect(xOf(p)-1.2,yOf(p)-1.2,2.8,2.8)
       }
     }
-    for(const [i,t] of civilization(w.seed).towns.entries()){
+    const netMap=civilization(w.seed)
+    const civic=w.society.civic
+    if(!density&&civic?.roads.length){
+      ctx.save()
+      ctx.strokeStyle='#f2dfad88'
+      ctx.lineWidth=1.1
+      for(const idx of civic.roads){
+        const route=netMap.links[idx]?.route
+        if(!route||route.length<2)continue
+        ctx.beginPath()
+        for(let k=0;k<route.length;k+=2){
+          const pt=route[k]
+          if(!k)ctx.moveTo(xOf(pt)+.5,yOf(pt)+.5)
+          else ctx.lineTo(xOf(pt)+.5,yOf(pt)+.5)
+        }
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+    for(const [i,t] of netMap.towns.entries()){
       for(const ex of w.society.counts[i].city?.extra??[]){
         ctx.fillStyle=ex.kind==='城镇陵园'?'#4a7352':'#f2c572'
         ctx.fillRect(xOf(ex.p)-1,yOf(ex.p)-1,2.6,2.6)
@@ -191,9 +210,15 @@ export function atlasPainter(){
       ctx.fillStyle=t.harbor?'#78ecff':'#ffcd60';ctx.fill()
       ctx.strokeStyle='#573b31';ctx.lineWidth=1;ctx.stroke()
     }
-    const civic=w.society.civic
+    if(civic?.settlements.length){
+      for(const st of civic.settlements){
+        ctx.beginPath();ctx.arc(xOf(st.p),yOf(st.p),st.fallen||st.empty?1.6:2.2,0,Math.PI*2)
+        ctx.fillStyle=st.fallen||st.empty?'#8f8b85':'#ffe28a';ctx.fill()
+        ctx.strokeStyle='#573b31';ctx.lineWidth=.8;ctx.stroke()
+      }
+    }
     if(civic)for(const line of civic.lines){
-      const {p}=position(w,civilization(w.seed),line)
+      const {p}=position(w,netMap,line)
       ctx.fillStyle='#f9f3df';ctx.fillRect(xOf(p)-1,yOf(p)-1,3,3)
     }
     if(personal){

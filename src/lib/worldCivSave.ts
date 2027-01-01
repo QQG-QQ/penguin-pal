@@ -40,6 +40,28 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
       !int(pr.laborInmates)||!int(pr.security,0,100)||typeof pr.powerLost!=='boolean')return false
     if(t.env!==undefined&&(!t.env||typeof t.env!=='object'||Array.isArray(t.env)||
       ![t.env.air,t.env.water,t.env.soil,t.env.aqi].every(v=>int(v,0,100))))return false
+    if(t.domains!==undefined){
+      const dm=t.domains
+      if(!dm||typeof dm!=='object'||Array.isArray(dm)||!int(dm.civEra,0,6)||
+        ![dm.science,dm.industry,dm.agro,dm.urban,dm.energy,dm.transit,dm.military,dm.medical,dm.education,dm.info,dm.automation,dm.living]
+          .every(v=>int(v,0,100)))return false
+    }
+    if(t.assets!==undefined){
+      const a=t.assets
+      if(!a||typeof a!=='object'||Array.isArray(a)||
+        ![a.tractors,a.locomotives,a.trucks,a.machines,a.robots,a.spacecraft,a.orbitalCollectors].every(v=>int(v)))return false
+    }
+    if(t.queue!==undefined){
+      if(!Array.isArray(t.queue)||t.queue.length>16||!t.queue.every(q=>!!q&&int(q.id,1)&&
+        ['facility','zone','zone_upgrade','rail'].includes(q.category)&&short(q.kind,32)&&
+        int(q.p,0,maxTile)&&int(q.era,0,6)&&int(q.progress)&&int(q.totalWork,1)&&
+        (q.targetId===undefined||int(q.targetId))))return false
+    }
+    if(t.grid!==undefined){
+      const gr=t.grid
+      if(!gr||typeof gr!=='object'||Array.isArray(gr)||!int(gr.storage)||!int(gr.storageCap)||
+        typeof gr.hospitalPowered!=='boolean'||!int(gr.priorityCut)||!int(gr.lossPct,0,100))return false
+    }
     if(![t.renovationDue,t.powerGen,t.powerDemand,t.powerDeficit,t.foodOutput,t.livestockOutput,t.deepBreaches].every(v=>int(v))||
       !int(t.citizenArmedPct,0,100))return false
   }
@@ -115,6 +137,11 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
       if(!m||+m[1]>=+m[2]||+m[2]>=s.towns.length)return false
       if(!v||typeof v!=='object'||!int(v.trust,0,100)||!['none','trade','alliance','rivalry'].includes(v.pact))return false
     }
+  }
+
+  if(s.railways!==undefined){
+    if(!Array.isArray(s.railways)||s.railways.length>32||!s.railways.every(rl=>!!rl&&int(rl.link)&&
+      ['steam','electric','maglev'].includes(rl.gauge)&&int(rl.hp,0,100)&&int(rl.builtPct,0,100)&&int(rl.freightTotal)))return false
   }
 
   return true

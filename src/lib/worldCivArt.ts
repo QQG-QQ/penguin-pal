@@ -4,7 +4,7 @@ import {X,Y,type Brush} from './worldScenery'
 import {cladeOrder,type TechEra} from './worldAbyssData'
 import {drawMonster} from './worldAbyssArt'
 import {fieldPose} from './worldField'
-import type {AgroZone,CivState,EnergyFacility,FieldUnit,GangHideout,LiveBattle,PrisonState} from './worldCivData'
+import type {AgroZone,BuildProject,CivState,EnergyFacility,FieldUnit,GangHideout,LiveBattle,PrisonState} from './worldCivData'
 
 type Ctx=CanvasRenderingContext2D
 const ink='#2a2030',steel='#6c7c8d',cream='#fff2ce',gold='#ffcf5c',cyan='#68ebff',crimson='#df463b'
@@ -16,58 +16,117 @@ function drawBar(r:Brush,x:number,y:number,w:number,pct:number,color:string){
 
 function drawEnergyFacility(ctx:Ctx,r:Brush,fac:EnergyFacility,t:number,night:boolean){
   const x=X(fac.p),y=Y(fac.p),spin=t/260
-  r(x-16,y-2,32,8,'#241c2444')
+  r(x-22,y-2,44,10,'#241c2444')
   switch(fac.kind){
     case 'woodyard':
-      r(x-14,y-10,28,12,'#8d5c38');r(x-12,y-13,24,5,'#b97c4a')
-      for(let i=-10;i<=8;i+=6)r(x+i,y-7,4,6,'#6a3f24')
+      // Outlined timber logging shed + stacked log yard (48x32px)
+      r(x-24,y-20,30,22,ink);r(x-22,y-18,26,18,'#9c663d');r(x-26,y-24,34,6,ink);r(x-24,y-23,30,4,'#6d4026')
+      r(x-19,y-15,20,13,'#523322');r(x-16,y-8,14,4,'#c78d56')
+      for(let row=0;row<3;row++){
+        const count=3-row
+        for(let j=0;j<count;j++){
+          const lx=x+7+j*6+row*3,ly=y-4-row*5
+          r(lx,ly,6,5,ink);r(lx+1,ly+1,4,3,'#b67642');r(lx+4,ly+1,2,3,'#edd29a')
+        }
+      }
       break
     case 'charcoal_kiln':
-      r(x-11,y-14,22,16,'#635654');r(x-8,y-18,16,6,'#4d4342');r(x-3,y-6,6,8,'#ff7f3a')
-      if(fac.active){const s=(t/110)%14;r(x-2+Math.sin(t/220)*2,y-22-s,5,4,'#78707899')}
+      // Outlined domed brick charcoal kiln + chimney + firebox + woodpile (44x34px)
+      r(x-22,y-20,30,22,ink);r(x-20,y-18,26,18,'#756460')
+      r(x-18,y-26,22,8,ink);r(x-16,y-25,18,6,'#5c4e4b');r(x-12,y-28,10,3,'#483d3b')
+      r(x-2,y-33,8,15,ink);r(x,y-32,4,13,'#61524f')
+      for(let row=0;row<2;row++)r(x-18,y-15+row*6,22,1,'#4d413f')
+      r(x-12,y-10,10,12,ink);r(x-10,y-8,6,9,fac.active?'#ff863b':'#3d2e2b')
+      if(fac.active)r(x-9,y-5,4,5,'#ffda66')
+      // Stacked firewood beside kiln
+      r(x+9,y-10,13,11,ink);r(x+10,y-9,11,9,'#8e5733')
+      for(let j=0;j<3;j++)r(x+11+j*3,y-8,2,7,'#d9a566')
+      if(fac.active){
+        for(let j=0;j<2;j++){
+          const s=(t/105+j*9)%18
+          r(x-1+Math.sin(t/220+j)*2.5,y-36-s,6,5,'#78707899')
+        }
+      }
       break
     case 'waterwheel':{
-      r(x-14,y-12,14,14,'#9e6840');r(x-15,y-15,16,4,'#6d452c')
-      const wx=x+6,wy=y-5
-      ctx.save();ctx.strokeStyle='#5a3925';ctx.lineWidth=2
-      ctx.beginPath();ctx.arc(wx,wy,8,0,Math.PI*2);ctx.stroke()
-      for(let k=0;k<4;k++){
-        const a=spin+k*Math.PI/2
-        ctx.beginPath();ctx.moveTo(wx-Math.cos(a)*8,wy-Math.sin(a)*8);ctx.lineTo(wx+Math.cos(a)*8,wy+Math.sin(a)*8);ctx.stroke()
+      // Outlined riverside millhouse + large paddle wheel (46x34px)
+      r(x-22,y-24,26,26,ink);r(x-20,y-22,22,22,'#b57e4e')
+      r(x-24,y-29,30,7,ink);r(x-22,y-28,26,5,'#784830')
+      r(x-15,y-17,8,8,ink);r(x-14,y-16,6,6,night?'#ffd978':'#86c7d9')
+      r(x-6,y-10,6,12,'#5e3824')
+      const wx=x+12,wy=y-8
+      ctx.save();ctx.strokeStyle='#3d2418';ctx.lineWidth=4
+      ctx.beginPath();ctx.arc(wx,wy,11,0,Math.PI*2);ctx.stroke()
+      ctx.strokeStyle='#a86d3e';ctx.lineWidth=2
+      ctx.beginPath();ctx.arc(wx,wy,11,0,Math.PI*2);ctx.stroke()
+      for(let k=0;k<6;k++){
+        const a=spin+k*Math.PI/3
+        ctx.beginPath();ctx.moveTo(wx-Math.cos(a)*11,wy-Math.sin(a)*11);ctx.lineTo(wx+Math.cos(a)*11,wy+Math.sin(a)*11);ctx.stroke()
       }
       ctx.restore()
-      r(x+1,y+2,11,3,'#9ee9ff')
+      r(x+3,y+2,18,4,'#9ee9ff')
       break
     }
     case 'windmill':
     case 'wind_farm':{
       const modern=fac.kind==='wind_farm'
-      r(x-4,y-26,8,28,modern?'#e8f1f5':'#b58f65')
-      r(x-6,y-2,12,4,modern?steel:'#785c42')
-      const cx=x,cy=y-25,blades=modern?3:4,len=modern?15:12
-      ctx.save();ctx.strokeStyle=modern?'#f7fbff':'#f4dfba';ctx.lineWidth=modern?2:3
-      for(let k=0;k<blades;k++){
-        const a=spin*(modern?1.4:0.8)+(k*Math.PI*2)/blades
-        ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+Math.cos(a)*len,cy+Math.sin(a)*len);ctx.stroke()
+      if(modern){
+        for(const [dx,h] of [[-12,34],[12,28]]){
+          r(x+dx-3,y-h,6,h+2,ink);r(x+dx-2,y-h+1,4,h,'#edf4f8')
+          r(x+dx-5,y-2,10,4,steel)
+          const cx=x+dx,cy=y-h+1
+          ctx.save();ctx.strokeStyle='#f7fbff';ctx.lineWidth=2.5
+          for(let k=0;k<3;k++){
+            const a=spin*1.4+(k*Math.PI*2)/3+dx
+            ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+Math.cos(a)*17,cy+Math.sin(a)*17);ctx.stroke()
+          }
+          ctx.restore()
+          r(cx-2,cy-2,4,4,cyan)
+        }
+      }else{
+        r(x-13,y-30,26,32,ink);r(x-11,y-28,22,28,'#d4b88d')
+        r(x-10,y-38,20,10,ink);r(x-8,y-36,16,8,'#7c4c33')
+        r(x-4,y-10,8,12,ink);r(x-3,y-9,6,10,'#5e3824')
+        r(x-3,y-22,6,6,ink);r(x-2,y-21,4,4,night?'#ffd978':'#88c7d9')
+        const cx=x,cy=y-32
+        ctx.save();ctx.strokeStyle='#4a3022';ctx.lineWidth=4
+        for(let k=0;k<4;k++){
+          const a=spin*0.75+k*Math.PI/2
+          ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx+Math.cos(a)*19,cy+Math.sin(a)*19);ctx.stroke()
+        }
+        ctx.strokeStyle='#f7e7c4';ctx.lineWidth=2.5
+        for(let k=0;k<4;k++){
+          const a=spin*0.75+k*Math.PI/2
+          ctx.beginPath();ctx.moveTo(cx+Math.cos(a)*4,cy+Math.sin(a)*4);ctx.lineTo(cx+Math.cos(a)*18,cy+Math.sin(a)*18);ctx.stroke()
+        }
+        ctx.restore()
+        r(cx-3,cy-3,6,6,ink);r(cx-2,cy-2,4,4,gold)
       }
-      ctx.restore()
-      r(cx-2,cy-2,4,4,modern?cyan:ink)
       break
     }
     case 'coal_shallow':
     case 'coal_deep':
     case 'uranium_mine':{
-      const col=fac.kind==='uranium_mine'?'#7df56c':fac.kind==='coal_deep'?'#424959':'#5a4a42'
-      r(x-13,y-5,26,8,'#2c272d');r(x-8,y-22,3,22,col);r(x+5,y-22,3,22,col)
-      r(x-10,y-24,20,4,col);r(x-2,y-20+(Math.sin(t/200)*4),4,6,gold)
-      if(fac.kind==='uranium_mine')r(x-2,y-27,4,3,'#7dff6a')
+      const col=fac.kind==='uranium_mine'?'#7df56c':fac.kind==='coal_deep'?'#4e596b':'#785c49'
+      // Outlined mine adit + headframe tower + rail ore cart (46x40px)
+      r(x-22,y-16,24,18,ink);r(x-20,y-14,20,14,'#5e5552')
+      r(x-16,y-11,12,13,ink);r(x-14,y-9,8,11,'#1e1a20')
+      r(x+2,y-36,4,38,ink);r(x+16,y-36,4,38,ink);r(x+3,y-35,2,36,col);r(x+17,y-35,2,36,col)
+      r(x,y-38,22,5,ink);r(x+1,y-37,20,3,col)
+      r(x+6,y-22+Math.round(Math.sin(t/200)*5),10,8,ink);r(x+7,y-21+Math.round(Math.sin(t/200)*5),8,6,gold)
+      r(x-12,y+1,34,2,'#464b54')
+      r(x-8,y-5,10,6,ink);r(x-7,y-4,8,4,fac.kind==='uranium_mine'?'#7dff6a':'#3b353c')
+      if(fac.kind==='uranium_mine')r(x+9,y-42,4,4,'#7dff6a')
       break
     }
     case 'oil_rig':{
       const nod=Math.round(Math.sin(t/260)*4)
-      r(x-14,y-8,10,10,'#3b424d');r(x-13,y-10,8,3,steel)
-      r(x+2,y-20,4,22,'#2f343d');r(x-6,y-19+nod,18,3,'#d96c35')
-      r(x+9,y-18+nod,3,16-nod,'#22262e')
+      // Crude storage tank + outlined steel derrick & pumpjack (48x40px)
+      r(x-24,y-18,16,20,ink);r(x-22,y-16,12,16,'#4d5766');r(x-23,y-20,14,4,steel)
+      r(x-6,y-14,12,16,ink);r(x-4,y-12,8,12,'#3b424d')
+      r(x+8,y-34,6,36,ink);r(x+9,y-33,4,34,'#535d6b')
+      r(x-2,y-31+nod,26,5,ink);r(x-1,y-30+nod,24,3,'#e06e34')
+      r(x+18,y-28+nod,4,26-nod,ink);r(x+19,y-28+nod,2,25-nod,'#22262e')
       break
     }
     case 'refinery':
@@ -143,7 +202,7 @@ function drawEnergyFacility(ctx:Ctx,r:Brush,fac:EnergyFacility,t:number,night:bo
   if(fac.hp<100)drawBar(r,x,y-30,22,fac.hp/100,fac.hp>50?gold:crimson)
 }
 
-function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number){
+function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number,tractors=0,waterPoll=0){
   const x=X(z.p),y=Y(z.p)
   if(z.kind==='farm_belt'){
     // Broad irrigated agricultural belt (76x42px) proportional to real farmland
@@ -153,8 +212,15 @@ function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number){
       r(x-35,y+dy,70,4,'#6b4328')
       r(x-34,y+dy-1,68,2,cropCol)
     }
-    r(x-38,y+16,76,4,'#58b8d6')
+    r(x-38,y+16,76,4,waterPoll>=55?'#787a52':'#58b8d6')
     r(x-34,y-30,16,12,'#b55d3b');r(x-35,y-32,18,4,'#703827')
+    // Animated red tractor plowing furrows when town owns agricultural machinery!
+    if(tractors>0){
+      const tx=x-24+Math.round(((t/65+z.id*19)%48))
+      const ty=y-4+(((Math.floor(t/3100)+z.id)%2)*10)
+      r(tx-7,ty-6,14,7,ink);r(tx-6,ty-5,11,5,'#d44432');r(tx-5,ty-10,6,5,'#f4d059')
+      r(tx+3,ty-9,2,4,ink);r(tx-6,ty,5,5,ink);r(tx+2,ty+1,4,4,ink)
+    }
   }else if(z.kind==='pasture'){
     // Wide fenced ranch (76x42px) with barn & grazing herd
     r(x-38,y-22,76,42,'#7eb153')
@@ -172,6 +238,9 @@ function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number){
       r(x+dx+3,y-15,18,5,'#60b858');r(x+dx+3,y-7,18,5,'#7dd465')
       r(x+dx+2,y-22,20,3,'#ebffff')
     }
+    // Hovering agricultural monitoring drone over Era 4+ greenhouse
+    const dx=Math.round(Math.sin(t/450+z.id)*18),dy=Math.round(Math.cos(t/260+z.id)*2)
+    r(x+dx-5,y-34+dy,10,3,ink);r(x+dx-3,y-33+dy,6,2,cyan)
   }else if(z.kind==='vertical_farm'){
     r(x-22,y-54,44,56,ink);r(x-20,y-52,40,52,'#8ccfe0')
     for(let dy=-46;dy<=-6;dy+=10){
@@ -188,6 +257,20 @@ function drawAgroZone(ctx:Ctx,r:Brush,z:AgroZone,t:number,season:number){
     }
   }
   if(z.hp<100)drawBar(r,x,y-36,32,z.hp/100,gold)
+}
+
+function drawBuildSite(r:Brush,proj:BuildProject,t:number){
+  const x=X(proj.p),y=Y(proj.p),pct=proj.progress/Math.max(1,proj.totalWork)
+  r(x-24,y-4,48,10,'#3b2b2266')
+  r(x-20,y-18,40,18,'#8c6b4b')
+  for(const dx of [-20,-6,6,18])r(x+dx,y-28,3,28,'#6d472b')
+  for(let dy=-22;dy<=-6;dy+=8)r(x-22,y+dy,44,3,'#b57e46')
+  if(proj.era>=3){
+    // Industrial tower crane silhouette
+    r(x+14,y-46,4,46,gold);r(x-8,y-44,32,3,gold)
+    r(x-4+Math.round(Math.sin(t/450)*8),y-41,2,14,ink)
+  }
+  drawBar(r,x,y-34,30,pct,gold)
 }
 
 function drawPrison(ctx:Ctx,r:Brush,pr:PrisonState,t:number,night:boolean){
@@ -225,20 +308,22 @@ function drawPrison(ctx:Ctx,r:Brush,pr:PrisonState,t:number,night:boolean){
 function drawGangHideout(r:Brush,g:GangHideout,t:number){
   if(!g.discovered||g.members<=0)return
   const x=X(g.p),y=Y(g.p)
-  r(x-15,y-2,30,7,'#1d131a55')
+  r(x-22,y-2,44,9,'#1d131a55')
   if(g.era<=2){
-    r(x-14,y-12,14,14,'#593836');r(x+1,y-10,12,12,'#4a3731')
-    r(x-16,y-14,18,3,'#382224');r(x-2,y-4,4,4,'#ff8a3d')
-    const s=(t/105)%12;r(x-1,y-10-s,4,4,'#4d444d88')
+    r(x-20,y-18,22,20,ink);r(x-18,y-16,18,16,'#6a423e');r(x-22,y-22,26,5,ink);r(x-20,y-21,22,3,'#3f2528')
+    r(x+2,y-15,18,17,ink);r(x+4,y-13,14,13,'#563f37');r(x+1,y-18,20,4,ink)
+    r(x-12,y-9,6,11,ink);r(x-10,y-7,4,7,'#ff8a3d')
+    const s=(t/105)%14;r(x-9,y-24-s,5,4,'#4d444d88')
   }else if(g.era<=4){
-    r(x-15,y-15,30,17,'#49444d');r(x-14,y-17,28,3,'#2f2a33')
-    r(x-9,y-11,18,4,Math.floor(t/300)%2?'#ff3e6c':'#ffaa3b')
+    r(x-22,y-22,44,24,ink);r(x-20,y-20,40,20,'#524d57');r(x-23,y-25,46,4,ink)
+    r(x-14,y-15,28,5,Math.floor(t/300)%2?'#ff3e6c':'#ffaa3b')
+    r(x-6,y-8,12,10,ink)
   }else{
-    r(x-15,y-16,30,18,'#2c273d');r(x-13,y-14,26,14,'#3c3259')
-    r(x-10,y-12,20,2,'#ff4dff');r(x-6,y-6,12,2,cyan)
+    r(x-22,y-24,44,26,ink);r(x-20,y-22,40,22,'#342e4a');r(x-18,y-19,36,16,'#463b69')
+    r(x-14,y-16,28,3,'#ff4dff');r(x-8,y-8,16,3,cyan)
   }
-  r(x-1,y-25,2,10,ink);r(x+1,y-25,8,5,crimson)
-  if(g.hp<100)drawBar(r,x,y-29,22,g.hp/100,crimson)
+  r(x-1,y-34,3,13,ink);r(x+2,y-34,10,6,crimson)
+  if(g.hp<100)drawBar(r,x,y-38,28,g.hp/100,crimson)
 }
 
 function drawEnergyLinks(ctx:Ctx,r:Brush,civ:CivState,map:Network,visible:(p:number)=>boolean,t:number){
@@ -585,8 +670,15 @@ export function drawCivLayer(ctx:Ctx,r:Brush,w:World,map:Network,visible:(p:numb
   const civ=w.civ
   if(!civ)return
   drawEnergyLinks(ctx,r,civ,map,visible,t)
-  for(const z of civ.zones)if(visible(z.p))drawAgroZone(ctx,r,z,t,season)
+  for(const z of civ.zones){
+    if(!visible(z.p))continue
+    const tc=civ.towns[z.town]
+    drawAgroZone(ctx,r,z,t,season,tc?.assets?.tractors??0,tc?.env?.water??0)
+  }
   for(const fac of civ.facilities)if(visible(fac.p))drawEnergyFacility(ctx,r,fac,t,night)
+  for(const tc of civ.towns){
+    for(const proj of tc.queue??[])if(proj.category!=='rail'&&visible(proj.p))drawBuildSite(r,proj,t)
+  }
   for(const tc of civ.towns)if(visible(tc.gov.prison.p))drawPrison(ctx,r,tc.gov.prison,t,night)
   for(const g of civ.gangs)if(visible(g.p))drawGangHideout(r,g,t)
   const scene={ctx,r,w,t}

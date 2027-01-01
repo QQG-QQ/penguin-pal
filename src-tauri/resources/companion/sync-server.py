@@ -1071,6 +1071,7 @@ def validate_events(data, previous):
         if (not isinstance(e, dict) or not number(e.get("id")) or e["id"] > book["serial"]
                 or not number(e.get("due")) or e["due"] <= data["stamp"]
                 or not number(e.get("phase")) or e["phase"] >= 4
+                or not number(e.get("help")) or e["help"] > 1
                 or not isinstance(e.get("kind"), str) or not 1 <= len(e["kind"].encode()) <= 24
                 or not isinstance(e.get("crew"), list) or len(e["crew"]) > 3):
             raise ValueError("invalid incident")
@@ -1345,6 +1346,59 @@ def validate_world(data, previous):
                     or type(t["gov"]["prison"].get("p")) is not int or not 0 <= t["gov"]["prison"]["p"] < 196608
                     or type(t["gov"]["prison"].get("era")) is not int or not 0 <= t["gov"]["prison"]["era"] <= 6):
                 raise ValueError("invalid civ town")
+            if "env" in t:
+                env = t["env"]
+                if (not isinstance(env, dict)
+                        or any(type(env.get(k)) is not int or not 0 <= env[k] <= 100 for k in ("air", "water", "soil", "aqi"))):
+                    raise ValueError("invalid civ town env")
+            if "domains" in t:
+                dm = t["domains"]
+                if (not isinstance(dm, dict)
+                        or type(dm.get("civEra")) is not int or not 0 <= dm["civEra"] <= 6
+                        or any(type(dm.get(k)) is not int or not 0 <= dm[k] <= 100
+                               for k in ("science", "industry", "agro", "urban", "energy", "transit",
+                                         "military", "medical", "education", "info", "automation", "living"))):
+                    raise ValueError("invalid civ town domains")
+            if "assets" in t:
+                a = t["assets"]
+                if (not isinstance(a, dict)
+                        or any(type(a.get(k)) is not int or a[k] < 0
+                               for k in ("tractors", "locomotives", "trucks", "machines", "robots", "spacecraft", "orbitalCollectors"))):
+                    raise ValueError("invalid civ town assets")
+            if "queue" in t:
+                q = t["queue"]
+                if (not isinstance(q, list) or len(q) > 16
+                        or any(not isinstance(item, dict)
+                               or type(item.get("id")) is not int or item["id"] < 1
+                               or item.get("category") not in ("facility", "zone", "zone_upgrade", "rail")
+                               or not isinstance(item.get("kind"), str) or not 0 < len(item["kind"].encode("utf-16-le")) <= 64
+                               or type(item.get("p")) is not int or not 0 <= item["p"] < 196608
+                               or type(item.get("era")) is not int or not 0 <= item["era"] <= 6
+                               or type(item.get("progress")) is not int or item["progress"] < 0
+                               or type(item.get("totalWork")) is not int or item["totalWork"] < 1
+                               or "targetId" in item and (type(item["targetId"]) is not int or item["targetId"] < 0)
+                               for item in q)):
+                    raise ValueError("invalid civ town queue")
+            if "grid" in t:
+                gr = t["grid"]
+                if (not isinstance(gr, dict)
+                        or type(gr.get("storage")) is not int or gr["storage"] < 0
+                        or type(gr.get("storageCap")) is not int or gr["storageCap"] < 0
+                        or type(gr.get("hospitalPowered")) is not bool
+                        or type(gr.get("priorityCut")) is not int or gr["priorityCut"] < 0
+                        or type(gr.get("lossPct")) is not int or not 0 <= gr["lossPct"] <= 100):
+                    raise ValueError("invalid civ town grid")
+        if "railways" in c:
+            rails = c["railways"]
+            if (not isinstance(rails, list) or len(rails) > 32
+                    or any(not isinstance(rl, dict)
+                           or type(rl.get("link")) is not int or rl["link"] < 0
+                           or rl.get("gauge") not in ("steam", "electric", "maglev")
+                           or type(rl.get("hp")) is not int or not 0 <= rl["hp"] <= 100
+                           or type(rl.get("builtPct")) is not int or not 0 <= rl["builtPct"] <= 100
+                           or type(rl.get("freightTotal")) is not int or rl["freightTotal"] < 0
+                           for rl in rails)):
+                raise ValueError("invalid civ railways")
         if "chaos" in c:
             ch = c["chaos"]
             valid_domains = {"grid", "supply", "market", "tech", "order", "route", "geo", "ecology"}
@@ -1374,6 +1428,68 @@ def validate_world(data, previous):
                     or not isinstance(ch.get("chains"), list) or len(ch["chains"]) > 8 or not all(ok_chain(bc) for bc in ch["chains"])
                     or not isinstance(ch.get("history"), list) or len(ch["history"]) > 24 or not all(ok_chain(bc) for bc in ch["history"])):
                 raise ValueError("invalid civ chaos")
+    if "tectonics" in data:
+        t = data["tectonics"]
+        def ok_num(v, lo, hi):
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and lo <= float(v) <= hi
+        if (not isinstance(t, dict) or t.get("version") != 1
+                or type(t.get("day")) is not int or t["day"] < 0
+                or type(t.get("ashDays")) is not int or not 0 <= t["ashDays"] <= 365
+                or any(type(t.get(k)) is not int or t[k] < 0 for k in ("quakes", "eruptions", "tsunamis"))):
+            raise ValueError("invalid tectonics")
+        plates = t.get("plates")
+        if not isinstance(plates, list) or not 2 <= len(plates) <= 8:
+            raise ValueError("invalid tectonic plates")
+        plate_ids = set()
+        for pl in plates:
+            if (not isinstance(pl, dict) or type(pl.get("id")) is not int or not 0 <= pl["id"] <= 15 or pl["id"] in plate_ids
+                    or not isinstance(pl.get("name"), str) or not 0 < len(pl["name"].encode("utf-16-le")) <= 64
+                    or pl.get("kind") not in ("continental", "oceanic")
+                    or not ok_num(pl.get("cx"), 0, 512) or not ok_num(pl.get("cy"), 0, 384)
+                    or not ok_num(pl.get("vx"), -2, 2) or not ok_num(pl.get("vy"), -2, 2)
+                    or not ok_num(pl.get("driftX"), -500, 500) or not ok_num(pl.get("driftY"), -500, 500)
+                    or type(pl.get("stress")) is not int or not 0 <= pl["stress"] <= 100):
+                raise ValueError("invalid tectonic plate")
+            plate_ids.add(pl["id"])
+        boundaries = t.get("boundaries")
+        if not isinstance(boundaries, list) or len(boundaries) > 24:
+            raise ValueError("invalid tectonic boundaries")
+        for b in boundaries:
+            if (not isinstance(b, dict) or type(b.get("id")) is not int or b["id"] < 1
+                    or b.get("a") not in plate_ids or b.get("b") not in plate_ids or b["a"] == b["b"]
+                    or b.get("kind") not in ("convergent", "divergent", "transform")
+                    or type(b.get("p")) is not int or not 0 <= b["p"] < 196608
+                    or not isinstance(b.get("points"), list) or len(b["points"]) > 24
+                    or any(type(pt) is not int or not 0 <= pt < 196608 for pt in b["points"])
+                    or type(b.get("stress")) is not int or not 0 <= b["stress"] <= 100
+                    or type(b.get("activity")) is not int or b["activity"] < 0
+                    or type(b.get("lastDay")) is not int or b["lastDay"] < 0):
+                raise ValueError("invalid tectonic boundary")
+        mods = t.get("mods")
+        if not isinstance(mods, list) or len(mods) > 320:
+            raise ValueError("invalid tectonic mods")
+        seen_p = set()
+        valid_lf = {"ridge", "volcano", "lava", "rift", "lake", "fault", "ash"}
+        for m in mods:
+            if (not isinstance(m, list) or len(m) != 5
+                    or type(m[0]) is not int or not 0 <= m[0] < 196608 or m[0] in seen_p
+                    or m[1] not in valid_lf
+                    or type(m[2]) is not int or not -12 <= m[2] <= 12
+                    or type(m[3]) is not int or m[3] < 0
+                    or type(m[4]) is not int or not 1 <= m[4] <= 3):
+                raise ValueError("invalid tectonic mod")
+            seen_p.add(m[0])
+        logs = t.get("logs")
+        if not isinstance(logs, list) or len(logs) > 96:
+            raise ValueError("invalid tectonic logs")
+        valid_ev = {"earthquake", "eruption", "tsunami", "rift_collapse", "uplift"}
+        for l in logs:
+            if (not isinstance(l, dict) or type(l.get("day")) is not int or l["day"] < 0
+                    or l.get("kind") not in valid_ev
+                    or not ok_num(l.get("magnitude"), 1, 10)
+                    or type(l.get("p")) is not int or not 0 <= l["p"] < 196608
+                    or not isinstance(l.get("text"), str) or not 0 < len(l["text"].encode("utf-16-le")) <= 512):
+                raise ValueError("invalid tectonic log")
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     if not modern and len(encoded.encode()) > 65536:
         raise ValueError("oversized world snapshot")

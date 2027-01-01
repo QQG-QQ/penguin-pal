@@ -1,4 +1,4 @@
-import {office,person,sectorRole,transfer} from './worldLedger'
+import {adjust,office,person,sectorRole,stock,transfer} from './worldLedger'
 import {trades as specialties} from './worldTrades'
 import {rules} from './worldClimate'
 import {noise} from './worldMap'
@@ -133,10 +133,40 @@ export function validRegistry(s:Society){
   }
   return counts.every((n,i)=>n===s.counts[i].people)&&book.memorials.every(e=>valid(e,7)&&e[5]>=e[1]&&e[5]<=s.day&&e[6]>=0)
 }
-function health(map:Network,s:Society,row:Life,sickRate=0){
+type MedCapacity={beds:number;staff:number;power:boolean;level:number;treated:number}
+function medicalCapacities(map:Network,s:Society,away:Set<number>):MedCapacity[]{
+  const caps:MedCapacity[]=s.counts.map((town,i)=>{
+    const plan=map.layout.districts[i]
+    const clinic=service(plan,town,'诊所'),hospital=service(plan,town,'医院')
+    const power=s.civic?.regions[i]?.upkeep?.power!==false
+    const effHospital=power?hospital:Math.min(hospital,1)
+    return {beds:clinic*3+effHospital*6,staff:0,power,level:clinic+2*effHospital,treated:0}
+  })
+  for(const [slot,row] of s.registry!.rows.entries()){
+    if(row[5]<0||row[5]>s.day||away.has(row[0])||s.civic?.visitors?.[row[0]])continue
+    const role=profile(s,slot).role
+    if(role==='医生'||role==='草药师')caps[row[3]].staff++
+  }
+  return caps
+}
+function receiveTreatment(s:Society,townIdx:number,residentId:number,cap:MedCapacity|undefined){
+  if(!cap||cap.level<=0)return 0
+  if(!s.civic)return cap.level
+  const maxPatients=Math.min(cap.beds,cap.staff*4)
+  if(cap.staff<=0||cap.treated>=maxPatients)return 0
+  if(stock(s,townIdx,'药材')<=0)return 0
+  const fee=cap.level>=2?2:1
+  const payer=person(residentId)
+  // Patient pays if solvent; otherwise municipal office provides basic medical aid if funded.
+  const paid=transfer(s.civic,payer,office(townIdx),fee,'医疗')||(s.civic.cash[office(townIdx)]??0)>=fee
+  if(!paid)return 0
+  if(!adjust(s,townIdx,{药材:-1}))return 0
+  cap.treated++
+  return cap.level
+}
+function health(map:Network,s:Society,row:Life,sickRate=0,medCap?:MedCapacity){
   const [id,,,home,,until]=row,age=ageAt(row,s.day)
-  const i=s.civic?.visitors?.[id]?.town??home,town=s.counts[i],plan=map.layout.districts[i]
-  const care=service(plan,town,'诊所')+2*service(plan,town,'医院')
+  const i=s.civic?.visitors?.[id]?.town??home,town=s.counts[i]
   const life=s.civic?.lives?.[id],outages=s.civic?.regions[i].outages??0
   const sewage=(s.civic?.regions[i].upkeep?.sewage??0)>70?1.3:1
   const poll=s.civic?.regions[i].pollution??0
@@ -146,17 +176,19 @@ function health(map:Network,s:Society,row:Life,sickRate=0){
   const hunger=shortage===undefined?(town.stores<15?1.8:1):1+Math.min(4,shortage/30)
   const hazard=(town.event==='洪水'?2:1)*hunger*(1+outages*.15+(life&&life.comfort<35?.35:0))
   const sick=until>s.day
+  const care=sick?receiveTreatment(s,i,id,medCap):0
   const risk=(.0015+.008*Math.exp((age-60)/10)+(sick?.13:0))*hazard/(cfg.yearDays*(1+care*.09))
   if(age>=111||noise(map.seed+id*457,s.day)<risk)return '去世'
   if(until===s.day){row[5]=0;return '康复'}
   if(!sick&&noise(map.seed+id*317,s.day+13)<cfg.illness*hazard*sewage*smog*contagion*(age>=cfg.retire?1.7:1)){
-    row[5]=s.day+Math.max(2,5+Math.floor(noise(id,s.day)*8)-care)
+    const initCare=receiveTreatment(s,i,id,medCap)
+    row[5]=s.day+Math.max(2,5+Math.floor(noise(id,s.day)*8)-initCare)
     return '生病'
   }
   if(age!==ageAt(row,s.day-1))return age===cfg.adult?'成年':age===cfg.retire?'退休':''
   return ''
 }
-function retireIdentity(s:Society,i:number,visits?:number[]){
+function retireIdentity(s:Society,i:number,visits?:number[],census?:{births:number;deaths?:number}[]){
   const book=s.registry!,person=book.rows[i]
   const [key,born,origin,town,parent]=person
   if(s.civic?.visitors)delete s.civic.visitors[key]
@@ -164,6 +196,7 @@ function retireIdentity(s:Society,i:number,visits?:number[]){
   if(book.pregnancies)book.pregnancies=book.pregnancies.filter(p=>p[0]!==key)
   if(!s.civic&&book.marriages)book.marriages=book.marriages.filter(([a,b])=>a!==key&&b!==key)
   book.deaths++;s.counts[town].people--
+  if(census?.[town])census[town].deaths=(census[town].deaths??0)+1
   book.memorials.push([key,born,origin,town,parent,s.day,i<named?visits?.[i]??0:0])
   if(book.memorials.length>cfg.memorials)book.memorials.shift()
   if(i>=named){book.rows.splice(i,1);return}
@@ -184,18 +217,19 @@ function fillHouseholds(s:Society){
 export function passengersAway(s:Society){
   return new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
 }
-export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number}[],couples:[number,number][]=[]){
+export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number;deaths?:number}[],couples:[number,number][]=[]){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
   const away=passengersAway(s)
+  const medCaps=medicalCapacities(map,s,away)
   const sickCounts=s.counts.map(()=>0)
   for(const row of book.rows)if(row[5]>s.day)sickCounts[row[3]]++
   for(let i=book.rows.length-1;i>=0;i--){
     const row=book.rows[i],town=row[3]
     if(row[5]<0||away.has(row[0]))continue
     const rate=sickCounts[town]/Math.max(1,s.counts[town].people)
-    const event=health(map,s,row,rate)
+    const event=health(map,s,row,rate,medCaps[s.civic?.visitors?.[row[0]]?.town??town])
     if(event&&(event==='去世'||i<named))news.push(map.towns[town].name+'的'+personName(row[0])+event)
-    if(event==='去世'){retireIdentity(s,i,visits);continue}
+    if(event==='去世'){retireIdentity(s,i,visits,census);continue}
     const age=ageAt(row,s.day)
     if(age>=20&&age<=44&&row[5]<=s.day&&!s.civic?.visitors?.[row[0]])parents[town].push(row)
   }
@@ -370,7 +404,7 @@ export function resettleTownFrom(s:Society,fromTown:number,toTown:number,limit:n
   }
   return moved
 }
-export function applyWarCasualties(s:Society,town:number,limit:number,visits?:number[]){
+export function applyWarCasualties(s:Society,town:number,limit:number,visits?:number[],census?:{births:number;deaths?:number}[]){
   const book=s.registry
   if(!book||limit<=0||!s.counts[town]?.people)return [] as {key:number;slot:number;wasFriend:boolean}[]
   const away=passengersAway(s)
@@ -380,7 +414,7 @@ export function applyWarCasualties(s:Society,town:number,limit:number,visits?:nu
     if(row[3]!==town||row[5]<0||away.has(row[0])||s.civic?.visitors?.[row[0]])continue
     const wasFriend=i<named&&(visits?.[i]??0)>0
     fallen.push({key:row[0],slot:i,wasFriend})
-    retireIdentity(s,i,visits)
+    retireIdentity(s,i,visits,census)
   }
   fillHouseholds(s)
   return fallen

@@ -1,7 +1,7 @@
 import {cols,connected,distance,elevation,fields,noise,north,path,rows,sea,sightAt,sites,terrain,tile,west,xOf,yOf} from './worldMap'
 import {rules} from './worldClimate'
 import {works} from './worldRegions'
-import {renovationLadders} from './worldCivData'
+import {buildingCapabilities,renovationLadders} from './worldCivData'
 import type {Census,Town} from './worldCivilization'
 
 export type ExtraLot={p:number;kind:string;level:number;hp?:number}
@@ -38,6 +38,32 @@ const protectedSites=new Set([...fields,...Object.values(sites),...sightAt.keys(
 const footprint=(radius:number,depth:number)=>Array.from({length:radius*2+1},(_,i)=>i-radius)
   .flatMap(x=>Array.from({length:depth},(_,j)=>tile(x,-j-1)))
 export const offsets=footprint(1,3)
+// p is the entrance. The three rows north of it are occupied, even on diagonals.
+export function plotsConflict(a:number,b:number){
+  const dx=Math.abs(xOf(a)-xOf(b)),dy=Math.abs(yOf(a)-yOf(b))
+  return dx<=2&&dy<=2||dx<=1&&dy===3
+}
+export type SiteContext=Partial<Pick<import('./companionWorld').World,'civ'|'customBuilds'|'customPlots'|'home'|'tectonics'|'abyss'>>
+export function reservedSites(s:import('./worldSociety').Society,host?:SiteContext,includeExtra=true){
+  const positions=new Set<number>()
+  if(includeExtra)for(const c of s.counts)for(const e of c.city?.extra??[])positions.add(e.p)
+  for(const st of s.civic?.settlements??[])for(const p of st.yards??[st.p])positions.add(p)
+  for(const b of host?.customBuilds??[])positions.add(b.p)
+  for(const b of host?.customPlots??[])positions.add(b.p)
+  if(host?.home!==undefined)positions.add(host.home)
+  for(const b of host?.civ?.facilities??[])positions.add(b.p)
+  for(const g of host?.civ?.gangs??[])positions.add(g.p)
+  for(const b of host?.civ?.zones??[])positions.add(b.p)
+  for(const b of host?.civ?.towns??[]){
+    positions.add(b.gov.prison.p)
+    for(const q of b.queue??[])positions.add(q.p)
+  }
+  return positions
+}
+export function conflictsWithSites(p:number,sites:Set<number>,spacing=0){
+  for(const q of sites)if(plotsConflict(p,q)||distance(p,q)<spacing)return true
+  return false
+}
 const campus=footprint(3,5),office=footprint(2,4)
 export const companyKind=(t:Town)=>t.harbor?'航运公司':'商贸公司'
 const workshop=(t:Town)=>t.harbor?'船坞':t.ore>.48?'冶炼厂':t.soils>.55?'磨坊':'木工坊'
@@ -489,6 +515,8 @@ export function validCity(city:City,plan:District){
 }
 export function kindMatches(actual:string,target:string){
   if(actual===target)return true
+  const caps=buildingCapabilities[actual]
+  if(caps?.includes(target))return true
   for(const ladder of renovationLadders){
     const ti=ladder.indexOf(target)
     if(ti>=0){
@@ -515,6 +543,24 @@ function operatingSite(plan:District,c:Census,kind:string){
 }
 export function facility(plan:District,c:Census,kind:string){
   return operatingSite(plan,c,kind)?.p
+}
+export function facilities(plan:District,c:Census,kind:string){
+  const out:number[]=[]
+  if(!c.people)return out
+  const city=c.city,n=(city?.levels.length??0)-(c.vacant??0)
+  for(let i=0;i<n;i++){
+    if(lotRemoved(city,i)||lotHp(city,i)===0)continue
+    if(kindMatches(lotKind(plan,city,i),kind))out.push(plan.parcels[i].p)
+  }
+  if(city?.extra){
+    for(const e of city.extra){
+      if((e.hp??100)>0&&kindMatches(e.kind,kind))out.push(e.p)
+    }
+  }
+  for(const a of plan.annexes){
+    if(kindMatches(a.kind,kind)&&a.parent<n&&!lotRemoved(city,a.parent)&&lotHp(city,a.parent)>0)out.push(a.p)
+  }
+  return out
 }
 export function service(plan:District,c:Census,kind:string){
   const site=operatingSite(plan,c,kind)

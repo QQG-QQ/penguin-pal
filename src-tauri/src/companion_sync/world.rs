@@ -414,6 +414,7 @@ fn valid_events(data: &Value) -> bool {
             number(&e["id"]) && e["id"].as_u64() <= book["serial"].as_u64()
                 && number(&e["due"]) && e["due"].as_u64() > data["stamp"].as_u64()
                 && e["phase"].as_u64().is_some_and(|n| n < 4)
+                && e["help"].as_u64().is_some_and(|n| n <= 1)
                 && e["kind"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 24)
                 && e["crew"].as_array().is_some_and(|crew| crew.len() <= 3)
         }))
@@ -888,6 +889,90 @@ fn valid_civ(data: &Value) -> bool {
         {
             return false;
         }
+        if let Some(env) = t.get("env") {
+            if !env.is_object()
+                || !ok_u64(&env["air"], 100)
+                || !ok_u64(&env["water"], 100)
+                || !ok_u64(&env["soil"], 100)
+                || !ok_u64(&env["aqi"], 100)
+            {
+                return false;
+            }
+        }
+        if let Some(dm) = t.get("domains") {
+            if !dm.is_object()
+                || !ok_u64(&dm["civEra"], 6)
+                || ![
+                    "science", "industry", "agro", "urban", "energy", "transit",
+                    "military", "medical", "education", "info", "automation", "living",
+                ]
+                .iter()
+                .all(|k| ok_u64(&dm[*k], 100))
+            {
+                return false;
+            }
+        }
+        if let Some(a) = t.get("assets") {
+            if !a.is_object()
+                || ![
+                    "tractors", "locomotives", "trucks", "machines", "robots",
+                    "spacecraft", "orbitalCollectors",
+                ]
+                .iter()
+                .all(|k| a[*k].is_u64())
+            {
+                return false;
+            }
+        }
+        if let Some(q) = t.get("queue") {
+            if q.as_array().is_none_or(|arr| {
+                arr.len() > 16
+                    || !arr.iter().all(|item| {
+                        item.is_object()
+                            && item["id"].as_u64().is_some_and(|n| n >= 1)
+                            && matches!(
+                                item["category"].as_str(),
+                                Some("facility" | "zone" | "zone_upgrade" | "rail")
+                            )
+                            && item["kind"]
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 32)
+                            && ok_u64(&item["p"], 196_607)
+                            && ok_u64(&item["era"], 6)
+                            && item["progress"].is_u64()
+                            && item["totalWork"].as_u64().is_some_and(|n| n >= 1)
+                            && item.get("targetId").is_none_or(|v| v.is_u64())
+                    })
+            }) {
+                return false;
+            }
+        }
+        if let Some(gr) = t.get("grid") {
+            if !gr.is_object()
+                || !gr["storage"].is_u64()
+                || !gr["storageCap"].is_u64()
+                || !gr["hospitalPowered"].is_boolean()
+                || !gr["priorityCut"].is_u64()
+                || !ok_u64(&gr["lossPct"], 100)
+            {
+                return false;
+            }
+        }
+    }
+    if let Some(rails) = c.get("railways") {
+        if rails.as_array().is_none_or(|arr| {
+            arr.len() > 32
+                || !arr.iter().all(|rl| {
+                    rl.is_object()
+                        && rl["link"].is_u64()
+                        && matches!(rl["gauge"].as_str(), Some("steam" | "electric" | "maglev"))
+                        && ok_u64(&rl["hp"], 100)
+                        && ok_u64(&rl["builtPct"], 100)
+                        && rl["freightTotal"].is_u64()
+                })
+        }) {
+            return false;
+        }
     }
     if let Some(ch) = c.get("chaos") {
         let ok_unit = |v: &Value| v.as_f64().is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n));
@@ -927,6 +1012,98 @@ fn valid_civ(data: &Value) -> bool {
     true
 }
 
+fn valid_tectonics(data: &Value) -> bool {
+    let Some(t) = data.get("tectonics") else {
+        return true;
+    };
+    let ok_u64 = |v: &Value, hi: u64| v.as_u64().is_some_and(|n| n <= hi);
+    let ok_i64 = |v: &Value, lo: i64, hi: i64| v.as_i64().is_some_and(|n| (lo..=hi).contains(&n));
+    let ok_num = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| n.is_finite() && (lo..=hi).contains(&n));
+    let short_ok = |v: &Value, max: usize| v.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= max);
+    if !t.is_object()
+        || t["version"] != 1
+        || !t["day"].is_u64()
+        || !ok_u64(&t["ashDays"], 365)
+        || !t["quakes"].is_u64()
+        || !t["eruptions"].is_u64()
+        || !t["tsunamis"].is_u64()
+    {
+        return false;
+    }
+    let Some(plates) = t["plates"].as_array() else { return false };
+    if !(2..=8).contains(&plates.len()) { return false; }
+    let mut plate_ids = std::collections::HashSet::with_capacity(plates.len());
+    for pl in plates {
+        let Some(pid) = pl["id"].as_u64() else { return false };
+        if !pl.is_object()
+            || pid > 15
+            || !plate_ids.insert(pid)
+            || !short_ok(&pl["name"], 32)
+            || !matches!(pl["kind"].as_str(), Some("continental" | "oceanic"))
+            || !ok_num(&pl["cx"], 0.0, 512.0)
+            || !ok_num(&pl["cy"], 0.0, 384.0)
+            || !ok_num(&pl["vx"], -2.0, 2.0)
+            || !ok_num(&pl["vy"], -2.0, 2.0)
+            || !ok_num(&pl["driftX"], -500.0, 500.0)
+            || !ok_num(&pl["driftY"], -500.0, 500.0)
+            || !ok_u64(&pl["stress"], 100)
+        {
+            return false;
+        }
+    }
+    let Some(boundaries) = t["boundaries"].as_array() else { return false };
+    if boundaries.len() > 24 { return false; }
+    for b in boundaries {
+        let (Some(a), Some(pb)) = (b["a"].as_u64(), b["b"].as_u64()) else { return false };
+        if !b.is_object()
+            || b["id"].as_u64().is_none_or(|n| n < 1)
+            || !plate_ids.contains(&a)
+            || !plate_ids.contains(&pb)
+            || a == pb
+            || !matches!(b["kind"].as_str(), Some("convergent" | "divergent" | "transform"))
+            || !ok_u64(&b["p"], 196_607)
+            || b["points"].as_array().is_none_or(|pts| pts.len() > 24 || !pts.iter().all(|pt| ok_u64(pt, 196_607)))
+            || !ok_u64(&b["stress"], 100)
+            || !b["activity"].is_u64()
+            || !b["lastDay"].is_u64()
+        {
+            return false;
+        }
+    }
+    let Some(mods) = t["mods"].as_array() else { return false };
+    if mods.len() > 320 { return false; }
+    let mut seen_p = std::collections::HashSet::with_capacity(mods.len());
+    for m in mods {
+        let Some(row) = m.as_array() else { return false };
+        if row.len() != 5 { return false; }
+        let Some(p) = row[0].as_u64() else { return false };
+        if p > 196_607
+            || !seen_p.insert(p)
+            || !matches!(row[1].as_str(), Some("ridge" | "volcano" | "lava" | "rift" | "lake" | "fault" | "ash"))
+            || !ok_i64(&row[2], -12, 12)
+            || !row[3].is_u64()
+            || !ok_u64(&row[4], 3)
+            || row[4].as_u64().unwrap_or(0) < 1
+        {
+            return false;
+        }
+    }
+    let Some(logs) = t["logs"].as_array() else { return false };
+    if logs.len() > 96 { return false; }
+    for l in logs {
+        if !l.is_object()
+            || !l["day"].is_u64()
+            || !matches!(l["kind"].as_str(), Some("earthquake" | "eruption" | "tsunami" | "rift_collapse" | "uplift"))
+            || !ok_num(&l["magnitude"], 1.0, 10.0)
+            || !ok_u64(&l["p"], 196_607)
+            || !short_ok(&l["text"], 256)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn validate(data: &Value) -> Result<(), String> {
     let fields = data.as_object().ok_or(INVALID)?;
     let job = &data["job"];
@@ -941,6 +1118,7 @@ fn validate(data: &Value) -> Result<(), String> {
         || !valid_animals(data)
         || !valid_abyss(data)
         || !valid_civ(data)
+        || !valid_tectonics(data)
         || !valid_expansion(data)
         || data["time"] != stamp
         || stamp >= 8_640_000_000_000_000

@@ -246,6 +246,10 @@ export function tectonicTerrain(w:Pick<World,'seed'|'tectonics'>,p:number){
   }
   return terrain(w.seed,p)
 }
+export function tectonicBlocked(w:Pick<World,'tectonics'>,p:number){
+  const mod=w.tectonics?.mods.find(m=>m[0]===p)
+  return !!mod&&(mod[1]==='lava'||mod[1]==='volcano'||mod[1]==='lake')
+}
 
 export function tectonicElevation(w:Pick<World,'seed'|'tectonics'>,p:number){
   const base=elevation(p)
@@ -260,14 +264,16 @@ export function describeTectonicMod(mod:TectonicMod,day:number){
   return `${landformNames[kind]}（${intensity} 级 · ${dir} · 形成于 ${age} 天前）`
 }
 
-function protectedTectonicTile(map:Network,seed:number,home:number|undefined,p:number,allowWater=false,s?:Society,civ?:CivState){
+function protectedTectonicTile(map:Network,seed:number,home:number|undefined,p:number,allowWater=false,s?:Society,civ?:CivState,customBuilds?:{p:number;hp:number}[]){
   if(p<0||p>=cols*rows)return true
   const x=xOf(p),y=yOf(p)
   if(x<3||x>=cols-3||y<3||y>=rows-3)return true
   if(home!==undefined&&distance(home,p)<=6)return true
   if(map.towns.some(t=>distance(t.p,p)<=7))return true
+  if(s?.counts.some(c=>c.city?.extra?.some(e=>(e.hp??100)>0&&distance(e.p,p)<=3)))return true
   if(s?.civic?.settlements.some(st=>distance(st.p,p)<=5))return true
   if(civ?.facilities.some(f=>distance(f.p,p)<=3)||civ?.zones.some(z=>distance(z.p,p)<=3))return true
+  if(customBuilds?.some(b=>b.hp>0&&distance(b.p,p)<=3))return true
   const k=terrain(seed,p)
   if(k==='ferry'||k==='crossing'||k==='wall')return true
   if(!allowWater&&wet(k))return true
@@ -301,7 +307,7 @@ function putMod(t:TectonicState,p:number,kind:TectonicLandform,elevDelta:number,
 function deformCluster(
   map:Network,seed:number,home:number|undefined,t:TectonicState,
   center:number,kind:TectonicLandform,elevDelta:number,count:number,radius:number,intensity:1|2|3,
-  s?:Society,civ?:CivState,allowWater=false
+  s?:Society,civ?:CivState,allowWater=false,customBuilds?:{p:number;hp:number}[]
 ){
   const cx=xOf(center),cy=yOf(center),picked:number[]=[]
   const kindSalt=(landformPriority[kind]+1)*97+kind.charCodeAt(0)*13
@@ -311,7 +317,7 @@ function deformCluster(
     const x=clamp(Math.round(cx+Math.cos(ang)*rad),4,cols-5)
     const y=clamp(Math.round(cy+Math.sin(ang)*rad),4,rows-5)
     const p=tile(x,y)
-    if(picked.includes(p)||protectedTectonicTile(map,seed,home,p,allowWater,s,civ))continue
+    if(picked.includes(p)||protectedTectonicTile(map,seed,home,p,allowWater,s,civ,customBuilds))continue
     if(!allowWater&&!passable(terrain(seed,p),[])&&terrain(seed,p)!=='rock'&&terrain(seed,p)!=='mountain')continue
     if(putMod(t,p,kind,elevDelta,t.day,intensity))picked.push(p)
   }
@@ -322,7 +328,7 @@ function deformCluster(
         const x=clamp(Math.round(cx+Math.cos(ang)*rad),4,cols-5)
         const y=clamp(Math.round(cy+Math.sin(ang)*rad),4,rows-5)
         const p=tile(x,y)
-        if(protectedTectonicTile(map,seed,home,p,allowWater,s,civ))continue
+        if(protectedTectonicTile(map,seed,home,p,allowWater,s,civ,customBuilds))continue
         if(!allowWater&&!passable(terrain(seed,p),[])&&terrain(seed,p)!=='rock'&&terrain(seed,p)!=='mountain')continue
         if(putMod(t,p,kind,elevDelta,t.day,intensity))picked.push(p)
       }
@@ -338,7 +344,7 @@ function addTectonicLog(t:TectonicState,day:number,kind:TectonicEventKind,magnit
 
 function impactNearbyTowns(
   map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState|undefined,
-  w:Pick<World,'seed'|'time'|'home'|'scars'>|undefined,
+  w:(Pick<World,'seed'|'time'|'home'|'scars'>&Partial<Pick<World,'customBuilds'>>)|undefined,
   epicenter:number,kind:TectonicEventKind,intensity:1|2|3,radius:number
 ){
   const hitTowns:string[]=[]
@@ -388,7 +394,17 @@ function impactNearbyTowns(
       }else if(s.civic){
         record(s.civic,i,`${tectonicEventNames[kind]}波及${town.name}，道路与建筑受损`)
       }
-      if(w)recordDisasterScar(w as World,kind==='eruption'?'fire':'slide',epicenter,intensity)
+      if(w){
+        recordDisasterScar(w as World,kind==='eruption'?'fire':'slide',epicenter,intensity)
+        if(intensity>=2){
+          const linkIdx=map.links.findIndex(l=>!l.sea&&(l.a===i||l.b===i)&&l.route.length>6)
+          if(linkIdx>=0){
+            const roadLink=map.links[linkIdx]
+            const cutP=roadLink.route[Math.floor(roadLink.route.length/2)]
+            recordDisasterScar(w as World,'closure',cutP,intensity)
+          }
+        }
+      }
     }
 
     if(abyss){
@@ -440,7 +456,7 @@ function evolveLandforms(t:TectonicState,s:Society){
 export function triggerTectonicEvent(
   map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState|undefined,
   t:TectonicState,boundary:PlateBoundary,
-  w?:Pick<World,'seed'|'time'|'home'|'scars'>,forcedKind?:TectonicEventKind
+  w?:Pick<World,'seed'|'time'|'home'|'scars'>&Partial<Pick<World,'customBuilds'>>,forcedKind?:TectonicEventKind
 ){
   const pa=t.plates.find(pl=>pl.id===boundary.a)!
   const pb=t.plates.find(pl=>pl.id===boundary.b)!
@@ -468,29 +484,29 @@ export function triggerTectonicEvent(
   const basin=basinAt(s,epicenter)
 
   if(kind==='uplift'){
-    deformCluster(map,map.seed,w?.home,t,epicenter,'ridge',1+intensity,3+intensity*2,5+intensity,intensity,s,civ)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'ridge',1+intensity,3+intensity*2,5+intensity,intensity,s,civ,false,w?.customBuilds)
     if(basin)basin.reserves[1]=Math.min(1800,basin.reserves[1]+45*intensity)
     t.quakes++
   }else if(kind==='eruption'){
-    deformCluster(map,map.seed,w?.home,t,epicenter,'volcano',2+intensity,1,6,intensity,s,civ)
-    deformCluster(map,map.seed,w?.home,t,epicenter,'lava',1,2+intensity,5,intensity,s,civ)
-    deformCluster(map,map.seed,w?.home,t,epicenter,'ash',0,4+intensity*2,9,intensity,s,civ)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'volcano',2+intensity,1,6,intensity,s,civ,false,w?.customBuilds)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'lava',1,2+intensity,5,intensity,s,civ,false,w?.customBuilds)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'ash',0,4+intensity*2,9,intensity,s,civ,false,w?.customBuilds)
     t.ashDays=Math.min(365,t.ashDays+8+intensity*6)
     if(basin)basin.reserves[1]=Math.min(1800,basin.reserves[1]+60*intensity)
     t.eruptions++
   }else if(kind==='rift_collapse'){
     const isWet=oceanic||(basin?.water??0)>=45
-    deformCluster(map,map.seed,w?.home,t,epicenter,isWet&&intensity>=2?'lake':'rift',-(1+intensity),3+intensity*2,6,intensity,s,civ)
+    deformCluster(map,map.seed,w?.home,t,epicenter,isWet&&intensity>=2?'lake':'rift',-(1+intensity),3+intensity*2,6,intensity,s,civ,false,w?.customBuilds)
     if(basin){
       basin.water=Math.min(100,basin.water+8*intensity)
       if(isWet)basin.reserves[0]=Math.min(28,basin.reserves[0]+4*intensity)
     }
     t.quakes++
   }else if(kind==='tsunami'){
-    deformCluster(map,map.seed,w?.home,t,epicenter,'lake',-2,2+intensity,6,intensity,s,civ)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'lake',-2,2+intensity,6,intensity,s,civ,false,w?.customBuilds)
     t.tsunamis++;t.quakes++
   }else{
-    deformCluster(map,map.seed,w?.home,t,epicenter,'fault',intensity>=3?-1:0,3+intensity,7,intensity,s,civ)
+    deformCluster(map,map.seed,w?.home,t,epicenter,'fault',intensity>=3?-1:0,3+intensity,7,intensity,s,civ,false,w?.customBuilds)
     t.quakes++
   }
 
@@ -512,7 +528,7 @@ export function triggerTectonicEvent(
 
 export function stepTectonicsDay(
   map:Network,s:Society,abyss?:AbyssState,civ?:CivState,
-  w?:Pick<World,'seed'|'time'|'home'|'scars'|'society'|'tectonics'>
+  w?:Pick<World,'seed'|'time'|'home'|'scars'|'society'|'tectonics'>&Partial<Pick<World,'customBuilds'>>
 ){
   const t=w?ensureTectonics(w):createTectonics(map.seed,s.day)
   if(t.day>=s.day&&t.day>0)return t

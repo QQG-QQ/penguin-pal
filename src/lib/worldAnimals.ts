@@ -321,21 +321,44 @@ export function feedRanchAnimals(w:World){
     group.push(a)
     adults.set(a.kind,group)
   }
-  // Keep a breeding pair per species. Only the production herd is eligible.
+  const cap=livestockCapacity(w)
   const soldNames:string[]=[]
-  const harvestQuota=Math.max(1,book.livestock.length-livestockCapacity(w))
+  const cullAnimal=(kind:LivestockKind,target:Livestock,group:Livestock[])=>{
+    book.livestock.splice(book.livestock.indexOf(target),1)
+    group.splice(group.indexOf(target),1)
+    const yieldMeat=kind==='cow'?8:kind==='pig'?6:kind==='goat'||kind==='sheep'?4:2
+    meat+=yieldMeat
+    book.meat=(book.meat??0)+yieldMeat
+    book.harvested=(book.harvested??0)+1
+    soldNames.push(target.name)
+    const homeTown=w.civ?.towns[0]
+    if(homeTown){
+      homeTown.stock.原皮羊毛=Math.min(99999,(homeTown.stock.原皮羊毛??0)+(kind==='cow'||kind==='sheep'||kind==='goat'?2:1))
+    }
+  }
+  // Keep a breeding pair per species first when over surplus.
+  const harvestQuota=Math.max(1,book.livestock.length-cap)
   for(const [kind,group] of adults){
     while(group.length>2&&soldNames.length<harvestQuota){
       const oldest=group.reduce((a,b)=>a.born<b.born?a:b)
       if(w.time-oldest.born<14*dayLength)break
-      book.livestock.splice(book.livestock.indexOf(oldest),1)
-      group.splice(group.indexOf(oldest),1)
-      const yieldMeat=kind==='cow'?8:kind==='pig'?6:kind==='goat'||kind==='sheep'?4:2
-      meat+=yieldMeat
-      book.meat=(book.meat??0)+yieldMeat
-      book.harvested=(book.harvested??0)+1
-      soldNames.push(oldest.name)
+      cullAnimal(kind,oldest,group)
     }
+  }
+  // Break full-pen deadlock (e.g. coop capacity 6 filled by 2 chickens + 2 ducks + 2 rabbits):
+  // cull the oldest mature animal (>=14d) when multiple breeding pairs fill the pen or an animal is aged (>=45d).
+  if(cap>0&&book.livestock.length>=cap&&soldNames.length===0){
+    const pairGroups=[...adults.entries()].filter(([,group])=>group.length>=2)
+    let pick:{kind:LivestockKind;animal:Livestock;group:Livestock[]}|undefined
+    const pool=pairGroups.length>=2?pairGroups:[...adults.entries()]
+    for(const [kind,group] of pool){
+      for(const a of group){
+        const age=w.time-a.born
+        if(pairGroups.length>=2?age<14*dayLength:age<45*dayLength)continue
+        if(!pick||a.born<pick.animal.born)pick={kind,animal:a,group}
+      }
+    }
+    if(pick)cullAnimal(pick.kind,pick.animal,pick.group)
   }
   const sold=soldNames.join('、')
   for(const [kind,group] of adults){
@@ -344,9 +367,17 @@ export function feedRanchAnimals(w:World){
     if(kind==='sheep'||kind==='rabbit')woolCoin+=group.length
   }
   const pairs=[...adults.entries()].filter(([,group])=>group.length>=2)
-  if(pairs.length&&w.time-(book.lastBirth??0)>=7*dayLength&&book.livestock.length<livestockCapacity(w)){
+  if(pairs.length&&w.time-(book.lastBirth??0)>=7*dayLength&&book.livestock.length<cap){
     addLivestock(w,pairs[book.next%pairs.length][0],false)
     book.lastBirth=w.time
+  }else if(!pairs.length&&book.livestock.length>0&&book.livestock.length<cap&&w.time-(book.lastBirth??0)>=14*dayLength&&w.bag.fruit>=2){
+    // Recover a lone-animal pen by introducing a breeding mate with real feed cost.
+    const lone=[...adults.entries()].find(([,group])=>group.length===1)
+    if(lone){
+      w.bag.fruit-=2
+      addLivestock(w,lone[0],false)
+      book.lastBirth=w.time
+    }
   }
   const mount=activeMount(w)
   if(mount)mount.bond=Math.min(100,mount.bond+2)

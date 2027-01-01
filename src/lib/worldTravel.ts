@@ -1,5 +1,6 @@
 import type {Network} from './worldCivilization'
 import {elevation,regionOf,terrain,xOf,yOf} from './worldMap'
+import type {TectonicState} from './worldTectonics'
 import {rules,smooth} from './worldClimate'
 
 const {travel}=rules
@@ -30,11 +31,19 @@ function scale(map:Network,p:number){
 }
 type Profile={metres:number;effort:number;lengths:number[];costs:number[]}
 const profiles=new WeakMap<Network,WeakMap<number[],Profile>>()
-export function routeProfile(map:Network,route:number[]){
+export function routeProfile(map:Network,route:number[],tectonics?:TectonicState){
+  const hasMods=!!tectonics?.mods.length
   let cache=profiles.get(map)
-  if(!cache){cache=new WeakMap();profiles.set(map,cache)}
-  const saved=cache.get(route)
-  if(saved)return saved
+  if(!hasMods){
+    if(!cache){cache=new WeakMap();profiles.set(map,cache)}
+    const saved=cache.get(route)
+    if(saved)return saved
+  }
+  const elev=(p:number)=>{
+    const base=elevation(p)
+    const mod=hasMods?tectonics!.mods.find(m=>m[0]===p):undefined
+    return mod?Math.max(0,base+mod[2]):base
+  }
   const lengths=[0],costs=[0]
   let metres=0,effort=0,previous=route.length?scale(map,route[0]):0
   for(let i=1;i<route.length;i++){
@@ -44,12 +53,12 @@ export function routeProfile(map:Network,route:number[]){
     const road=map.roads.has(p)||map.layout.land.has(p)||kind==='trail'
     const drag=road?1:kind==='scree'||kind==='ford'?1.8:kind==='grove'?1.4:1.1
     metres+=step
-    effort+=Math.round(step*(drag+Math.abs(elevation(p)-elevation(a))*(road?.12:.45)))
+    effort+=Math.round(step*(drag+Math.abs(elev(p)-elev(a))*(road?.12:.45)))
     lengths.push(metres);costs.push(effort)
     previous=next
   }
   const result={metres,effort,lengths,costs}
-  cache.set(route,result)
+  if(!hasMods&&cache)cache.set(route,result)
   return result
 }
 export function walkDuration(map:Network,route:number[],kph=travel.adultKph){

@@ -18,24 +18,38 @@ export const modes=[
   {name:'列车',hours:[7,13,19],speed:96,seats:30,capacity:40,cost:3},
   {name:'飞艇',hours:[10],speed:115,seats:5,capacity:6,cost:8}
 ]
-type Frame=Pick<World,'society'|'time'|'events'|'weather'|'clock'|'stamp'>&Partial<Pick<World,'abyss'|'civ'>>
+type Frame=Pick<World,'society'|'time'|'events'|'weather'|'clock'|'stamp'>&Partial<Pick<World,'abyss'|'civ'|'tectonics'>>
 type Locations=(at:number)=>Pick<Map<number,number>,'get'>
 type Departure=Frame&{map:Network;locate?:Locations}
 export const passengers=(line:Run)=>line.guests?.length?line.riders.concat(line.guests):line.riders
 export const visiting=(s:Society,key:number)=>s.civic?.visitors?.[key]
-export function lineMode(map:Network,s:Society,index:number){
+export function lineMode(map:Network,s:Society,index:number,civ?:import('./worldCivData').CivState){
   const l=map.links[index],b=s.civic!
   const both=(site:string)=>[l.a,l.b].every(i=>service(map.layout.districts[i],s.counts[i],site))
   if(distance(map.towns[l.a].p,map.towns[l.b].p)>90&&both('科研站')&&both('车站'))return 3
   if(l.sea)return 1
+  if(civ?.railways?.some(rl=>rl.link===index&&rl.builtPct>=100&&rl.hp>0))return 2
   return b.roads.includes(index)&&both('车站')?2:0
+}
+export function railGaugeOf(w:Pick<Frame,'abyss'|'civ'>,link:number):'steam'|'electric'|'maglev'{
+  const built=w.civ?.railways?.find(rl=>rl.link===link&&rl.builtPct>=100&&rl.hp>0)
+  if(built)return built.gauge
+  const l=w.abyss?.towns
+  const maxEra=l?Math.max(...l.map(t=>t.techEra)):0
+  return maxEra>=5?'maglev':maxEra>=4?'electric':'steam'
 }
 function halted(w:Frame,map:Network,line:Run){
   const {sky,hour}=calendar(w)
   if(line.foot&&(hour<6||hour>=18))return true
   if(line.mode===3)return [3,4,5].includes(sky)
   if(line.mode===1&&sky===5)return true
-  return closures(w.events).some(e=>roadAhead(map,line,e.p,line.elapsed))
+  if(closures(w.events).some(e=>roadAhead(map,line,e.p,line.elapsed)))return true
+  if(w.tectonics?.mods.length){
+    for(const mod of w.tectonics.mods){
+      if((mod[1]==='lava'||mod[1]==='volcano'||mod[1]==='lake')&&roadAhead(map,line,mod[0],line.elapsed))return true
+    }
+  }
+  return false
 }
 function roadAhead(map:Network,line:Run,p:number,elapsed:number){
   const edge=map.links[line.link],road=line.track??edge.route,j=road.indexOf(p)
@@ -302,10 +316,13 @@ function schedule(w:Departure,link:number,from:number,mode:number,traffic:number
   const drift=mode===1?1-.18*sea.current*Math.sign(xOf(map.towns[to].p)-xOf(p))+.25*Number(sea.tide<-.65):1
   const dispatch=grid?.signal&&staffed(s,from,'调度员')
   const sky=calendar(w).sky,weather=sky===3||sky===5?1.5:sky===4||sky===1?1.2:1
-  const eraA=w.abyss?.towns[from]?.techEra??0,eraB=w.abyss?.towns[to]?.techEra??0
-  const routeEra=Math.max(eraA,eraB)
-  const eraSpeed=[1.0,1.1,1.25,1.45,1.85,2.4,3.2][routeEra]??1
-  const speed=type.speed*eraSpeed*(1+.03*Math.min(8,b.regions[from].tech))
+  const eraA=w.abyss?.towns[from]?.techEra??0
+  const gauge=mode===2?railGaugeOf(w,link):undefined
+  const trucks=w.civ?.towns[from]?.assets?.trucks??0
+  const baseSpeed=mode===2?(gauge==='maglev'?210:gauge==='electric'?128:72):
+    mode===0&&trucks>0?Math.min(85,type.speed+trucks*6):
+    mode===1?type.speed*(eraA>=3?1.35:1):type.speed
+  const speed=baseSpeed*(1+.03*Math.min(8,b.regions[from].tech))
   const time=metres*3600/speed*(b.bridges.includes(link)?.85:1)*drift*(1+damage/250)*weather
   const duration=Math.ceil(time)+(dispatch?0:traffic*300000)
   const line:Run={id:b.serial+1,link,from,to,mode,depart,duration,metres,track,elapsed:0,
@@ -321,11 +338,13 @@ function issue(w:Departure,link:number,from:number){
   const back=returning(w,from,to,edge.sea),emergency=displaced(s,from)||planned
   const stranded=!edge.sea&&back.some(key=>w.time-b.visitors![key].until>=24*hourMs)
   const foot=emergency&&!edge.sea||stranded
-  const mode=foot?0:lineMode(map,s,link),type=modes[mode],depart=w.time+hourMs,hour=new Date(depart).getHours()
+  const mode=foot?0:lineMode(map,s,link,w.civ),type=modes[mode],depart=w.time+hourMs,hour=new Date(depart).getHours()
   if(!type.hours.includes(hour)||!stranded&&(!s.counts[from].people||!s.counts[to].people&&!planned)||b.lines.length>=40)return
   const traffic=b.lines.filter(l=>l.link===link)
   if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
-  const grid=b.regions[from].upkeep,power=mode===2?'电力':'燃料',cost=mode===3?2:1
+  const grid=b.regions[from].upkeep,gauge=mode===2?railGaugeOf(w,link):undefined
+  // Steam locomotives burn fuel/coal; electric & maglev trains require grid power.
+  const power=mode===2?(gauge==='steam'?'燃料':'电力'):'燃料',cost=mode===3?2:1
   const {line,duration,onFoot}=schedule(w,link,from,mode,traffic.length)
   if(foot&&hour===6&&(planned||s.day%7===from%7||stranded)&&!halted(w,map,line)){
     line.foot=true;line.duration=onFoot
@@ -508,6 +527,30 @@ function deliver(w:World,map:Network,line:Run){
       s.traded+=units
     }
   }
+  // Real bulk macro-industry freight over active rail & truck routes (mine -> warehouse -> rail -> factory).
+  if(w.civ&&!line.foot&&(line.mode===2||(line.mode===0&&(w.civ.towns[from]?.assets?.trucks??0)>0))){
+    const ta=w.civ.towns[from],tb=w.civ.towns[to]
+    if(ta&&tb){
+      const maxBulk=line.mode===2?24:8
+      let moved=0
+      for(const g of ['煤炭','铁矿','原油','钢材','砖瓦水泥','化肥','机械零件','电子芯片']){
+        if(moved>=maxBulk)break
+        const src=ta.stock[g]??0,dst=tb.stock[g]??0
+        if(src>30&&dst<24){
+          const qty=Math.min(maxBulk-moved,Math.floor((src-20)/2),24-dst)
+          if(qty>0){
+            ta.stock[g]=src-qty
+            tb.stock[g]=dst+qty
+            moved+=qty
+          }
+        }
+      }
+      if(moved>0){
+        const rl=w.civ.railways?.find(x=>x.link===line.link)
+        if(rl)rl.freightTotal+=moved
+      }
+    }
+  }
   return true
 }
 export function pack(s:Society,town:number,meals:number,water:number):[number,number]{
@@ -639,6 +682,21 @@ export function transportHour(w:World,map:Network,locations?:Locations){
     if(w.time>line.depart)advanceLine(w,map,line)
     if(line.withdrawing&&!line.elapsed){
       for(const key of passengers(line))b.arrivals[key]=w.time
+      // Return any undelivered cargo & escrow to origin so failed transit never destroys goods or funds.
+      const depot=b.regions[line.from]?.depot
+      if(depot){
+        for(const k of Object.keys(line.cargo) as Good[]){
+          const qty=line.cargo[k]??0
+          if(qty>0)depot[k]=(depot[k]??0)+qty
+        }
+      }
+      if(line.contract){
+        const order=b.contracts.find(c=>c.id===line.contract&&c.state==='有效')
+        if(order&&b.cash.escrow>=order.sum){
+          transfer(b,'escrow',order.a,order.sum,'退回托管')
+          order.state='清算'
+        }
+      }
       return false
     }
     if(!line.withdrawing&&line.elapsed>=line.duration){

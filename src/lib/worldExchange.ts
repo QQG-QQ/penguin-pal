@@ -154,7 +154,8 @@ export function boarding(w:World,from:number){
   })
   if(!route||distance(from,map.towns[origin].p)>24)return
   const fare=modes[route.mode].cost-Number(!!w.spaces?.pass)
-  if(w.bag.coin<fare+(origin===0?modes[route.mode].cost:0))return
+  const islandSave=unlocked(11,w.built)&&!w.lands[11]?.visits?modes[1].cost*2:0
+  if(w.bag.coin<fare+(origin===0?modes[route.mode].cost:0)+islandSave)return
   return {to:map.towns[origin].p,route,fare,label:modes[route.mode].name}
 }
 export function onBoard(w:World){
@@ -177,7 +178,9 @@ export function rideJob(w:World,plan:NonNullable<ReturnType<typeof boarding>>,ro
 export function farmDuration(w:World,i:number){
   const name=crops[w.beds[i].kind],crop=varieties.find(v=>v.name===name)
   const days=crop?.days??(['南瓜','西瓜','棉花','高粱'].includes(name)?14:8)
-  return dayLength*Math.max(2,Math.ceil(days*(i>=140&&w.built.includes('glasshouse')?.4:.65)))
+  const glass=i>=140&&w.built.includes('glasshouse')
+  const ashFactor=!glass&&(w.tectonics?.ashDays??0)>0?1.3:1
+  return dayLength*Math.max(2,Math.ceil(days*(glass?.4:.65)*ashFactor))
 }
 export function useHoe(w:World){
   const garden=w.society.civic!.garden

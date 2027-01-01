@@ -7,7 +7,7 @@ export const civGoodGroups:readonly {id:CivGoodGroup;name:string;goods:readonly 
   {id:'mineral',name:'矿产与冶金建材',goods:['石材','黏土砂石','铁矿','铜矿','稀土矿','砖瓦水泥','钢材','铜材线缆','特种合金','工业废料']},
   {id:'agro',name:'农林渔牧原材',goods:['粮食','果蔬','饲料','纤维','草药','原木','种子','水','鲜鱼','肉类','蛋奶','原皮羊毛']},
   {id:'processed',name:'农牧与轻工深加工',goods:['有机肥','化肥','耐储食品','布匹成衣','皮革制品','现代医药','日用成品']},
-  {id:'industrial',name:'化工、机电与军工',goods:['化工火药','基础工具','机械零件','电子芯片','冷兵器甲胄','热兵器弹药','高能军备']},
+  {id:'industrial',name:'化工、机电与军工',goods:['化工火药','基础工具','机械零件','工业机械','农业机械','运输载具','电子芯片','航天器','冷兵器甲胄','热兵器弹药','高能军备']},
   {id:'abyss',name:'深渊特种原材',goods:['甲壳','晶核','孢子','灵质']}
 ] as const
 
@@ -61,30 +61,34 @@ export interface EnergySpec {
   pollution:number
   deepRisk:number
   weather?:'sun'|'water'|'wind'
+  buildCost:Partial<Record<string,number>>
+  buildCash:number
+  buildDays:number
+  storageCap?:number
 }
 
 export const energySpecs:readonly EnergySpec[]=[
-  {kind:'woodyard',name:'伐木场',era:0,terrain:'forest',inputs:{},outputs:{原木:6,薪柴:8},pollution:0,deepRisk:0},
-  {kind:'charcoal_kiln',name:'烧炭窑',era:1,terrain:'forest',inputs:{原木:4},outputs:{木炭:6,工业废料:1},pollution:1,deepRisk:0},
-  {kind:'waterwheel',name:'河畔水车',era:1,terrain:'river',inputs:{},outputs:{基础工具:1,电力:2},pollution:0,deepRisk:0,weather:'water'},
-  {kind:'windmill',name:'风车磨坊',era:1,terrain:'wind',inputs:{粮食:2},outputs:{耐储食品:2,电力:2},pollution:0,deepRisk:0,weather:'wind'},
-  {kind:'coal_shallow',name:'浅层煤矿井',era:2,terrain:'ore',inputs:{原木:1},outputs:{煤炭:10,石材:4},pollution:2,deepRisk:0.04},
-  {kind:'coal_deep',name:'深层煤矿井',era:3,terrain:'ore',inputs:{钢材:1,电力:2},outputs:{煤炭:26,铁矿:8,铜矿:5},pollution:4,deepRisk:0.16},
-  {kind:'oil_rig',name:'油田钻塔',era:3,terrain:'desert',inputs:{钢材:1,电力:2},outputs:{原油:20,天然气:14},pollution:4,deepRisk:0.14},
-  {kind:'refinery',name:'炼油厂',era:3,terrain:'any',inputs:{原油:10,电力:2},outputs:{燃油:12,化工火药:6,工业废料:3},pollution:5,deepRisk:0},
-  {kind:'hydro_dam',name:'水电站大坝',era:3,terrain:'river',inputs:{},outputs:{电力:22,水:12},pollution:0,deepRisk:0,weather:'water'},
-  {kind:'thermal_plant',name:'火力发电厂',era:3,terrain:'any',inputs:{煤炭:8},outputs:{电力:28,工业废料:3},pollution:6,deepRisk:0},
-  {kind:'solar_farm',name:'光伏电站阵',era:4,terrain:'desert',inputs:{},outputs:{电力:24},pollution:0,deepRisk:0,weather:'sun'},
-  {kind:'wind_farm',name:'风力发电场',era:4,terrain:'wind',inputs:{},outputs:{电力:22},pollution:0,deepRisk:0,weather:'wind'},
-  {kind:'tidal_plant',name:'潮汐电站',era:4,terrain:'coast',inputs:{},outputs:{电力:20},pollution:0,deepRisk:0},
-  {kind:'geothermal',name:'地热电站',era:4,terrain:'volcanic',inputs:{},outputs:{电力:26},pollution:0,deepRisk:0.1},
-  {kind:'uranium_mine',name:'铀稀土矿井',era:4,terrain:'ore',inputs:{电力:3,机械零件:1},outputs:{核燃料:6,稀土矿:10},pollution:2,deepRisk:0.2},
-  {kind:'nuclear_plant',name:'核裂变电站',era:4,terrain:'any',inputs:{核燃料:2,水:6},outputs:{电力:75},pollution:1,deepRisk:0},
-  {kind:'battery_station',name:'储能电站',era:4,terrain:'any',inputs:{},outputs:{电力:14},pollution:0,deepRisk:0},
-  {kind:'fusion_plant',name:'核聚变电站',era:5,terrain:'any',inputs:{水:4,稀土矿:1},outputs:{电力:160,高能晶胞:8},pollution:0,deepRisk:0},
-  {kind:'crystal_reactor',name:'晶核反应堆',era:5,terrain:'any',inputs:{晶核:1},outputs:{电力:140,高能晶胞:14},pollution:0,deepRisk:0},
-  {kind:'orbital_receiver',name:'轨道太阳能接收站',era:6,terrain:'any',inputs:{},outputs:{电力:260,高能晶胞:12},pollution:0,deepRisk:0},
-  {kind:'antimatter_core',name:'反物质能源核',era:6,terrain:'any',inputs:{晶核:1,灵质:1},outputs:{电力:420,高能晶胞:32},pollution:0,deepRisk:0}
+  {kind:'woodyard',name:'伐木场',era:0,terrain:'forest',inputs:{},outputs:{原木:6,薪柴:8},pollution:0,deepRisk:0,buildCost:{原木:6},buildCash:4,buildDays:4},
+  {kind:'charcoal_kiln',name:'烧炭窑',era:1,terrain:'forest',inputs:{原木:4},outputs:{木炭:6,工业废料:1},pollution:1,deepRisk:0,buildCost:{石材:6,黏土砂石:4},buildCash:6,buildDays:6},
+  {kind:'waterwheel',name:'河畔水车',era:1,terrain:'river',inputs:{},outputs:{基础工具:1,粮食:2},pollution:0,deepRisk:0,weather:'water',buildCost:{原木:8,石材:4},buildCash:8,buildDays:7},
+  {kind:'windmill',name:'风车磨坊',era:1,terrain:'wind',inputs:{粮食:2},outputs:{耐储食品:3},pollution:0,deepRisk:0,weather:'wind',buildCost:{原木:8,石材:4},buildCash:8,buildDays:7},
+  {kind:'coal_shallow',name:'浅层煤矿井',era:2,terrain:'ore',inputs:{原木:1},outputs:{煤炭:10,石材:4},pollution:2,deepRisk:0.04,buildCost:{原木:8,石材:6,基础工具:2},buildCash:12,buildDays:10},
+  {kind:'coal_deep',name:'深层煤矿井',era:3,terrain:'ore',inputs:{钢材:1,电力:2},outputs:{煤炭:26,铁矿:8,铜矿:5},pollution:4,deepRisk:0.16,buildCost:{砖瓦水泥:10,钢材:6,机械零件:2},buildCash:20,buildDays:16},
+  {kind:'oil_rig',name:'油田钻塔',era:3,terrain:'desert',inputs:{钢材:1,电力:2},outputs:{原油:20,天然气:14},pollution:4,deepRisk:0.14,buildCost:{钢材:10,机械零件:3},buildCash:24,buildDays:18},
+  {kind:'refinery',name:'炼油厂',era:3,terrain:'any',inputs:{原油:10,电力:2},outputs:{燃油:12,化工火药:6,工业废料:3},pollution:5,deepRisk:0,buildCost:{砖瓦水泥:10,钢材:8,机械零件:3},buildCash:26,buildDays:20},
+  {kind:'hydro_dam',name:'水电站大坝',era:3,terrain:'river',inputs:{},outputs:{电力:24,水:12},pollution:0,deepRisk:0,weather:'water',buildCost:{砖瓦水泥:12,钢材:8},buildCash:28,buildDays:16},
+  {kind:'thermal_plant',name:'火力发电厂',era:3,terrain:'any',inputs:{煤炭:8},outputs:{电力:30,工业废料:3},pollution:6,deepRisk:0,buildCost:{砖瓦水泥:10,钢材:8},buildCash:22,buildDays:12},
+  {kind:'solar_farm',name:'光伏电站阵',era:4,terrain:'desert',inputs:{},outputs:{电力:26},pollution:0,deepRisk:0,weather:'sun',buildCost:{钢材:6,铜材线缆:6,电子芯片:2},buildCash:28,buildDays:16},
+  {kind:'wind_farm',name:'风力发电场',era:4,terrain:'wind',inputs:{},outputs:{电力:24},pollution:0,deepRisk:0,weather:'wind',buildCost:{钢材:8,铜材线缆:4,机械零件:3},buildCash:26,buildDays:16},
+  {kind:'tidal_plant',name:'潮汐电站',era:4,terrain:'coast',inputs:{},outputs:{电力:22},pollution:0,deepRisk:0,buildCost:{砖瓦水泥:10,钢材:8,铜材线缆:4},buildCash:28,buildDays:18},
+  {kind:'geothermal',name:'地热电站',era:4,terrain:'volcanic',inputs:{},outputs:{电力:28},pollution:0,deepRisk:0.1,buildCost:{钢材:10,机械零件:4,铜材线缆:4},buildCash:30,buildDays:20},
+  {kind:'uranium_mine',name:'铀稀土矿井',era:4,terrain:'ore',inputs:{电力:3,机械零件:1},outputs:{核燃料:6,稀土矿:10},pollution:2,deepRisk:0.2,buildCost:{钢材:10,机械零件:4,电子芯片:1},buildCash:32,buildDays:22},
+  {kind:'nuclear_plant',name:'核裂变电站',era:4,terrain:'any',inputs:{核燃料:2,水:6},outputs:{电力:78},pollution:1,deepRisk:0,buildCost:{砖瓦水泥:16,钢材:14,电子芯片:4},buildCash:48,buildDays:32},
+  {kind:'battery_station',name:'储能电站',era:4,terrain:'any',inputs:{},outputs:{},pollution:0,deepRisk:0,buildCost:{钢材:6,铜材线缆:6,电子芯片:2},buildCash:22,buildDays:14,storageCap:180},
+  {kind:'fusion_plant',name:'核聚变电站',era:5,terrain:'any',inputs:{水:4,稀土矿:1},outputs:{电力:160,高能晶胞:8},pollution:0,deepRisk:0,buildCost:{特种合金:14,电子芯片:8,机械零件:6},buildCash:68,buildDays:36},
+  {kind:'crystal_reactor',name:'晶核反应堆',era:5,terrain:'any',inputs:{晶核:1},outputs:{电力:140,高能晶胞:14},pollution:0,deepRisk:0,buildCost:{特种合金:10,电子芯片:6},buildCash:58,buildDays:30},
+  {kind:'orbital_receiver',name:'轨道太阳能接收站',era:6,terrain:'any',inputs:{电子芯片:1},outputs:{电力:260,高能晶胞:12},pollution:0,deepRisk:0,buildCost:{特种合金:16,电子芯片:10,高能晶胞:4},buildCash:90,buildDays:40},
+  {kind:'antimatter_core',name:'反物质能源核',era:6,terrain:'any',inputs:{晶核:1,灵质:1},outputs:{电力:420,高能晶胞:32},pollution:0,deepRisk:0,buildCost:{特种合金:20,电子芯片:12,高能晶胞:6},buildCash:110,buildDays:44}
 ] as const
 
 export const energySpecMap=new Map<EnergyKind,EnergySpec>(energySpecs.map(s=>[s.kind,s]))
@@ -132,50 +136,90 @@ export interface AgroZone {
   livestock?:number
 }
 
+export const zoneBuildSpecs:Record<ZoneKind,{era:TechEra;cost:Partial<Record<string,number>>;cash:number;days:number}>={
+  farm_belt:{era:0,cost:{原木:6,基础工具:1},cash:6,days:6},
+  pasture:{era:0,cost:{原木:6,基础工具:1},cash:6,days:6},
+  processing_park:{era:1,cost:{原木:8,石材:6,基础工具:2},cash:14,days:12},
+  greenhouse:{era:4,cost:{钢材:8,砖瓦水泥:6,电子芯片:2},cash:24,days:16},
+  vertical_farm:{era:5,cost:{特种合金:10,电子芯片:4,机械零件:4},cash:40,days:24},
+  protein_lab:{era:5,cost:{特种合金:8,电子芯片:4,机械零件:4},cash:36,days:22}
+}
+
 export const eraHousingDensity:readonly number[]=[8,22,80,600,2400,8000,22000] as const
 
+// Function-preserving upgrade ladders: hospitals stay medical, labs stay research,
+// patrol stations stay policing, granaries stay storage/logistics, and workshops never mutate into explosives plants.
 export const renovationLadders:readonly (readonly string[])[]=[
   ['茅草屋','民居','砖木民居','砖瓦联排楼','红砖公寓','现代高层','生态塔楼','穹顶社区'],
-  ['篝火作坊','木工坊','火药工坊','机械厂','自动化工厂','机甲工坊','自主机械工厂'],
-  ['石器棚','铁匠铺','冶炼厂','重工冶炼厂','精密合金厂','纳米制造厂','轨道船坞'],
-  ['土窖','粮仓','货栈','食品加工厂','冷链物流','垂直农塔','生态补给库'],
-  ['巫医草棚','药草屋','诊所','医院','科研中心','医疗舱中心','行星医疗中枢'],
-  ['木栅哨岗','巡防所','兵营','兵工厂','无人机港','量子实验室','行星防卫中枢'],
+  ['篝火作坊','木工坊','机械厂','自动化工厂','机甲工坊','自主机械工厂'],
+  ['石器棚','铁匠铺','冶炼厂','重工冶炼厂','精密合金厂','纳米制造厂'],
+  ['土窖','粮仓','货栈','冷链物流','生态补给库'],
+  ['巫医草棚','药草屋','诊所','医院','医疗舱中心','行星医疗中枢'],
+  ['科研站','科研中心','量子实验室'],
+  ['木栅哨岗','巡防所','警察局'],
+  ['兵营','兵工厂','无人机港','行星防卫中枢'],
+  ['私塾','书院','学校'],
   ['木笼拘留营','石砌监牢','砖石监牢','红砖监狱','现代矫正中心','隔离矫正塔','力场拘留塔']
 ] as const
 
+// Explicit capability mapping so renamed/suburban buildings always expose real civic functions.
+export const buildingCapabilities:Record<string,readonly string[]>={
+  茅草屋:['民居'],砖木民居:['民居'],砖瓦联排楼:['民居'],红砖公寓:['民居'],现代高层:['民居'],生态塔楼:['民居'],穹顶社区:['民居'],
+  科研站:['科研站'],科研中心:['科研站'],量子实验室:['科研站'],
+  巫医草棚:['诊所'],药草屋:['诊所'],诊所:['诊所'],医院:['医院','诊所'],医疗舱中心:['医院','诊所'],行星医疗中枢:['医院','诊所'],
+  私塾:['学校'],书院:['学校'],学校:['学校'],
+  发电站:['电力站'],电力站:['电力站'],光伏电站阵:['电力站'],聚变电站:['电力站'],反物质能源核:['电力站'],
+  集市:['杂货铺'],商行:['杂货铺'],
+  篝火作坊:['木工坊'],机械厂:['木工坊','装配厂'],自动化工厂:['木工坊','装配厂'],机甲工坊:['木工坊','装配厂'],自主机械工厂:['木工坊','装配厂'],
+  石器棚:['冶炼厂'],铁匠铺:['冶炼厂'],重工冶炼厂:['冶炼厂'],精密合金厂:['冶炼厂'],纳米制造厂:['冶炼厂'],
+  土窖:['粮仓'],货栈:['粮仓','货栈'],冷链物流:['粮仓','货栈'],生态补给库:['粮仓','货栈'],
+  木栅哨岗:['巡防所'],警察局:['巡防所'],
+  火药工坊:['化工'],化肥厂:['化工'],炼油厂:['化工'],
+  食品加工厂:['食品加工'],电子晶圆厂:['电子'],
+  智能温室群:['农场'],垂直农塔:['农场'],
+  轨道发射港:['航天设施'],轨道船坞:['航天设施']
+}
+
 export const eraSuburbPools:readonly (readonly string[])[]=[
   ['茅草屋','木棚','篝火作坊','土窖','巫医草棚','木栅哨岗'],
-  ['砖木民居','砖木民居','铁匠铺','磨坊','粮仓','药草屋','集市','巡防所','石砌监牢'],
+  ['砖木民居','砖木民居','铁匠铺','磨坊','粮仓','药草屋','集市','私塾','巡防所','石砌监牢'],
   ['砖瓦联排楼','砖瓦联排楼','火药工坊','砖窑','商行','诊所','书院','兵营','货栈'],
-  ['红砖公寓','红砖公寓','机械厂','化肥厂','食品加工厂','医院','兵工厂','发电站','红砖监狱','学校'],
-  ['现代高层','现代高层','自动化工厂','电子晶圆厂','冷链物流','科研中心','无人机港','现代矫正中心','医院'],
+  ['红砖公寓','红砖公寓','机械厂','化肥厂','食品加工厂','医院','兵工厂','发电站','车站','红砖监狱','学校'],
+  ['现代高层','现代高层','自动化工厂','电子晶圆厂','冷链物流','科研站','科研中心','通信站','无人机港','现代矫正中心','医院'],
   ['生态塔楼','生态塔楼','机甲工坊','垂直农塔','医疗舱中心','量子实验室','聚变电站','隔离矫正塔'],
-  ['穹顶社区','穹顶社区','自主机械工厂','轨道发射港','行星防卫中枢','反物质能源核','力场拘留塔']
+  ['穹顶社区','穹顶社区','自主机械工厂','轨道发射港','轨道船坞','行星防卫中枢','反物质能源核','力场拘留塔']
 ] as const
 
+// Step-by-step renovation: advance at most 1 tier at a time, never skipping across eras for a flat fee.
 export function eraTargetKind(kind:string,era:TechEra):string|undefined{
   for(const ladder of renovationLadders){
     const idx=ladder.indexOf(kind)
     if(idx<0)continue
-    const targetIdx=Math.min(ladder.length-1,era+(ladder.length>7?1:0))
-    if(targetIdx>idx)return ladder[targetIdx]
+    if(idx+1>=ladder.length)return undefined
+    const nextKind=ladder[idx+1]
+    if(buildingEraOf(nextKind)<=era)return nextKind
+    return undefined
   }
   return undefined
 }
 
+export function renovationCostForEra(targetEra:TechEra):{primary:Partial<Record<string,number>>;fallback:Partial<Record<string,number>>;cash:number}{
+  if(targetEra<=1)return {primary:{原木:4},fallback:{石材:4},cash:4}
+  if(targetEra===2)return {primary:{砖瓦水泥:5},fallback:{石材:5},cash:6}
+  if(targetEra===3)return {primary:{砖瓦水泥:5,钢材:2},fallback:{石材:6},cash:10}
+  if(targetEra===4)return {primary:{钢材:5,机械零件:2},fallback:{砖瓦水泥:6,钢材:2},cash:14}
+  if(targetEra===5)return {primary:{特种合金:5,电子芯片:2},fallback:{钢材:6,机械零件:2},cash:20}
+  return {primary:{特种合金:6,电子芯片:3},fallback:{钢材:8,电子芯片:2},cash:28}
+}
+
 export function buildingEraOf(kind:string):TechEra{
-  for(const ladder of renovationLadders){
-    const idx=ladder.indexOf(kind)
-    if(idx>=0)return Math.max(0,Math.min(6,idx-(ladder.length>7?1:0))) as TechEra
-  }
   if(['茅草屋','木棚','石器棚','篝火作坊','土窖','巫医草棚','木栅哨岗','木笼拘留营'].includes(kind))return 0
-  if(['砖木民居','石砌监牢','铁匠铺','药草屋','私塾','河畔水车','风车磨坊','烧炭窑','城镇陵园'].includes(kind))return 1
-  if(['砖瓦联排楼','砖窑','火药工坊','兵营','书院','浅层煤矿井','砖石监牢'].includes(kind))return 2
-  if(['红砖公寓','机械厂','化肥厂','食品加工厂','炼油厂','兵工厂','红砖监狱','发电站','火力发电厂','水电站大坝','深层煤矿井','油田钻塔','重工冶炼厂'].includes(kind))return 3
-  if(['现代高层','自动化工厂','电子晶圆厂','冷链物流','科研中心','无人机港','现代矫正中心','光伏电站阵','风力发电场','潮汐电站','地热电站','核裂变电站','储能电站','智能温室群','生态养殖园','精密合金厂'].includes(kind))return 4
+  if(['民居','砖木民居','石砌监牢','铁匠铺','药草屋','私塾','河畔水车','风车磨坊','烧炭窑','城镇陵园','粮仓','木工坊','巡防所','集市'].includes(kind))return 1
+  if(['砖瓦联排楼','砖窑','火药工坊','兵营','书院','浅层煤矿井','砖石监牢','诊所','冶炼厂','货栈','商行'].includes(kind))return 2
+  if(['红砖公寓','机械厂','化肥厂','食品加工厂','炼油厂','兵工厂','红砖监狱','发电站','电力站','火力发电厂','水电站大坝','深层煤矿井','油田钻塔','重工冶炼厂','医院','学校','车站','警察局'].includes(kind))return 3
+  if(['现代高层','自动化工厂','电子晶圆厂','冷链物流','科研站','科研中心','通信站','无人机港','现代矫正中心','光伏电站阵','风力发电场','潮汐电站','地热电站','核裂变电站','储能电站','智能温室群','生态养殖园','精密合金厂'].includes(kind))return 4
   if(['生态塔楼','机甲工坊','垂直农塔','医疗舱中心','量子实验室','聚变电站','晶核反应堆','隔离矫正塔','纳米制造厂','细胞蛋白工厂'].includes(kind))return 5
-  if(['穹顶社区','自主机械工厂','轨道发射港','行星防卫中枢','反物质能源核','轨道太阳能接收站','力场拘留塔','轨道船坞','行星医疗中枢'].includes(kind))return 6
+  if(['穹顶社区','自主机械工厂','轨道发射港','行星防卫中枢','反物质能源核','轨道太阳能接收站','力场拘留塔','轨道船坞','行星医疗中枢','生态补给库'].includes(kind))return 6
   return 1
 }
 
@@ -430,6 +474,66 @@ export function pollutionLevelName(aqi:number){
   return aqi>=75?'重度污染':aqi>=55?'中度污染':aqi>=35?'轻度污染':aqi>=18?'良':'优'
 }
 
+export interface TownDomains {
+  science:number
+  industry:number
+  agro:number
+  urban:number
+  energy:number
+  transit:number
+  military:number
+  medical:number
+  education:number
+  info:number
+  automation:number
+  living:number
+  civEra:TechEra
+}
+
+export const domainNames:Record<Exclude<keyof TownDomains,'civEra'>,string>={
+  science:'科研',industry:'工业',agro:'农业',urban:'城建',energy:'能源',transit:'交通',
+  military:'军事',medical:'医疗',education:'教育',info:'信息',automation:'自动',living:'民生'
+}
+
+export interface TownAssets {
+  tractors:number
+  locomotives:number
+  trucks:number
+  machines:number
+  robots:number
+  spacecraft:number
+  orbitalCollectors:number
+}
+
+export type BuildProjectCategory='facility'|'zone'|'zone_upgrade'|'rail'
+export interface BuildProject {
+  id:number
+  category:BuildProjectCategory
+  kind:string
+  p:number
+  era:TechEra
+  progress:number
+  totalWork:number
+  targetId?:number
+}
+
+export interface TownPowerGrid {
+  storage:number
+  storageCap:number
+  hospitalPowered:boolean
+  priorityCut:number
+  lossPct:number
+}
+
+export type RailGauge='steam'|'electric'|'maglev'
+export interface RailLine {
+  link:number
+  gauge:RailGauge
+  hp:number
+  builtPct:number
+  freightTotal:number
+}
+
 export interface TownCivState {
   town:number
   demo:DemographicState
@@ -437,6 +541,10 @@ export interface TownCivState {
   forces:OrgForces
   gov:GovernanceState
   env?:EnvPollution
+  domains?:TownDomains
+  assets?:TownAssets
+  queue?:BuildProject[]
+  grid?:TownPowerGrid
   renovationDue:number
   powerGen:number
   powerDemand:number
@@ -536,4 +644,5 @@ export interface CivState {
   totalMacroPop:number
   chaos?:ChaosState
   relations?:Record<string,TownRelation>
+  railways?:RailLine[]
 }

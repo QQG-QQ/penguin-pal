@@ -8,15 +8,18 @@ function compile(name,deps,env={}){
   const code=read('lib/'+name+'.ts')
   const {outputText}=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}})
   const api={}
-  new Function('exports','require',...Object.keys(env),outputText)(api,k=>deps[k],...Object.values(env))
+  new Function('exports','require',...Object.keys(env),outputText)(api,k=>{
+    if(!(k in deps))throw new Error(`Missing module dependency ${k} while loading ${name}`)
+    return deps[k]
+  },...Object.values(env))
   return api
 }
 const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
-  'worldEventData','worldCivilization','worldZoning','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
+  'worldEventData','worldCivilization','worldTerrain','worldTectonics','worldZoning','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
   'worldAbyssData','worldTechnology','worldAbyss','worldAbyssSave','worldTransit','worldJourney','worldField','worldCivSim','worldCivSave',
-  'worldTerrain','worldTectonics','worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
+  'worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
   deps['./'+name]=compile(name,deps)
@@ -4231,4 +4234,669 @@ test('加速世界跨入夏季不再锁死现实冬雨与现实元旦，按季�
   assert.ok(skiesSeen.size>=3,'两周夏季天气应有晴/多云/雨等多种变化，不应一直下雨')
   assert.ok(skiesSeen.has(0),'两周夏季应包含晴天')
   assert.ok(Math.min(...temps)>=18&&Math.max(...temps)>=26,'夏季世界气温应合理，不应卡在现实冬季6°C')
+})
+
+test('野外设施悬停识别、城镇陵园注册、动态连接支路与时代铺装、生态加速恢复与节日逛街',()=>{
+  const w=createWorld(53451,new Date(2027,0,1,12,0).getTime(),mind)
+  const net=civ.civilization(w.seed)
+  const {featureAt,buildRoadOverlay}=deps['./worldCamera']
+  const {X,Y}=deps['./worldScenery']
+  const {designFor,interior,entrance,indoorRoute}=deps['./worldInteriors']
+  const dev=deps['./worldDevelopment']
+
+  // 1. 城镇陵园 registered in interiors + featureAt recognizes charcoal_kiln, pasture, prison, gang
+  assert.ok(designFor('城镇陵园'))
+  const cemPlan=interior({id:'te0_c',p:net.towns[0].p,doors:[net.towns[0].p],kind:'城镇陵园',name:'城镇陵园',town:0,level:1,region:0})
+  assert.ok(cemPlan.items.length>=2&&indoorRoute(cemPlan,entrance,cemPlan.items[0].at).length>0)
+  const facP=net.towns[0].p+6
+  w.civ.facilities.push({id:9901,town:0,kind:'charcoal_kiln',p:facP,era:1,hp:100,active:true})
+  const hitFac=featureAt(w,{x:X(facP),y:Y(facP)-10})
+  assert.ok(hitFac&&hitFac.label.includes('烧炭窑')&&hitFac.detail.includes('木炭'))
+  const pr=w.civ.towns[0].gov.prison
+  const hitPr=featureAt(w,{x:X(pr.p),y:Y(pr.p)-12})
+  assert.ok(hitPr&&/拘留|监牢|监狱|矫正/.test(hitPr.label))
+
+  // 2. Dynamic branch roads connect suburb expansion & civ facilities + era 4 modern paving
+  w.society.counts[0].stores=200
+  assert.equal(dev.expandSuburb(net,w.society,0,2,undefined,w.tectonics),true)
+  const ex=w.society.counts[0].city.extra[0]
+  w.abyss.towns[0].techEra=2
+  const ov2=buildRoadOverlay(w)
+  assert.ok(ov2.detours.has(ex.p),'城郊扩建建筑应纳入道路网络')
+  assert.ok(ov2.detours.size>w.society.counts[0].city.extra.length+2,'应自动生成连接支路而非只涂建筑脚下1格')
+  assert.ok(ov2.pavedRoads.has(ex.p),'时代2+城镇支路应升级石板铺装')
+  w.abyss.towns[0].techEra=4
+  const ov4=buildRoadOverlay(w)
+  assert.ok(ov4.modernRoads.has(ex.p),'时代4+城镇道路应升级现代柏油路')
+
+  // 3. Faster ecological habitat recovery (not 14 days per 1 point)
+  w.events=deps['./worldEvents'].eventBook(w.time)
+  w.events.habitat[0]=40
+  const startDay=w.time
+  for(let d=1;d<=10;d++){
+    w.time=startDay+d*dayLength
+    w.stamp=w.time
+    w.society.day++
+    deps['./worldEvents'].progressEvents(w,w.time,false)
+  }
+  assert.ok(w.events.habitat[0]<=36,'10天内栖息地受损度应明显下降，不再14天才减1点')
+
+  // 4. Festival daytime (Jan 1 12:00) ordinary townspeople attend square/market instead of 100% locked indoors
+  const fw=createWorld(53451,new Date(2027,0,1,12,0).getTime(),mind)
+  const outdoorFest=society.localTravelers(fw,1,false)
+  assert.ok(outdoorFest.some(p=>p.task==='参加节日集会'),'节日白天应有部分普通镇民出门逛节')
+})
+
+test('七大跨系统联动闭环：板块阻路与火山灰气候、双轨库存互通、主动治污与下游传导、外交制裁、企鹅装备赏金与主动植树',()=>{
+  const w=createWorld(53451,new Date(2027,5,15,10,0).getTime(),mind)
+  const net=civ.civilization(w.seed)
+  const tect=deps['./worldTectonics']
+  const civSim=deps['./worldCivSim']
+
+  // 1. Tectonic lava/lake blocks movement + volcanic ash slows open-air crops & cools simulated weather
+  const testTile=w.home+2
+  w.tectonics.mods.push([testTile,'lava',2,w.society.day,2])
+  assert.equal(tect.tectonicBlocked(w,testTile),true)
+  const baseDur=deps['./worldExchange'].farmDuration(w,0)
+  w.tectonics.ashDays=10
+  const ashDur=deps['./worldExchange'].farmDuration(w,0)
+  assert.ok(ashDur>baseDur,'火山灰期间露天作物生长应明显变慢')
+  const simClean=deps['./worldCalendar'].worldWeather(20900,1,14,53451,0,0)
+  const simAsh=deps['./worldCalendar'].worldWeather(20900,1,14,53451,0,10)
+  assert.ok(simAsh.temperature<=simClean.temperature-2,'火山灰应降低加速世界模拟气温')
+
+  // 2. Dual-economy conserved bridge: macro tc.stock replenishes low civic r.stock
+  const r0=w.society.civic.regions[0],tc0=w.civ.towns[0]
+  const b0=deps['./worldBiosphere'].basinAt(w.society,net.towns[0].p)
+  if(b0)b0.reserves[2]=0
+  r0.stock.木材=2;tc0.stock.原木=80
+  w.society.day++;w.society.civic.day=w.society.day
+  civSim.stepCivDay(net,w.society,w.abyss,w)
+  assert.ok(r0.stock.木材>2,'大文明原木盈余应自动补给旧账本木材')
+  assert.ok(tc0.stock.原木<80,'双轨互通应守恒扣减大文明库存')
+
+  // 3. Active pollution governance: high AQI throttles high-pollution power plants when power reserve suffices
+  w.civ.facilities.push({id:9951,town:0,kind:'thermal_plant',p:net.towns[0].p+12,era:3,hp:100,active:true})
+  tc0.stock.煤炭=100;tc0.stock.电力=400;tc0.env={air:82,water:70,soil:65,aqi:75}
+  w.society.day++;w.society.civic.day=w.society.day
+  civSim.stepCivDay(net,w.society,w.abyss,w)
+  const therm=w.civ.facilities.find(f=>f.id===9951)
+  assert.equal(therm.active,false,'高AQI且电力充裕时城镇应主动限停高污染火电')
+
+  // 4. Diplomacy embargo: rivalry halts energyLink transfer
+  const landLinkIdx=net.links.findIndex(l=>!l.sea)
+  if(landLinkIdx>=0){
+    const l=net.links[landLinkIdx]
+    const k=l.a<l.b?l.a+'-'+l.b:l.b+'-'+l.a
+    w.civ.relations??={}
+    w.civ.relations[k]={trust:10,pact:'rivalry',tradeCount:0,lastDay:w.society.day}
+    w.civ.energyLinks.push({id:9952,kind:'power',from:l.a,to:l.b,link:landLinkIdx,capacity:50,flow:0,hp:100,broken:false})
+    w.civ.towns[l.a].stock.电力=300;w.civ.towns[l.b].stock.电力=0
+    w.society.day++;w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.energyLinks.find(e=>e.id===9952).flow,0,'敌对城邦之间应中断跨城输电')
+  }
+
+  // 5. Wanted blocks pet civ shop & decays daily
+  w.civ.pet.wanted=40
+  assert.deepEqual(civSim.petCivShopOptions(w,net),[],'高通缉度时城镇商行应拒绝出售武装/载具')
+  w.society.day++;w.society.civic.day=w.society.day
+  civSim.stepCivDay(net,w.society,w.abyss,w)
+  assert.equal(w.civ.pet.wanted,39,'通缉度应随天数自然衰减')
+})
+
+test('十二大系统全面修复回归：存档校验与备份安全、迁徙不计死亡、牧场破死锁与单畜恢复、零储林不产木、电网成本、工时结薪、公署发赏、旁观不领赏、禁罚无辜、医院消耗与多校考勤、族群适应编号分离',()=>{
+  const {api}=setup()
+  const animals=deps['./worldAnimals']
+  const civSim=deps['./worldCivSim']
+  const ledger=deps['./worldLedger']
+  const prod=deps['./worldProduction']
+  const evPeople=deps['./worldEventPeople']
+  const baseTime=new Date(2027,5,15,10,0).getTime()
+
+  // 1a. High gearEra disaster relief keeps e.help <= 1 (valid save) while still granting gear bonus in rememberCrew
+  {
+    const w=createWorld(53451,baseTime,mind)
+    w.civ.pet.gearEra=6
+    const officeBefore=w.society.civic.cash[ledger.office(0)]
+    const factoryBefore=w.society.civic.cash[ledger.firm(0,1)]
+    const coinBefore=w.bag.coin
+    const inc={
+      id:++w.events.serial,kind:'fire',town:0,p:w.home+3,cause:0,
+      start:w.time-60000,end:w.time+6*3600000,phase:1,due:w.time+3600000,
+      strength:1,link:-1,crew:[],help:0,people:[],plot:-1,detail:''
+    }
+    w.events.active.push(inc)
+    w.job={act:'explore',eventId:inc.id,response:'帮忙',route:[w.home],start:w.time,end:w.time+60000,thought:'去救火'}
+    advance(w,w.time+60000,mind)
+    assert.equal(inc.help,1,'高时代装备救灾后 e.help 必须保持 <= 1 以通过存档校验')
+    assert.ok(api.parseWorld(JSON.stringify({...w,weather:undefined})),'高时代装备救灾后存档必须能正常读取')
+    assert.ok(evPeople.rememberCrew(w,inc)>=3,'高时代装备救援加成应在 rememberCrew 中生效')
+    // 5b. Bounty deducted from municipal office(0), never factory firm(0,1)
+    assert.equal(w.society.civic.cash[ledger.firm(0,1)],factoryBefore,'城镇赏金不得扣除工厂资金')
+    assert.ok(w.society.civic.cash[ledger.office(0)]<officeBefore,'城镇赏金应从公署账户支出')
+    assert.ok(w.bag.coin>coinBefore,'桌宠应收到公署颁发的救灾赏金')
+  }
+
+  // 1b. saveWorld never deletes :previous backup when primary write fails
+  {
+    const w1=createWorld(42,baseTime,mind)
+    const w2=createWorld(42,baseTime+60000,mind)
+    const data=new Map()
+    let failPrimary=false
+    const flakyStorage={
+      getItem:k=>data.get(k)??null,
+      setItem:(k,v)=>{
+        if(failPrimary&&!k.endsWith(':previous'))throw new Error('QuotaExceededError')
+        data.set(k,v)
+      },
+      removeItem:k=>{data.delete(k)}
+    }
+    api.saveWorld('safe-pet',w1,flakyStorage)
+    api.saveWorld('safe-pet',w2,flakyStorage)
+    const prevKey=[...data.keys()].find(k=>k.endsWith(':previous'))
+    assert.ok(prevKey&&data.get(prevKey),'二次保存应写入 :previous 备份')
+    failPrimary=true
+    assert.throws(()=>api.saveWorld('safe-pet',createWorld(42,baseTime+120000,mind),flakyStorage))
+    assert.ok(api.parseWorld(data.get(prevKey)),'主档写入失败时不得删除 :previous 备用存档')
+  }
+
+  // 2. Migration must NEVER be counted as deaths in macro demographics
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    const deathsBefore=w.civ.towns[0].demo.deaths
+    const peopleBefore=w.society.counts[0].people
+    const census=w.society.counts.map(c=>({people:c.people,births:0,deaths:0}))
+    const moved=population.resettleTownFrom(w.society,0,1,4)
+    assert.ok(moved>0)
+    assert.equal(w.society.counts[0].people,peopleBefore-moved)
+    w.society.day++;w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w,census)
+    assert.equal(w.civ.towns[0].demo.deaths,deathsBefore,'人口迁出不得被误统计为死亡')
+  }
+
+  // 3a. Coop filled by 2 chickens + 2 ducks + 2 rabbits (cap=6) breaks deadlock: culls oldest & resumes breeding
+  {
+    const w=createWorld(42,baseTime+30*dayLength,mind)
+    w.built.push('coop')
+    assert.equal(animals.livestockCapacity(w),6)
+    const bornOld=w.time-20*dayLength
+    w.animals={
+      next:7,tamed:[],huntedAt:0,huntedCount:0,lastBirth:0,
+      livestock:[
+        {id:1,kind:'chicken',name:'鸡一',born:bornOld-3*dayLength,fedAt:w.time,mood:80},
+        {id:2,kind:'chicken',name:'鸡二',born:bornOld,fedAt:w.time,mood:80},
+        {id:3,kind:'duck',name:'鸭一',born:bornOld,fedAt:w.time,mood:80},
+        {id:4,kind:'duck',name:'鸭二',born:bornOld,fedAt:w.time,mood:80},
+        {id:5,kind:'rabbit',name:'兔一',born:bornOld,fedAt:w.time,mood:80},
+        {id:6,kind:'rabbit',name:'兔二',born:bornOld,fedAt:w.time,mood:80}
+      ]
+    }
+    const res=animals.feedRanchAnimals(w)
+    assert.ok(res.meat>0&&res.sold.length>0,'满栏 2鸡+2鸭+2兔 时应打破僵局正常出栏产肉')
+    assert.ok((w.animals.harvested??0)>=1,'出栏记录应递增')
+    assert.ok(w.animals.livestock.some(a=>a.id>=7),'出栏腾出栏位后应立即恢复繁殖幼崽')
+  }
+
+  // 3b. Pasture with 1 remaining livestock recovers on monthly cycle with real feed/water cost
+  {
+    const w=createWorld(53451,new Date(Date.UTC(2027,5,30,10,0)).getTime(),mind)
+    const net=civ.civilization(w.seed)
+    const pasture=w.civ.zones.find(z=>z.town===0&&z.kind==='pasture')??(w.civ.zones.push({id:9990,town:0,kind:'pasture',p:w.home+10,era:0,scale:1,hp:100,livestock:1}),w.civ.zones.at(-1))
+    pasture.livestock=1
+    w.civ.towns[0].stock.饲料=20;w.civ.towns[0].stock.水=20
+    w.society.day=Math.floor(Date.UTC(2027,6,1)/dayLength)
+    w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.ok(pasture.livestock>=2,'养殖场剩余 1 只牲畜时应能消耗饲料与水补栏恢复繁殖')
+  }
+
+  // 4. Energy links cannot be built or repaired with zero materials/cash/staff; require real resources
+  {
+    const w=createWorld(53451,new Date(Date.UTC(2027,6,1,10,0)).getTime(),mind)
+    const net=civ.civilization(w.seed)
+    const linkIdx=net.links.findIndex(l=>!l.sea)
+    const l=net.links[linkIdx]
+    w.abyss.towns[l.a].techEra=3;w.abyss.towns[l.b].techEra=3
+    w.civ.energyLinks=[]
+    w.civ.facilities=[]
+    for(const ti of [l.a,l.b]){
+      w.civ.towns[ti].stock.钢材=0;w.civ.towns[ti].stock.铜材线缆=0;w.civ.towns[ti].stock.基础工具=0
+      w.civ.towns[ti].stock.铁矿=0;w.civ.towns[ti].stock.铜矿=0
+      w.society.civic.regions[ti].stock.钢材=0
+    }
+    w.society.day=Math.floor(Date.UTC(2027,6,1)/dayLength)
+    w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.energyLinks.some(e=>e.link===linkIdx&&e.kind==='power'),false,'无材料时不得凭空架设跨城电网')
+    w.civ.energyLinks.push({id:9981,kind:'power',from:l.a,to:l.b,link:linkIdx,capacity:120,flow:0,hp:30,broken:true})
+    for(const ti of [l.a,l.b]){
+      w.civ.towns[ti].stock.钢材=0;w.civ.towns[ti].stock.铜材线缆=0;w.civ.towns[ti].stock.铁矿=0;w.civ.towns[ti].stock.铜矿=0
+      w.society.civic.regions[ti].stock.钢材=0
+    }
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.energyLinks.find(e=>e.id===9981).hp,30,'无材料时破损电网不得凭空修复')
+    // Even with materials, closed factories (no labor) cannot repair
+    w.civ.towns[l.a].stock.钢材=10;w.civ.towns[l.a].stock.铜材线缆=10
+    w.society.civic.regions[l.a].companies[1].closed=true
+    w.society.civic.regions[l.b].companies[1].closed=true
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.energyLinks.find(e=>e.id===9981).hp,30,'无施工人员/工厂停业时不得凭空修复电网')
+    // Even with materials + staff, zero municipal funds cannot repair
+    w.society.civic.regions[l.a].companies[1].closed=false
+    w.society.civic.regions[l.a].companies[1].staff=2
+    const savedCashA=w.society.civic.cash[ledger.office(l.a)]
+    w.society.civic.cash[ledger.office(l.a)]=0
+    w.society.civic.cash[ledger.firm(l.a,1)]+=savedCashA
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.energyLinks.find(e=>e.id===9981).hp,30,'无公署工程资金时不得凭空修复电网')
+    // Restore budget and verify repair succeeds and consumes real steel + municipal funds
+    w.society.civic.cash[ledger.firm(l.a,1)]-=savedCashA
+    w.society.civic.cash[ledger.office(l.a)]=savedCashA
+    const offCashBefore=w.society.civic.cash[ledger.office(l.a)]
+    const steelBefore=w.civ.towns[l.a].stock.钢材
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.ok(w.civ.energyLinks.find(e=>e.id===9981).hp>30,'材料、人员与预算齐全时应正常修复电网')
+    assert.ok(w.civ.towns[l.a].stock.钢材<steelBefore,'电网维修必须实际消耗钢材')
+    assert.ok(w.society.civic.cash[ledger.office(l.a)]<offCashBefore,'电网维修必须实际支付工程资金')
+  }
+
+  // 5a. Company closure / job transfer settles accrued paidHours instead of deleting unpaid wages
+  {
+    const w=createWorld(42,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    const b=w.society.civic,r0=b.regions[0]
+    const workerEntry=Object.entries(b.workers).find(([k,v])=>v[0]===1&&v[7]>0&&w.society.registry.rows.some(row=>row[0]===+k&&row[3]===0&&row[5]>=0))
+    assert.ok(workerEntry)
+    const key=Number(workerEntry[0])
+    b.paidHours??={}
+    b.paidHours[key]=24
+    const cashBefore=b.cash[ledger.person(key)]
+    r0.companies[1].closed=true
+    prod.workforce(net,w.society,0,false)
+    assert.equal(b.paidHours[key],undefined,'停业结薪后应清零已结算工时')
+    assert.ok(b.cash[ledger.person(key)]>cashBefore||b.cases.some(c=>c.law===4&&c.claimant===ledger.person(key)),'企业停业时必须结清累计工时工资或立案追薪，不得抹消工时')
+  }
+
+  // 6a. Pet merely standing near a battle earns ZERO bounty and deals ZERO damage
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    w.civ.pet.gearEra=3
+    w.civ.pet.bounties=0
+    const battlePos=w.home+2
+    w.job={act:'rest',route:[w.home],start:w.time,end:w.time+3600000,thought:'休息'}
+    w.civ.battles.push({
+      id:9971,kind:'gang_raid',p:battlePos,town:0,era:3,damageType:'ballistic',
+      attackerName:'扫黑军',defenderName:'匪帮',attackerKind:'army',defenderKind:'gang_base',
+      attHp:80,attMax:80,defHp:1,defMax:40,rounds:0,startedAt:w.time-300000,lastAt:w.time-300000,status:'active'
+    })
+    const coinBefore=w.bag.coin
+    civSim.stepCivRealtime(w,net,300000,w.time+300000,false)
+    assert.equal(w.civ.pet.bounties,0,'桌宠在战斗附近旁观休息不得领取战斗赏金')
+    assert.equal(w.bag.coin,coinBefore,'旁观战斗不得增加贝币')
+  }
+
+  // 6b. Macro crime enforcement NEVER deducts coins from random innocent residents
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    w.civ.towns[0].gov.crimeRate=98
+    w.civ.gangs=[]
+    const beforeEntries=w.society.civic.entries.filter(e=>e[4]==='罚金').length
+    for(let d=0;d<30;d++){
+      w.society.day++;w.society.civic.day=w.society.day
+      civSim.stepCivDay(net,w.society,w.abyss,w)
+    }
+    const afterEntries=w.society.civic.entries.filter(e=>e[4]==='罚金').length
+    assert.equal(afterEntries,beforeEntries,'不得随机挑选无辜普通居民代缴其他案件罚金')
+  }
+
+  // 7a & 7b. Hospital consumes real medicine when treating sick patients + multi-school attendance recognizes all teachers
+  {
+    const w=createWorld(53451,new Date(2027,5,16,10,0).getTime(),mind)
+    const net=civ.civilization(w.seed)
+    const r0=w.society.civic.regions[0]
+    r0.stock.药材=12
+    const sickTarget=w.society.registry.rows.find(row=>row[3]===0&&row[5]>=0)
+    assert.ok(sickTarget)
+    sickTarget[5]=w.society.day+5
+    // Ensure a healthy medical staff exists in town 0
+    const medRow=w.society.registry.rows.findIndex((row,slot)=>row[3]===0&&row[5]>=0&&row[0]!==sickTarget[0]&&['医生','草药师'].includes(population.profile(w.society,slot).role))
+    if(medRow>=0){
+      const medBefore=r0.stock.药材
+      population.vitalDay(net,w.society)
+      assert.ok(r0.stock.药材<medBefore,'医院/诊所救治伤病居民必须实际消耗药材库存')
+    }
+    const plan=net.layout.districts[1],c1=w.society.counts[1]
+    const school1=town.facility(plan,c1,'学校')
+    assert.ok(school1!==undefined)
+    const school2=plan.square+5
+    c1.city.extra=[...(c1.city.extra??[]),{p:school2,kind:'学校',level:1}]
+    const schools=town.facilities(plan,c1,'学校')
+    assert.ok(schools.length>=2&&schools.includes(school1)&&schools.includes(school2),'facilities() 应识别城镇全部运营中的学校')
+  }
+
+  // 8. Tectonic lava halts land transit consistently & withdrawing transit refunds cargo + escrow
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    const b=w.society.civic
+    const linkIdx=net.links.findIndex(l=>!l.sea&&l.route.length>6)
+    const l=net.links[linkIdx]
+    const midTile=l.route[Math.floor(l.route.length/2)]
+    w.tectonics.mods.push([midTile,'lava',2,w.society.day,2])
+    const line={
+      id:++b.serial,link:linkIdx,from:l.a,to:l.b,mode:0,depart:w.time-3600000,duration:4*3600000,
+      elapsed:3600000,delay:0,held:false,seats:8,capacity:12,metres:20000,
+      cargo:{粮食:5},mail:[],riders:[],letters:0
+    }
+    b.lines.push(line)
+    deps['./worldTransit'].transportHour(w,net)
+    assert.equal(line.held,true,'板块熔岩覆盖主干道时班车必须一致判定受阻停驶')
+    // Withdraw line back to origin and verify cargo returns to depot (never lost)
+    line.withdrawing=true;line.elapsed=0
+    const depotBefore=b.regions[l.a].depot.粮食??0
+    const stockBefore=w.society.counts[l.a].stores
+    deps['./worldTransit'].transportHour(w,net)
+    assert.ok((b.regions[l.a].depot.粮食??0)+w.society.counts[l.a].stores>=depotBefore+stockBefore+5,'折返班车未交付货物必须退回始发地库房，不得凭空消失')
+  }
+
+  // 9. Zero forest reserve yields 0 wood even when habitat damage >= 30
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const basin=deps['./worldBiosphere'].basinAt(w.society,map.sites.wood)
+    assert.ok(basin)
+    basin.reserves[2]=0
+    w.events.habitat[0]=50
+    const woodBefore=w.bag.wood
+    w.job={act:'wood',route:[map.sites.wood],start:w.time,end:w.time+60000,thought:'查看林地'}
+    advance(w,w.time+60000,mind)
+    assert.equal(w.bag.wood,woodBefore,'森林储量为零时不得凭空获得木材')
+    assert.ok(w.events.habitat[0]<50,'森林储量为零时仍应执行补种树苗恢复栖息地')
+  }
+
+  // 11. civ.groupAdapt keys by actual monster group.id (never site.id) during nest_purge
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    const site=w.abyss.sites[0]
+    const grp={
+      id:8888,clade:'swarm',name:'测试虫群',siteId:site.id,pop:30,biomass:300,
+      hunger:10,age:5,dormantUntil:0,intel:20,aggression:80,social:60,tier:2,
+      weaponAdapt:0,diseaseAdapt:0,envAdapt:20,traits:[],faction:8888,diplomacy:0,kills:0,losses:0
+    }
+    w.abyss.groups.push(grp)
+    w.civ.groupAdapt={}
+    w.civ.battles.push({
+      id:9972,kind:'nest_purge',p:site.p,town:0,era:3,damageType:'ballistic',
+      attackerName:'清剿军',defenderName:site.name,attackerKind:'army',defenderKind:'monster_nest',
+      attHp:80,attMax:80,defHp:80,defMax:80,rounds:0,startedAt:w.time-300000,lastAt:w.time-300000,
+      targetId:site.id,status:'active'
+    })
+    civSim.stepCivRealtime(w,net,300000,w.time+300000,false)
+    assert.equal(w.civ.groupAdapt[String(site.id)],undefined,'清巢战斗不得把巢穴 site.id 写入 groupAdapt')
+    assert.ok((w.civ.groupAdapt['8888']?.ballistic??0)>0,'清巢战斗应按真实怪物族群 group.id 累计战斗适应度')
+  }
+
+  // 12. Long-run stability: abyss history/site/group caps, stale groupAdapt pruning, and offline attendance parity
+  {
+    const w=createWorld(53451,baseTime,mind)
+    const net=civ.civilization(w.seed)
+    // Simulate offline catchup where attendance exists from midnight (hour=0, work={})
+    w.society.civic.attendance={day:w.society.day,hour:0,sky:0,roads:[],trails:[],rest:[],returning:{},work:{},lessons:{}}
+    const crew=prod.workforce(net,w.society,0,false)
+    assert.ok(crew.onDuty.size>0&&crew.labor.some(n=>n>0),'离线多日补算（attendance.hour===0）时不得将全城在岗工人判定为全员旷工')
+    // Stale groupAdapt entry pruned on 1st of month
+    w.civ.groupAdapt['999999']={melee:12,ballistic:8,explosive:0,energy:0}
+    w.society.day=Math.floor(Date.UTC(2027,6,1)/dayLength)
+    w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.equal(w.civ.groupAdapt['999999'],undefined,'月结应清理已灭绝怪物族群的失效 groupAdapt 条目')
+    // Abyss history cap & monster carrying capacity over 200 days
+    for(let k=0;k<260;k++)w.abyss.history.push({day:w.abyss.day,text:'minor '+k,major:false})
+    w.abyss.history.push({day:w.abyss.day,text:'major milestone',major:true})
+    deps['./worldAbyss'].ensureAbyss(w)
+    assert.ok(w.abyss.history.length<=200,'abyss.history 必须受限于 200 条以内以防长期存档膨胀')
+    assert.ok(w.abyss.history.some(h=>h.text==='major milestone'),'裁剪 abyss.history 时应优先保留 major 历史里程碑')
+    // Expired food batch with stock mismatch must never corrupt save validation
+    const r0=w.society.civic.regions[0]
+    r0.stock.鱼=0
+    r0.batches=[['鱼',5,5,0]]
+    prod.preserve(w.society,0,false)
+    assert.equal(r0.batches.some(b=>b[0]==='鱼'&&b[2]>=6),false,'preserve() 必须清理过期变质批次，防止库存偏差导致存档损坏')
+    assert.ok(deps['./worldCivicSave'].validCivic(w,net),'清理过期批次后存档校验必须通过')
+  }
+})
+test('空间回归：扩建、附属设施和自由建筑避开对角交叠，修复旧档不丢楼层及耐久',()=>{
+  const dev=deps['./worldDevelopment'],exp=deps['./worldExpansion']
+  assert.ok(town.plotsConflict(87277,86255))
+  for(const seed of [42,23,53451]){
+    const w=createWorld(seed,now,mind),s=w.society,net=civ.civilization(seed)
+    const c=s.counts[0]
+    for(let n=0;n<28;n++){
+      c.stores=200;s.day++
+      dev.expandSuburb(net,s,0,1,undefined,w.tectonics,w)
+    }
+    assert.ok(c.city.extra.length>=14)
+    const used=new Set()
+    const anchors=[...w.civ.facilities,...w.civ.zones,...w.civ.towns.map(t=>t.gov.prison),...c.city.extra]
+    for(const {p} of anchors){
+      assert.ok(p>=0)
+      for(const d of [0,...town.offsets]){
+        assert.ok(!used.has(p+d),'冲突地块 '+(p+d)+' 种子 '+seed)
+        used.add(p+d)
+      }
+    }
+    assert.equal(exp.canPlaceBuilding(w,c.city.extra[0].p,net),false)
+  }
+  const w=createWorld(42,now,mind),net=civ.civilization(42),city=w.society.counts[0].city
+  city.extra=[{p:87277,kind:'巡防所',level:1},{p:86255,kind:'粮仓',level:3,hp:47}]
+  const {api}=setup(),loaded=api.parseWorld(JSON.stringify(w))
+  assert.ok(loaded)
+  const lots=loaded.society.counts[0].city.extra
+  assert.equal(lots.length,2)
+  assert.equal(town.plotsConflict(lots[0].p,lots[1].p),false)
+  assert.deepEqual([lots[1].kind,lots[1].level,lots[1].hp],['粮仓',3,47])
+  assert.equal(dev.repairOverlappingSuburbs(net,loaded.society,loaded),0)
+})
+test('工业回归：足额扣电和钢材才可双批制造零件，断电停工',()=>{
+  const w=createWorld(42,now,mind),s=w.society,net=civ.civilization(42),r=s.civic.regions[0]
+  const city=s.counts[0].city
+  city.kinds={0:'机械厂'}
+  r.companies[1].staff=3;r.companies[1].closed=false
+  function run(era,power,steel,on=true){
+    r.upkeep.power=on;r.work=0;r.order=2;r.wear=0;r.orders=0
+    Object.assign(r.stock,{钢材:steel,电力:power,零件:0})
+    deps['./worldProduction'].factory(net,s,0,8,era)
+    return [r.stock.钢材,r.stock.电力,r.stock.零件,r.wear,r.orders]
+  }
+  assert.deepEqual(run(2,3,2),[1,2,3,1,1])
+  assert.deepEqual(run(3,3,2),[0,0,6,2,2])
+  assert.deepEqual(run(3,2,2),[1,1,3,1,1])
+  assert.deepEqual(run(3,3,1),[0,2,3,1,1])
+  assert.deepEqual(run(3,3,2,false),[2,3,0,0,0])
+})
+test('全时代回归1：职能守恒升级树、建筑能力映射、逐级翻新成本与损毁科研站修复',()=>{
+  const civData=deps['./worldCivData'],dev=deps['./worldDevelopment']
+  // 医院/科研/治安/仓储职能独立，不跨职能变异
+  assert.equal(civData.eraTargetKind('医院',6),'医疗舱中心')
+  assert.equal(civData.eraTargetKind('医疗舱中心',6),'行星医疗中枢')
+  assert.equal(civData.eraTargetKind('科研站',6),'科研中心')
+  assert.equal(civData.eraTargetKind('科研中心',6),'量子实验室')
+  assert.equal(civData.eraTargetKind('木栅哨岗',6),'巡防所')
+  assert.equal(civData.eraTargetKind('巡防所',6),'警察局')
+  assert.equal(civData.eraTargetKind('粮仓',6),'货栈')
+  assert.equal(civData.eraTargetKind('货栈',6),'冷链物流')
+  // 禁止一次跨多时代跳级翻新，且成本随时代递增
+  assert.equal(civData.eraTargetKind('茅草屋',6),'民居')
+  assert.equal(civData.eraTargetKind('民居',6),'砖木民居')
+  assert.equal(civData.eraTargetKind('砖木民居',6),'砖瓦联排楼')
+  assert.ok(civData.renovationCostForEra(6).cash>civData.renovationCostForEra(3).cash)
+  assert.ok(civData.renovationCostForEra(3).cash>civData.renovationCostForEra(1).cash)
+  // 能力映射统一识别高阶建筑
+  assert.equal(town.kindMatches('科研中心','科研站'),true)
+  assert.equal(town.kindMatches('量子实验室','科研站'),true)
+  assert.equal(town.kindMatches('发电站','电力站'),true)
+  assert.equal(town.kindMatches('聚变电站','电力站'),true)
+  assert.equal(town.kindMatches('私塾','学校'),true)
+  assert.equal(town.kindMatches('书院','学校'),true)
+  // 城郊科研站损毁(hp=0)时应可原位修复而非永久锁死
+  const w=createWorld(42,now,mind),net=civ.civilization(42),s=w.society
+  const c0=s.counts[0],r0=s.civic.regions[0]
+  c0.stores=80
+  r0.companies[1].closed=false;r0.companies[1].staff=3
+  Object.assign(r0.stock,{木材:20,工具:10,钢材:10})
+  s.civic.cash[deps['./worldLedger'].office(0)]=120
+  c0.city.extra=[{p:net.towns[0].p+12,kind:'科研站',level:1,hp:0}]
+  assert.equal(dev.expandSuburb(net,s,0,4,'科研站',w.tectonics,w),true)
+  assert.equal(c0.city.extra[0].hp,undefined)
+})
+test('全时代回归2：零白嫖设施队列、储能电站真实充放电与停电连锁后果',()=>{
+  const civData=deps['./worldCivData'],civSim=deps['./worldCivSim'],prod=deps['./worldProduction']
+  // 水车、风车不产电；储能电站纯储能不凭空发电
+  assert.equal(civData.energySpecMap.get('waterwheel').outputs.电力??0,0)
+  assert.equal(civData.energySpecMap.get('windmill').outputs.电力??0,0)
+  const batSpec=civData.energySpecMap.get('battery_station')
+  assert.deepEqual(batSpec.outputs,{})
+  assert.equal(batSpec.storageCap,180)
+  const w=createWorld(42,now,mind),net=civ.civilization(42),s=w.society
+  const tc=w.civ.towns[0],r0=s.civic.regions[0]
+  w.abyss.towns[0].techEra=4
+  // 仅保留一座储能电站且无任何发电源：充放净产出必须为 0
+  w.civ.facilities=w.civ.facilities.filter(f=>f.town!==0)
+  w.civ.facilities.push({id:w.civ.nextId++,town:0,kind:'battery_station',p:net.towns[0].p+15,era:4,hp:100,active:true})
+  tc.stock.电力=0;tc.grid={storage:0,storageCap:180,hospitalPowered:true,priorityCut:0,lossPct:5}
+  const approvalBefore=tc.gov.approval,crimeBefore=tc.gov.crimeRate
+  w.society.day++
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.equal(tc.powerGen,0)
+  assert.ok(tc.powerDeficit>0)
+  assert.ok(tc.gov.approval<approvalBefore,'严重缺电应降低居民满意度')
+  assert.ok(tc.gov.crimeRate>crimeBefore,'严重缺电应推高治安风险')
+  // 停电时排水站失效，污水加速累积
+  r0.upkeep.power=false
+  const sewageBefore=r0.upkeep.sewage
+  prod.produceDay(net,s,0,false,calendar(w),0,0,0)
+  assert.ok(r0.upkeep.sewage>sewageBefore,'停电时排水停摆应导致污水累积')
+  // 储能充电与放电：先给盈余电力充入电池，再断发电验证电池真实放电补足缺口
+  tc.stock.电力=tc.powerDemand+80
+  w.society.day++
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.ok((tc.grid?.storage??0)>0,'电网盈余应充入储能电站')
+  const stored=tc.grid.storage
+  // 宏观盈余电力通过统一并网桥安全输送至 r.stock.电力
+  assert.ok((r0.stock.电力??0)>0,'宏观富余电力应并入经典电网库存供电气化设施使用')
+  tc.stock.电力=0
+  w.society.day++
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.ok(tc.grid.storage<stored,'缺电时储能电站应实际放电')
+  // 设施建设必须扣款进入施工队列，经真实工期后竣工
+  tc.stock.砖瓦水泥=40;tc.stock.钢材=40;tc.stock.煤炭=40
+  tc.powerGen=0;tc.powerDeficit=30;tc.queue=[]
+  const o0=deps['./worldLedger'].office(0),addCash=200-(s.civic.cash[o0]??0)
+  s.civic.cash[o0]=200;s.civic.supply+=addCash
+  const steelBefore=tc.stock.钢材
+  while(w.society.day%7!==0)w.society.day++
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.ok((tc.queue?.length??0)>=1,'缺电立项电厂应进入施工队列而非凭空瞬间建成')
+  assert.ok(tc.stock.钢材<steelBefore,'立项电厂必须真实扣除钢材')
+})
+test('全时代回归3：实体铁路牵引与货运、机械化农业减员、三批自动化产线与科技倒退维护',()=>{
+  const transit=deps['./worldTransit'],prod=deps['./worldProduction'],civSim=deps['./worldCivSim']
+  const w=createWorld(42,now,mind),net=civ.civilization(42),s=w.society
+  const landLink=net.links.findIndex(l=>!l.sea)
+  assert.ok(landLink>=0)
+  const link=net.links[landLink]
+  // 蒸汽铁路识别为铁路模式并消耗燃料，电气化铁路消耗电力
+  w.civ.railways=[{link:landLink,gauge:'steam',hp:100,builtPct:100,freightTotal:0}]
+  assert.equal(transit.lineMode(net,s,landLink,w.civ),2)
+  assert.equal(transit.railGaugeOf(w,landLink),'steam')
+  w.civ.railways[0].gauge='electric'
+  assert.equal(transit.railGaugeOf(w,landLink),'electric')
+  // 农业机械化率提高应真实降低农业岗位占比，释放劳动力进入二三产业
+  const r0=s.civic.regions[0],c0=s.counts[0]
+  c0.people=80;s.registry.rows.filter(r=>r[3]===0).forEach(r=>{r[1]=s.day-9000;r[5]=0})
+  const wLow=structuredClone(w),wHigh=structuredClone(w)
+  prod.produceDay(net,wLow.society,0,false,calendar(w),3,0,0)
+  prod.produceDay(net,wHigh.society,0,false,calendar(w),3,1,0)
+  assert.ok(wHigh.society.civic.regions[0].companies[0].staff<=wLow.society.civic.regions[0].companies[0].staff,'高农机普及率应降低农业岗位需求')
+  // Era 4+ 自动化率 >= 0.35 可执行 3 批流水线制造 (order 2 = 零件)
+  r0.companies[1].staff=3;r0.companies[1].closed=false;r0.upkeep.power=true
+  s.counts[0].city.kinds={0:'自动化工厂'}
+  r0.work=0;r0.order=2;r0.wear=0;r0.orders=0
+  Object.assign(r0.stock,{钢材:5,电力:6,零件:0})
+  prod.factory(net,s,0,10,4,0.5)
+  assert.equal(r0.orders,3,'信息时代自动化工厂应支持三批流水线生产')
+  assert.equal(r0.stock.零件,9)
+  // 科技倒退后高时代设施缺少备件会停运封存并损耗耐久
+  const wReg=createWorld(42,now,mind)
+  wReg.abyss.towns[0].techEra=2
+  const hiFac={id:wReg.civ.nextId++,town:0,kind:'fusion_plant',p:net.towns[0].p+18,era:5,hp:100,active:true}
+  wReg.civ.facilities.push(hiFac)
+  wReg.civ.towns[0].stock.特种合金=0;wReg.civ.towns[0].stock.电子芯片=0
+  wReg.society.day=Math.floor(Date.UTC(2027,6,1)/dayLength)
+  wReg.society.civic.day=wReg.society.day
+  civSim.stepCivDay(net,wReg.society,wReg.abyss,wReg)
+  assert.equal(hiFac.active,false,'科技倒退且无备件时高时代聚变电站必须停运封存')
+  assert.ok(hiFac.hp<100,'科技倒退缺少备件维护时高时代设施耐久应下降')
+})
+test('全时代回归4：污染持久性与流域水污扩散、离线勘测与十二维文明谱及三端存档校验',()=>{
+  const tech=deps['./worldTechnology'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],dev=deps['./worldDevelopment']
+  const {api}=setup()
+  const w=createWorld(42,now,mind),net=civ.civilization(42),s=w.society
+  // 1. 十二维文明发展谱与时代就绪门槛（阻止零建筑跳级）
+  const tc0=w.civ.towns[0],td0=w.abyss.towns[0]
+  td0.techEra=2
+  const rCheck=tech.eraReadiness(net,s,td0,w.civ)
+  assert.equal(rCheck.ok,false,'初始无配套工业建筑与动力设施时 eraReadiness 必须阻断时代跳级')
+  // 2. 离线/逐日模拟可自行推进勘测（不再因桌宠不在场永久 surveys=0）
+  s.civic.regions[0].tech=4
+  const ind0=deps['./worldTrades'].industry(s.civic.regions[0])
+  ind0.surveys=0
+  ind0.lastField=0
+  delete s.civic.attendance
+  s.counts[0].stores=120
+  s.civic.regions[0].stock.水=40
+  s.civic.regions[0].stock.粮食=120
+  const o0=deps['./worldLedger'].office(0),addCash=200-(s.civic.cash[o0]??0)
+  s.civic.cash[o0]=200;s.civic.supply+=addCash
+  const leadId=s.registry.rows.find(r=>r[3]===0)[0]
+  ind0.faculty={members:[leadId],education:40,papers:0}
+  s.counts[0].city.extra=[{p:net.towns[0].p+14,kind:'科研站',level:1}]
+  const wth=calendar(w)
+  for(let d=0;d<35;d++){
+    s.day++;s.civic.day=s.day
+    s.counts[0].stores=Math.max(s.counts[0].stores,80)
+    dev.civilDay(net,s,w.events,wth,w)
+  }
+  assert.ok(ind0.surveys>=1,'逐日/离线模拟在无桌宠在场时也应能由专业勘探队推进 surveys')
+  // 3. 污染持久性：高土壤污染停产 1 天后不应单日蒸发 10%
+  tc0.env={air:80,water:80,soil:80,aqi:80}
+  w.civ.facilities=w.civ.facilities.filter(f=>f.town!==0)
+  s.day++
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.ok(tc0.env.soil>=72,'土壤污染应具备现实持久性，不得单日骤降')
+  assert.ok(tc0.domains&&typeof tc0.domains.civEra==='number'&&tc0.domains.science>=0&&tc0.domains.living<=100)
+  // 4. 存档校验：带新字段与旧存档缺省字段均合法，非法字段必须被拒绝
+  w.society.civic.day=w.society.day;w.stamp=w.time
+  w.civ.railways=[{link:0,gauge:'steam',hp:100,builtPct:100,freightTotal:12}]
+  tc0.queue=[{id:999,category:'facility',kind:'thermal_plant',p:net.towns[0].p+10,era:3,progress:3,totalWork:12}]
+  assert.equal(civSave.validCiv(w),true)
+  assert.ok(api.parseWorld(JSON.stringify(w)),'含新十二维/资产/队列/电网/铁路字段的完整存档应通过 parseWorld')
+  // 旧存档兼容（删除全部新增可选字段）
+  const legacy=structuredClone(w)
+  delete legacy.civ.railways
+  for(const t of legacy.civ.towns){delete t.domains;delete t.assets;delete t.queue;delete t.grid}
+  assert.equal(civSave.validCiv(legacy),true,'旧版本存档缺少新增可选字段时必须保持 100% 兼容')
+  // 非法字段拒绝
+  const badDomain=structuredClone(w);badDomain.civ.towns[0].domains.civEra=7
+  assert.equal(civSave.validCiv(badDomain),false)
+  const badAsset=structuredClone(w);badAsset.civ.towns[0].assets.tractors=-1
+  assert.equal(civSave.validCiv(badAsset),false)
+  const badRail=structuredClone(w);badRail.civ.railways[0].gauge='warp'
+  assert.equal(civSave.validCiv(badRail),false)
+  const badQueue=structuredClone(w);badQueue.civ.towns[0].queue[0].category='magic'
+  assert.equal(civSave.validCiv(badQueue),false)
 })

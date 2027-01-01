@@ -491,27 +491,28 @@ function eraStructure(f:Front,era:number){
       default:return false
     }
   }
-  // Era 6: interstellar mega structures (70-88px wide)
+  // Era 6: interstellar structures proportioned cleanly to avoid clipping neighboring streets
   if(era===6){
     switch(kind){
       case '穹顶社区':{
-        r(-40,-20,80,22,'#2c3b52')
-        for(let j=0;j<10;j++){const w=40-j*3;r(-w,-20-j*4,w*2,5,j%2?'#88efff':'#ccf8ff')}
-        for(let x=-26;x<=20;x+=12){r(x,-22,8,14,'#e3f6ff');r(x+2,-19,4,6,'#59d478')}
-        r(-36,-10,72,3,'#78ecff')
+        r(-34,-20,68,22,'#2c3b52')
+        for(let j=0;j<9;j++){const w=34-j*3;r(-w,-20-j*4,w*2,5,j%2?'#88efff':'#ccf8ff')}
+        for(let x=-22;x<=16;x+=12){r(x,-22,8,14,'#e3f6ff');r(x+2,-19,4,6,'#59d478')}
+        r(-30,-10,60,3,'#78ecff')
         return true
       }
       case '轨道发射港':{
-        r(-40,-16,80,18,'#2c3b52');r(-38,-15,76,15,'#5e768f')
-        for(let y=16;y<76;y+=10)r(-26,-y,10,8,'#8da6bf')
-        r(-4,-74,16,60,'#eff8ff');r(0,-86,8,14,'#78ecff');r(-10,-26,6,14,'#d9543f');r(12,-26,6,14,'#d9543f')
-        r(-2,-14,12,6,'#ffae42')
+        r(-34,-16,68,18,'#2c3b52');r(-32,-15,64,15,'#5e768f')
+        for(let y=16;y<72;y+=10)r(-22,-y,9,8,'#8da6bf')
+        const lift=Math.round(Math.sin(t/700)*2)
+        r(-4,-72+lift,14,58,'#eff8ff');r(0,-84+lift,6,14,'#78ecff');r(-9,-26+lift,5,14,'#d9543f');r(10,-26+lift,5,14,'#d9543f')
+        r(-2,-14,10,6,t%800<400?'#ffae42':'#78ecff')
         return true
       }
       case '轨道船坞':{
-        r(-42,-18,84,20,'#2c3b52');r(-40,-44,8,44,'#6d88a3');r(32,-44,8,44,'#6d88a3')
-        r(-40,-48,80,6,'#8fb3cf')
-        r(-26,-32,52,14,'#e6f4ff');r(-32,-28,10,6,'#78ecff');r(22,-28,10,6,'#ff82ef')
+        r(-36,-18,72,20,'#2c3b52');r(-34,-44,7,44,'#6d88a3');r(27,-44,7,44,'#6d88a3')
+        r(-34,-48,68,6,'#8fb3cf')
+        r(-22,-32,44,14,'#e6f4ff');r(-28,-28,9,6,'#78ecff');r(19,-28,9,6,'#ff82ef')
         return true
       }
       case '反物质能源核':{
@@ -673,13 +674,47 @@ function institution(ctx:CanvasRenderingContext2D|undefined,f:Front,p:number,wid
   ctx.fillText(campus?'学 校':f.kind,X(p),Y(p)-11+y+5)
   ctx.restore()
 }
-export function hitsBuilding(site:{p:number;level:number;kind:string},wide:boolean,x:number,y:number){
+function townFront(f:Front,era:number,running:boolean){
+  const {r,kind,night,t}=f
+  if(era<3||!['船坞','磨坊','装配厂','木工坊','机械厂','重工冶炼厂','冶炼厂'].includes(kind))return building(f)
+  if(kind==='磨坊'){
+    // A powered grain mill has silos, an elevator and a sawtooth roof instead of a waterwheel.
+    r(-30,-60,11,44,ink);r(-28,-58,7,42,'#894936')
+    for(const y of [-57,-49])r(-28,y,7,3,'#dfbda2')
+    for(const x of [5,18]){
+      r(x,-46,13,47,ink);r(x+1,-45,11,43,'#9ba3a3');r(x+3,-45,3,43,'#dce0cd')
+      r(x+2,-49,9,3,ink);r(x+4,-51,5,3,ink)
+      for(const y of [-41,-30])r(x,y,13,2,'#596473')
+    }
+    r(-33,-30,40,32,ink);r(-31,-28,36,28,'#a6513c')
+    for(const x of [-32,-13]){
+      for(let j=0;j<5;j++)r(x+j*3,-32-j*2,18-j*3,3+j*2,'#434654')
+      r(x+10,-36,6,5,'#a4c8ce')
+      for(let k=0;k<3;k++)r(x+2+k*5,-25,4,7,night&&running?'#ffe493':'#7394a0')
+    }
+    r(-23,-14,17,16,ink);r(-21,-12,13,12,'#634133')
+    for(const y of [-10,-6])r(-21,y,13,1,'#c78348')
+    if(running)for(let j=0;j<3;j++){
+      const d=(t/120+j*6)%18
+      r(-28+d*.36,-63-d,5+d*.3,5,'#958c8588')
+    }
+  }else building({...f,t:running?t:0})
+  // Drive wheel and status light share the same geometry for painting and picking.
+  r(13,-23,18,24,ink);r(15,-21,14,20,'#52626a')
+  r(17,-18,10,10,'#d89746');r(19,-16,6,6,ink)
+  for(let j=0;j<4;j++){
+    const a=(running?t/350:0)+j*Math.PI/2
+    r(21+Math.round(Math.cos(a)*5),-14+Math.round(Math.sin(a)*5),2,2,cream)
+  }
+  r(19,-6,6,3,running?'#92e9ac':'#a24c3f')
+}
+export function hitsBuilding(site:{p:number;level:number;kind:string},wide:boolean,x:number,y:number,era=0){
   const {kind,p,level}=site
   let hit=false
   const r:Brush=(u,v,w,h)=>{if(x>=u&&x<u+w&&y>=v&&y<v+h)hit=true}
   const front={r,kind,level,t:0,night:false,variant:Math.floor(noise(p,19)*16)}
   if(kind==='学校'||kind.endsWith('公司'))institution(undefined,front,p,wide)
-  else building(front)
+  else townFront(front,era,false)
   return hit
 }
 function scaffold(r:Brush,h:number,progress:number){
@@ -705,7 +740,7 @@ function drawTownRuin(r:Brush,x:number,y:number,hp:number,t:number){
   r(x-15,y-41,Math.max(2,Math.round(30*hp/100)),2,hp>50?'#e6b34a':'#d9534f')
   r(x-9,y-16,3,9,'#2b1f1c99');r(x+6,y-20,2,8,'#2b1f1c99')
 }
-export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRenderingContext2D;night:boolean;t:number;region?:Region;hour?:number;festival?:boolean;dry?:boolean}){
+export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRenderingContext2D;night:boolean;t:number;era?:number;region?:Region;hour?:number;festival?:boolean;dry?:boolean}){
   const {ctx,region}=view
   const active=cityLots(plan,city).filter(lot=>!lot.removed)
   if(city.site===city.levels.length){
@@ -718,11 +753,14 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     const draw:Brush=(u,v,w,h,c)=>r(x+u,y+v,w,h,c)
     const variant=Math.floor(noise(p,19)*16)
     const closed=!!region&&index<plan.parcels.length&&index>=city.levels.length-region.vacant&&level>0
-    const night=view.night&&!closed&&region?.upkeep?.power!==false
+    const powered=!closed&&region?.upkeep?.power!==false
+    const night=view.night&&powered
     const t=closed||kind==='装配厂'&&region?.order!==3?0:view.t
+    const industrial=(view.era??0)>=3
+    const running=powered&&!!region?.companies[1]?.staff&&!region.companies[1].closed
     const front={r:draw,kind,level,variant,night,t}
     if(level&&(kind==='学校'||kind.endsWith('公司')))institution(ctx,front,p,!!wide)
-    else if(level)building(front)
+    else if(level)townFront(front,view.era??0,running)
     if(hp<100&&level>0)drawTownRuin(r,x,y+11,hp,view.t)
     if(closed){overgrown(r,p,region!.green);continue}
     if(level&&kind==='民居'&&view.hour!==undefined){
@@ -740,7 +778,12 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     }
     if(city.site===index)scaffold(draw,30+level*17,city.progress)
     if(wide)continue
-    if(variant%3===0){
+    if(industrial&&level&&variant%3===0){
+      draw(-32,-32,3,37,'#343a40');draw(-34,-31,12,2,'#414951')
+      draw(-24,-30,2,5,ink);draw(-28,-26,9,8,ink)
+      draw(-27,-25,7,6,night?'#ffdf89':'#899ca0')
+      if(night)draw(-31,-16,15,19,'#ffcd5928')
+    }else if(variant%3===0){
       draw(-30,-17,2,22,ink);draw(-32,-21,6,7,ink);draw(-31,-20,4,5,night?'#ffde72':cream)
     }else if(variant%3===1){
       draw(-30,-16,4,20,'#83513c');draw(-36,-24,16,14,'#27634f')

@@ -1,4 +1,5 @@
 import type {World,Wish} from './companionWorld'
+import {conflictsWithSites,offsets,reservedSites} from './worldTown'
 import {civilization,districtTown,openLand,projectSite} from './worldCivilization'
 import {cols,connected,distance,fields,passable,regionOf,regions,rows,sites,stopAt,terrain,tile,wet,xOf,yOf} from './worldMap'
 import {crops,unlocked,workIndex,works} from './worldRegions'
@@ -415,7 +416,7 @@ export function demolishedPetLandmarks(w:Pick<World,'seed'|'home'|'built'|'landm
   return list
 }
 
-export function isFreeLand(w:World,p:number,net=civilization(w.seed)):boolean{
+export function isFreeLand(w:World,p:number,net=civilization(w.seed),sites=reservedSites(w.society,w)):boolean{
   const x=xOf(p),y=yOf(p)
   if(x<4||x>=cols-4||y<4||y>=rows-4)return false
   if(!unlocked(regionOf(p),w.built))return false
@@ -424,19 +425,27 @@ export function isFreeLand(w:World,p:number,net=civilization(w.seed)):boolean{
   if(p===w.home||fields.includes(p))return false
   if(net.layout.land.has(p))return false
   if(w.customPlots?.some(b=>b.p===p))return false
-  if(w.customBuilds?.some(b=>Math.abs(xOf(b.p)-x)<=2&&Math.abs(yOf(b.p)-y)<=2))return false
+  if(conflictsWithSites(p,sites))return false
   return true
 }
 
+export function canPlaceBuilding(w:World,p:number,net=civilization(w.seed),sites=reservedSites(w.society,w)){
+  if(!isFreeLand(w,p,net,sites)||net.layout.districts.some(plan=>plan.arable.has(p)))return false
+  return offsets.every(d=>{
+    const q=p+d
+    return !net.layout.land.has(q)&&!net.layout.districts.some(plan=>plan.arable.has(q))&&
+      !fields.includes(q)&&openLand(w.seed,q)&&!wet(terrain(w.seed,q))&&passable(terrain(w.seed,q),w.built)
+  })
+}
 export function findOpenFarmTile(w:World,anchor=w.home):number|undefined{
-  const ax=xOf(anchor),ay=yOf(anchor),net=civilization(w.seed)
+  const ax=xOf(anchor),ay=yOf(anchor),net=civilization(w.seed),reserved=reservedSites(w.society,w)
   for(let r=3;r<=26;r++){
     for(let dx=-r;dx<=r;dx++){
       for(const dy of [-r,r]){
         const x=ax+dx,y=ay+dy
         if(x<4||x>=cols-4||y<4||y>=rows-4)continue
         const p=tile(x,y)
-        if(terrain(w.seed,p)==='grass'&&isFreeLand(w,p,net)&&connected(p,p+1))return p
+        if(terrain(w.seed,p)==='grass'&&isFreeLand(w,p,net,reserved)&&connected(p,p+1))return p
       }
     }
     for(let dy=-r+1;dy<r;dy++){
@@ -444,7 +453,7 @@ export function findOpenFarmTile(w:World,anchor=w.home):number|undefined{
         const x=ax+dx,y=ay+dy
         if(x<4||x>=cols-4||y<4||y>=rows-4)continue
         const p=tile(x,y)
-        if(terrain(w.seed,p)==='grass'&&isFreeLand(w,p,net)&&connected(p,p+1))return p
+        if(terrain(w.seed,p)==='grass'&&isFreeLand(w,p,net,reserved)&&connected(p,p+1))return p
       }
     }
   }
@@ -452,15 +461,14 @@ export function findOpenFarmTile(w:World,anchor=w.home):number|undefined{
 }
 
 export function findOpenBuildTile(w:World,anchor:number):number|undefined{
-  const ax=xOf(anchor),ay=yOf(anchor),net=civilization(w.seed)
-  for(let r=4;r<=28;r+=2){
-    for(let dx=-r;dx<=r;dx+=2){
-      for(const dy of [-r,r]){
-        const x=ax+dx,y=ay+dy
-        if(x<6||x>=cols-6||y<6||y>=rows-6)continue
-        const p=tile(x,y)
-        if(isFreeLand(w,p,net)&&connected(p,p+1)&&connected(p,p+cols))return p
-      }
+  const ax=xOf(anchor),ay=yOf(anchor),net=civilization(w.seed),reserved=reservedSites(w.society,w)
+  // Scan all four edges, including odd coordinates. Sparse sampling skips narrow clearings.
+  for(let r=4;r<=48;r++){
+    for(let edge=0;edge<4;edge++)for(let d=-r;d<r;d++){
+      const x=ax+[d,r,-d,-r][edge],y=ay+[-r,d,r,-d][edge]
+      if(x<6||x>=cols-6||y<6||y>=rows-6)continue
+      const p=tile(x,y)
+      if(canPlaceBuilding(w,p,net,reserved)&&connected(p,p+1)&&connected(p,p+cols))return p
     }
   }
   return undefined
@@ -478,6 +486,7 @@ function nearTerrain(seed:number,p:number,match:(t:ReturnType<typeof terrain>)=>
 
 export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlace|undefined,from:number,kind?:string):number|undefined{
   const net=civilization(w.seed)
+  const reserved=reservedSites(w.society,w)
   const targetRegion=Math.max(0,Math.min(regions.length-1,regionIdx))
   const town=districtTown(net,targetRegion)
   const townIdx=town?net.towns.indexOf(town):-1
@@ -501,7 +510,7 @@ export function findBuildTileForPlace(w:World,regionIdx:number,place:AiBuildPlac
         if(x<6||x>=cols-6||y<6||y>=rows-6)continue
         const p=tile(x,y)
         if(regionOf(p)!==targetRegion)continue
-        if(!isFreeLand(w,p,net)||!connected(p,p+1)||!connected(p,p+cols))continue
+        if(!canPlaceBuilding(w,p,net,reserved)||!connected(p,p+1)||!connected(p,p+cols))continue
         if(w.customBuilds?.some(b=>distance(b.p,p)<Math.max(spacing,minSpacingFor(b.kind))))continue
         if(fallback===undefined)fallback=p
         const fitsPlace=effPlace==='water'?nearTerrain(w.seed,p,t=>wet(t),2)

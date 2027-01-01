@@ -19,7 +19,7 @@ import {known,square} from '../lib/worldKnowledge'
 import WorldEvents from './WorldEvents.vue'
 import WorldGuide from './WorldGuide.vue'
 import {painter,type Camera} from '../lib/worldPaint'
-import {detailZoom,maxZoom,panorama,placeAt,scaleFor,worldHeight,worldPoint,worldWidth,zoomAt} from '../lib/worldCamera'
+import {detailZoom,featureAt,maxZoom,panorama,placeAt,scaleFor,worldHeight,worldPoint,worldWidth,zoomAt,type MapFeature} from '../lib/worldCamera'
 import {cols,fields,plots,regionOf,regions,rows,tile,xOf,yOf} from '../lib/worldMap'
 import {occupiedRoom,roomView,type RoomCamera} from '../lib/worldRooms'
 import {accessReason,spaces} from '../lib/worldPlaces'
@@ -110,7 +110,7 @@ const target=computed(()=>world.value?regionOf(destination(world.value)):0)
 const observation=ref<RoomCamera>()
 const watching=computed(()=>world.value&&observation.value?roomView(world.value,observation.value):undefined)
 const directory=computed(()=>world.value?spaces(world.value):[])
-const hover=shallowRef<Place>(),message=ref('')
+const hover=shallowRef<Place>(),hoverFeature=shallowRef<MapFeature>(),message=ref('')
 function restriction(place:Place){return world.value?accessReason(world.value,place,undefined,true):''}
 function inspect(place:Place,room?:number,keepView=false){
   if(!world.value)return
@@ -129,6 +129,7 @@ function outside(){
   observation.value=undefined
   camera.inside=undefined
   hover.value=undefined
+  hoverFeature.value=undefined
   message.value=''
 }
 const showInterior=ref(false)
@@ -347,6 +348,8 @@ function pick(e:PointerEvent){
 function move(e:PointerEvent){
   if(!drag){
     hover.value=pick(e)
+    hoverFeature.value=!hover.value&&canvas.value&&world.value&&!activeRoom.value&&zoom.value>=detailZoom
+      ?featureAt(world.value,worldPoint(canvas.value,camera,point(e))):undefined
     return
   }
   if(!canvas.value||drag.id!==e.pointerId)return
@@ -376,7 +379,7 @@ function scale(factor:number,e?:WheelEvent){
 }
 function start(e:PointerEvent){
   if(e.button||!e.isPrimary||activeRoom.value)return
-  hover.value=undefined;message.value=''
+  hover.value=undefined;hoverFeature.value=undefined;message.value=''
   canvas.value?.setPointerCapture(e.pointerId)
   drag={x:e.clientX,y:e.clientY,id:e.pointerId,moving:false}
 }
@@ -393,11 +396,13 @@ function finish(e:PointerEvent){
     const b=w.beds[i]
     const pb=petBuilds.value.find(item=>Math.abs(tileX(item.p)-p.x)<18&&Math.abs(tileY(item.p)-p.y)<18)
     const cp=w.customPlots?.find(item=>Math.abs(tileX(item.p)-p.x)<12&&Math.abs(tileY(item.p)-p.y)<12)
+    const feat=featureAt(w,p)
     if(pb)message.value=pb.name+'（'+pb.level+'级 · '+pb.region+'）· '+(pb.hp===0?'已毁废墟':pb.hp<100?'受损 '+pb.hp+'%':'完好')
     else if(cp)message.value='自由农田（'+expansionRegionName(cp.p)+'）· '+(cp.ruined?'已毁坏，待翻整':!cp.planted?'已开垦，待播种':
       crops[cp.kind]+' · '+(customPlotMature(w,cp,farmDuration(w,0))?'已成熟':cp.watered<2?'待浇水':'生长中'))
     else if(b)message.value='田地 '+(i+1)+' · '+(b.untilled?'尚未开垦':!b.planted?'已开垦，待播种':
       crops[b.kind]+' · '+(mature(w,i)?'已成熟':b.watered<2?'待浇水':'生长中'))
+    else if(feat)message.value=feat.label+(feat.detail?' · '+feat.detail:'')
     else if(w.tectonics?.mods.length){
       const hitGeo=w.tectonics.mods.find(m=>Math.abs(tileX(m[0])-p.x)<14&&Math.abs(tileY(m[0])-p.y)<14)
       if(hitGeo)message.value=describeTectonicMod(hitGeo,w.society.day)
@@ -474,8 +479,8 @@ onBeforeUnmount(()=>{
 <template>
   <main>
     <section class="map" aria-label="小世界地图">
-      <canvas ref="canvas" :class="{target:!!hover}" @wheel.prevent="scale($event.deltaY>0?1/1.28:1.28,$event)"
-        @pointerdown="start" @pointermove="move" @pointerup="finish" @pointerleave="hover=undefined"
+      <canvas ref="canvas" :class="{target:!!(hover||hoverFeature)}" @wheel.prevent="scale($event.deltaY>0?1/1.28:1.28,$event)"
+        @pointerdown="start" @pointermove="move" @pointerup="finish" @pointerleave="hover=undefined;hoverFeature=undefined"
         @pointercancel="drag=undefined" @lostpointercapture="drag=undefined" aria-label="拖动平移，滚轮缩放，点击建筑旁观内部"></canvas>
       <template v-if="world&&date">
         <header class="plaque">
@@ -490,8 +495,8 @@ onBeforeUnmount(()=>{
         <div class="live"><Eye :size="15"/> {{disconnected?'连接中断':snapshot?.frozen?'已暂停':'旁观中'}}
           <button :aria-label="immersive?'退出全屏':'全屏观看'" @click="expand"><component :is="immersive?Minimize:Maximize" :size="16"/></button>
         </div>
-        <div v-if="scene||message||hover||!follow&&zoom||flightView" class="scene" role="status">
-          {{scene||message||(hover?hover.name+' · '+(restriction(hover)||'点击旁观内部'):(flightView?'热气球考察 · ':'自由镜头 · ')+placeName)}}
+        <div v-if="scene||message||hover||hoverFeature||!follow&&zoom||flightView" class="scene" role="status">
+          {{scene||message||(hover?hover.name+' · '+(restriction(hover)||'点击旁观内部'):hoverFeature?hoverFeature.label+(hoverFeature.detail?' · '+hoverFeature.detail:''):(flightView?'热气球考察 · ':'自由镜头 · ')+placeName)}}
         </div>
         <button class="mini plaque" :class="{compact:!zoom}" aria-label="世界地图" @click="overview=true">
           <canvas ref="mini" width="400" height="272"></canvas>

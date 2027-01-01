@@ -4,9 +4,11 @@ import type {World} from '../lib/companionWorld'
 import {civilization} from '../lib/worldCivilization'
 import {techEras} from '../lib/worldAbyssData'
 import {
-  battleKindNames,chaosDomainNames,civGoodGroups,damageNames,demoStageNames,energySpecMap,fieldUnitNames,
+  battleKindNames,chaosDomainNames,civGoodGroups,damageNames,demoStageNames,domainNames,energySpecMap,fieldUnitNames,
   gangKindNames,orgNames,penaltyNames,penaltyOrder,personalVehicleSpecs,pollutionLevelName,regimeNames,zoneNames,type FieldUnit
 } from '../lib/worldCivData'
+import {cityLots} from '../lib/worldTown'
+import {eraTargetKind,buildingEraOf} from '../lib/worldCivData'
 import {totalWorldPopulation} from '../lib/worldCivSim'
 import {fieldPose} from '../lib/worldField'
 import {boundaryKindNames,tectonicEventNames,tectonicSummary} from '../lib/worldTectonics'
@@ -31,6 +33,21 @@ function unitStatus(u:FieldUnit){
 }
 const selectedTown=ref(0)
 const activeTown=computed(()=>civ.value?.towns[selectedTown.value]??civ.value?.towns[0])
+const industry=computed(()=>{
+  const w=props.world,i=activeTown.value?.town
+  if(i===undefined)return
+  const era=w.abyss?.towns[i]?.techEra??0,city=w.society.counts[i]?.city,r=w.society.civic?.regions[i]
+  if(era<3||!city||!r)return
+  const lots=cityLots(net.value.layout.districts[i],city).filter(b=>b.primary&&!b.removed&&b.hp>0)
+  const pending=lots.filter(b=>eraTargetKind(b.kind,era)).length
+  const modern=lots.filter(b=>buildingEraOf(b.kind)>=3).length
+  const factory=r.companies[1],stock=activeTown.value!.stock
+  const status=factory.closed?'已停业':!factory.staff?'等待工人到岗':r.upkeep?.power===false?'停电':w.society.counts[i].event==='洪水'?'洪水停工':r.wear>=24?'等待检修':factory.staff<3?'人手不足，单批生产':'可安排双批生产'
+  return {era,modern,pending,status,staff:factory.staff,orders:r.orders,
+    materials:era===3?'砖瓦水泥 '+(stock.砖瓦水泥??0)+' / 石材 '+(stock.石材??0):'特种合金 '+(stock.特种合金??0)+' / 钢材 '+(stock.钢材??0)}
+})
+const domainKeys=Object.keys(domainNames) as (keyof typeof domainNames)[]
+const railGaugeNames:Record<string,string>={steam:'蒸汽铁路',electric:'电气化高铁',maglev:'磁悬浮干线'}
 const activeBattles=computed(()=>civ.value?.battles.filter(b=>b.status==='active')??[])
 const visibleGangs=computed(()=>civ.value?.gangs.filter(g=>g.discovered&&g.members>0)??[])
 const totalPop=computed(()=>totalWorldPopulation(props.world))
@@ -82,7 +99,10 @@ function fmtPop(n:number){
         个人载具：<b>{{petVehicle?petVehicle.name:'步行 / 活体坐骑'}}</b>
         <template v-if="petVehicle">（油电 {{civ.pet.vehicleFuel}}% · 运力 {{petVehicle.cargo}}）</template>
       </small>
-      <small>目击实景战役 {{civ.pet.battlesSeen}} 场 · 悬赏 {{civ.pet.bounties}} 次</small>
+      <small>
+        目击实景战役 {{civ.pet.battlesSeen}} 场 · 悬赏 {{civ.pet.bounties}} 次
+        <template v-if="civ.pet.wanted>0"> · <b style="color:#b8382c">通缉度 {{civ.pet.wanted}}{{civ.pet.wanted>=30?'（商行拒售）':''}}</b></template>
+      </small>
     </details>
 
     <details class="card" open>
@@ -155,6 +175,12 @@ function fmtPop(n:number){
           @click="selectedTown=idx"
         >{{net.towns[idx]?.name}} ({{fmtPop(t.demo.total)}})</button>
       </div>
+      <div v-if="industry" class="box">
+        <b>{{techEras[industry.era].name}} · 工厂{{industry.status}}</b>
+        <small>在岗 {{industry.staff}} 人 · 累计完成 {{industry.orders}} 批 · 供电缺口 {{activeTown.powerDeficit}}</small>
+        <small>工业及后续时代建筑 {{industry.modern}} 栋 · 待翻新 {{industry.pending}} 栋</small>
+        <small v-if="industry.pending">每栋需任一种建材 4 份 · {{industry.materials}}</small>
+      </div>
       <div class="box">
         <div class="row">
           <b>人口曲线 · {{demoStageNames[activeTown.demo.stage]}}</b>
@@ -204,8 +230,27 @@ function fmtPop(n:number){
           <template v-if="activeTown.env.aqi>=55"> · 污染已影响居民健康、农牧产出与民意，市政将自动治污</template>
         </small>
       </div>
+      <div v-if="activeTown.domains" class="box">
+        <div class="row">
+          <b>十二维文明实绩 · 综合时代「{{techEras[activeTown.domains.civEra].name}}」</b>
+        </div>
+        <small>
+          {{domainKeys.map(k=>`${domainNames[k]} ${activeTown!.domains![k]}`).join(' · ')}}
+        </small>
+      </div>
+      <div v-if="activeTown.assets" class="box">
+        <b>实体装备资产与施工队列</b>
+        <small>
+          农机 {{activeTown.assets.tractors}} · 机车 {{activeTown.assets.locomotives}} · 货车 {{activeTown.assets.trucks}}
+          · 机床 {{activeTown.assets.machines}} · 机器人 {{activeTown.assets.robots}} · 航天器 {{activeTown.assets.spacecraft}}
+          <template v-if="activeTown.assets.orbitalCollectors"> · 轨道阵列 {{activeTown.assets.orbitalCollectors}}</template>
+        </small>
+        <small v-if="activeTown.queue?.length">
+          在建项目：{{activeTown.queue.map(q=>`${q.kind}(${Math.round(q.progress*100/Math.max(1,q.totalWork))}%)`).join(' · ')}}
+        </small>
+      </div>
       <div class="box">
-        <b>能源设施与城郊农牧工区（发电 {{activeTown.powerGen}} / 需求 {{activeTown.powerDemand}} · 深井惊渊 {{activeTown.deepBreaches}} 次）</b>
+        <b>能源设施与城郊农牧工区（发电 {{activeTown.powerGen}} / 需求 {{activeTown.powerDemand}}<template v-if="activeTown.grid?.storageCap"> · 储能 {{activeTown.grid.storage}}/{{activeTown.grid.storageCap}}</template> · 深井惊渊 {{activeTown.deepBreaches}} 次）</b>
         <div class="inline-links">
           <button v-for="f in townFacs" :key="'f'+f.id" class="chip" @click="emit('look',f.p)">
             {{energySpecMap.get(f.kind)?.name}}({{f.hp}}%) ↗
@@ -224,7 +269,13 @@ function fmtPop(n:number){
     </details>
 
     <details class="card">
-      <summary>跨城电网与油管（{{civ.energyLinks.length}}）· 已探明黑帮据点（{{visibleGangs.length}}）</summary>
+      <summary>跨城铁路（{{civ.railways?.length??0}}）· 电网油管（{{civ.energyLinks.length}}）· 黑帮据点（{{visibleGangs.length}}）</summary>
+      <div v-for="rl in civ.railways??[]" :key="'rl'+rl.link" class="row item">
+        <button class="link" @click="emit('look',net.towns[net.links[rl.link]?.a??0].p)">
+          {{net.towns[net.links[rl.link]?.a??0]?.name}} ↔ {{net.towns[net.links[rl.link]?.b??0]?.name}} · {{railGaugeNames[rl.gauge]??rl.gauge}} ↗
+        </button>
+        <span class="tag">完好 {{rl.hp}}% · 货运 {{rl.freightTotal}}</span>
+      </div>
       <div v-for="e in civ.energyLinks" :key="'el'+e.id" class="row item">
         <button class="link" @click="emit('look',net.towns[e.from].p)">
           {{net.towns[e.from]?.name}} ↔ {{net.towns[e.to]?.name}} · {{e.kind==='power'?'高压电网':'输油管道'}} ↗

@@ -2,11 +2,11 @@ import type {World} from './companionWorld'
 import type {Network} from './worldCivilization'
 import type {Run} from './worldLedger'
 import {terrain,wet,xOf,yOf} from './worldMap'
-import {lineMode,position} from './worldTransit'
+import {lineMode,position,railGaugeOf} from './worldTransit'
 import {X,Y,type Brush} from './worldScenery'
 
 const ink='#302e40',ivory='#fff2cc',gold='#ffbf53',steel='#738595',red='#c44130',blue='#216074',glass='#91d5dc'
-type Vehicle={r:Brush;line:Run;t:number;night:boolean;dy:number;era:number}
+type Vehicle={r:Brush;line:Run;t:number;night:boolean;dy:number;era:number;gauge?:'steam'|'electric'|'maglev'}
 function cabin({r,line,night}:Vehicle,x:number,y:number,n:number){
   for(let i=0;i<n;i++){
     const a=x+9*i
@@ -20,14 +20,36 @@ function parcel(r:Brush,x:number,y:number,mail:boolean){
   r(x+5,y+1,2,8,mail?red:gold);r(x+1,y+4,10,2,mail?red:gold)
 }
 function roadVehicle(v:Vehicle,rail:boolean,trailer:boolean){
-  const {r,line,dy,era}=v
+  const {r,line,dy,era,t,gauge}=v
   if(era<=2&&!rail){
     r(-18,-18,32,16,ink);r(-16,-16,28,12,'#c79d65');r(-14,-21,24,6,ivory)
     r(-13,-2,6,6,ink);r(5,-2,6,6,ink)
     if(!trailer){r(15,-12,9,9,'#8d5b37');r(21,-15,4,5,'#6a4227')}
     return
   }
-  if(era>=5){
+  // Authentic Era 3 Steam Locomotive with smokestack, brass dome, cowcatcher & animated coal puffs!
+  if(rail&&(gauge==='steam'||(!gauge&&era===3))){
+    if(!trailer){
+      r(-22,-18,44,18,ink);r(-20,-16,38,14,'#2d333b');r(-18,-26,14,12,ink);r(-16,-24,10,9,'#7c352c')
+      r(-14,-22,6,5,v.night?'#ffcf68':glass)
+      r(-2,-21,18,12,'#3c434d');r(3,-25,6,5,gold) // brass steam dome
+      r(12,-32,6,14,ink);r(13,-31,4,12,'#262b33') // smokestack
+      r(18,-8,6,7,red) // red cowcatcher
+      for(const x of [-15,-4,7,14]){r(x,-3,7,7,ink);r(x+2,-1,3,3,red)}
+      if(t){
+        for(let j=0;j<3;j++){
+          const s=(t/95+j*7)%20
+          r(11-s*0.4,-35-s*0.7,6+j*2,5,'#8e8c9488')
+        }
+      }
+    }else{
+      r(-20,-19,40,19,ink);r(-18,-17,36,15,'#8c5438');r(-18,-21,36,4,'#4f3428')
+      for(const x of [-14,8]){r(x,-3,6,6,ink);r(x+2,-1,2,2,steel)}
+      if(line.contract)for(const x of [-14,-2,10])parcel(r,x,-15,false)
+    }
+    return
+  }
+  if(era>=5||gauge==='maglev'){
     const body=rail?'#e6f5ff':'#d4ebf7',trim=era===6?'#ff75f5':'#68ebff'
     r(-22,-18,44,16,ink);r(-20,-16,40,12,body);r(-18,-12,36,4,'#7ddcf0');r(-18,-3,36,2,trim)
     return
@@ -121,20 +143,24 @@ export function fleet(r:Brush,w:World,map:Network,view:{t:number;night:boolean;v
   for(const line of w.society.civic!.lines){
     if(line.foot)continue
     const era=Math.max(w.abyss?.towns[line.from]?.techEra??0,w.abyss?.towns[line.to]?.techEra??0)
+    const gauge=line.mode===2?railGaugeOf(w,line.link):undefined
     for(const gap of line.mode===2?[4,2,0]:[0]){
       const {p,q,fraction,dx,dy,progress}=position(w,map,line,gap)
       if(!visible(p)||gap&&!progress)continue
       const x=X(p)+(X(q)-X(p))*fraction,y=Y(p)+(Y(q)-Y(p))*fraction
       const local:Brush=(u,v,a,b,c)=>r(x+(dx<0?-u-a:u),y+v,a,b,c)
-      model({r:local,line,dy,t:line.held||w.time<line.depart?0:t,night,era},gap>0)
+      model({r:local,line,dy,t:line.held||w.time<line.depart?0:t,night,era,gauge},gap>0)
     }
   }
 }
 export function infrastructure(r:Brush,w:World,map:Network,visible:(p:number)=>boolean){
   const b=w.society.civic!
-  for(const index of b.roads){
+  const indices=new Set<number>(b.roads)
+  for(const rl of w.civ?.railways??[])if(rl.builtPct>=100&&rl.hp>0)indices.add(rl.link)
+  for(const index of indices){
     const path=w.events?.routes[index]??map.links[index].route
-    const rail=lineMode(map,w.society,index)===2
+    const rail=lineMode(map,w.society,index,w.civ)===2
+    const gauge=rail?railGaugeOf(w,index):undefined
     for(const [i,p] of path.entries()){
       if(!visible(p))continue
       const x=X(p),y=Y(p),prev=path[i-1]??p,next=path[i+1]??p
@@ -146,9 +172,16 @@ export function infrastructure(r:Brush,w:World,map:Network,visible:(p:number)=>b
         for(const j of [-13,10]){draw(-12,j,24,2,gold);draw(-11,j-2,4,6,ink)}
       }
       if(rail){
-        for(let j=-12;j<12;j+=6)draw(j,-9,3,18,'#654b43')
-        for(const a of [-6,5]){draw(-12,a,24,3,ink);draw(-12,a,24,1,'#cad6d5')}
-        if(horizontal&&yOf(next)!==yOf(prev))for(const a of [-6,5])r(x+a,y-10,2,20,steel)
+        if(gauge==='maglev'){
+          draw(-12,-8,24,16,'#354457')
+          for(const a of [-5,4])draw(-12,a,24,2,'#68ebff')
+        }else{
+          const sleeper=gauge==='electric'?'#8a9299':'#654b43'
+          for(let j=-12;j<12;j+=6)draw(j,-9,3,18,sleeper)
+          for(const a of [-6,5]){draw(-12,a,24,3,ink);draw(-12,a,24,1,'#cad6d5')}
+          if(gauge==='electric'&&i%6===0){r(x-1,y-20,2,14,steel);r(x-6,y-19,12,2,steel)}
+          if(horizontal&&yOf(next)!==yOf(prev))for(const a of [-6,5])r(x+a,y-10,2,20,steel)
+        }
       }else if(i%2===0)draw(-6,-1,12,2,ivory)
     }
   }

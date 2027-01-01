@@ -17,6 +17,7 @@ import {experience} from './worldCommunity'
 import {discovery} from './worldTrades'
 import {finishSite,service} from './worldTown'
 import {hatchChick,livestockCapacity,isAdultLivestock} from './worldAnimals'
+import {tectonicBlocked} from './worldTectonics'
 import {evolveScars,healRoadCrater,plantRegrowthSaplings,recordDisasterScar} from './worldTerrain'
 
 function nextHour(at:number){
@@ -50,6 +51,15 @@ function enqueue(w:World,c:Candidate,parent?:Incident){
   b.cool[key]=end+rule.cooldown*hourMs
   stage(w,e,0,start)
 }
+export function enqueueRoadClosure(w:World,town:number,p:number,link:number,detail:string,book=w.events){
+  if(!book||book.active.some(a=>a.kind==='closure'&&a.link===link))return false
+  const prev=w.events
+  if(!prev)w.events=book
+  const before=book.active.length
+  enqueue(w,{kind:'closure',town,p,link,detail})
+  if(!prev)w.events=prev
+  return book.active.length>before
+}
 function washedRoad(w:World,e:Incident){
   const map=civilization(w.seed),b=w.events!
   if(e.p===marin)return
@@ -69,7 +79,7 @@ function reroute(w:World,road:Incident){
   const map=civilization(w.seed),b=w.events!,i=road.link
   const old=b.routes[i]??map.links[i].route,j=old.indexOf(road.p)
   if(j<2||j>=old.length-2)return false
-  const detour=path(w.seed,old[j-2],old[j+2],[],p=>!blocked(b,p)&&
+  const detour=path(w.seed,old[j-2],old[j+2],[],p=>!blocked(b,p)&&!tectonicBlocked(w,p)&&
     map.layout.land.get(p)?.street!==false&&openLand(w.seed,p))
   if(!detour.length||detour.length>20)return false
   const route=old.slice(0,j-2).concat(detour,old.slice(j+3))
@@ -317,10 +327,13 @@ function recover(w:World){
   const b=w.events!
   const living=new Set(w.society.registry!.rows.filter(r=>r[5]>=0).map(r=>r[0]))
   b.bonds=b.bonds.filter(([a,c])=>living.has(a)&&living.has(c))
+  const rainy=[1,5].includes(calendar(w).sky)
   b.habitat=b.habitat.map((loss,i)=>{
+    if(!loss)return 0
     const succession=b.active.some(e=>e.kind==='regrowth'&&eventRegion(e.p)===i)
-    const healing=Number(w.society.day%(succession?7:14)===0)
-    return Math.max(0,loss-healing)
+    const base=succession?2:(w.society.day%2===0?1:0)
+    const bonus=rainy&&w.society.day%3===0?1:0
+    return Math.max(0,loss-base-bonus)
   })
   for(const k of Object.keys(b.cool))if(b.cool[k]<=w.time)delete b.cool[k]
 }
@@ -338,6 +351,21 @@ function hourly(w:World,personal:boolean){
   if(hour===0){
     recover(w)
     evolveScars(w)
+    // Major recent tectonic quakes/eruptions/tsunamis can trigger repairable road closures.
+    const recentQuake=w.tectonics?.logs.find(l=>w.society.day-l.day<=1&&l.magnitude>=6.8)
+    if(recentQuake){
+      const map=civilization(w.seed)
+      const linkIdx=map.links.findIndex((l,i)=>!l.sea&&l.route.length>6&&
+        !b.active.some(a=>a.kind==='closure'&&a.link===i)&&
+        distance(map.towns[l.a].p,recentQuake.p)<95)
+      if(linkIdx>=0){
+        const l=map.links[linkIdx],cutP=l.route[Math.floor(l.route.length/2)]
+        const town=w.society.counts[l.a].people?l.a:l.b
+        if(w.society.counts[town].people){
+          enqueueRoadClosure(w,town,cutP,linkIdx,map.towns[l.a].name+'至'+map.towns[l.b].name)
+        }
+      }
+    }
     for(const e of b.active.slice())if(e.kind==='regrowth'&&!b.habitat[eventRegion(e.p)])close(w,e,false)
   }
   if(w.society.civic){
