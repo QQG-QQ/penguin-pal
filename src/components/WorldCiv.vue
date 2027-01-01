@@ -221,7 +221,7 @@ function fmtPop(n:number){
           <small>承载 {{fmtPop(activeTown.demo.capacity)}}</small>
         </div>
         <small>
-          人口 {{fmtPop(activeTown.demo.total)}}（幼 {{fmtPop(activeTown.demo.young)}} / 青壮 {{fmtPop(activeTown.demo.adult)}} / 老 {{fmtPop(activeTown.demo.elder)}}）
+          城镇人口 {{fmtPop(activeTown.demo.total)}}（含具名居民 {{world.society.counts[activeTown.town]?.people??0}} 人 · 幼 {{fmtPop(activeTown.demo.young)}} / 青壮 {{fmtPop(activeTown.demo.adult)}} / 老 {{fmtPop(activeTown.demo.elder)}}）
           <template v-if="activeTown.demo.displaced"> · 城外避难 {{fmtPop(activeTown.demo.displaced)}} 人</template>
         </small>
         <small>

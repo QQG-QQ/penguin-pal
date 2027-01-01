@@ -415,7 +415,18 @@ function stepDemographics(map:Network,s:Society,abyss:AbyssState|undefined,civ:C
 
   // Annual rates, sampled once per day. Individual births are counted separately.
   const represented=s.registry?Math.max(0,d.total-c.people):d.total
-  const births=Math.min(Math.max(0,d.capacity-d.total),Math.floor(represented*birthPermille/365000+rng(map.seed+7,i,civ.day)))
+  let births=Math.min(Math.max(0,d.capacity-d.total),Math.floor(represented*birthPermille/365000+rng(map.seed+7,i,civ.day)))
+  // Monthly natural urban demographic expansion toward built housing capacity when food, peace, and carrying room allow.
+  // Counted strictly in d.births so d.total === init + births - deaths - settlers and age cohorts always conserve!
+  if(monthly&&c.people>0&&d.capacity>d.total+20&&foodRatio>=0.85&&shortage===0&&!td?.underSiege&&!td?.fallen){
+    const room=d.capacity-d.total
+    const foodCap=Math.max(4,Math.floor(((tc.stock.粮食??0)+(tc.stock.耐储食品??0)*2+tc.foodOutput)*0.6))
+    const basePop=Math.max(d.total,c.people*2)
+    const pullRate=birthPermille/10000+(d.total<d.capacity*0.7?0.025+era*0.008:0.005)
+    const housingPull=Math.round(Math.sqrt(room)*(0.22+era*0.06))
+    const urbanGrowth=Math.min(room,foodCap,Math.max(8,Math.round(basePop*0.12)+housingPull),Math.max(2,Math.round(basePop*pullRate)+housingPull))
+    births=Math.min(room,births+urbanGrowth)
+  }
   let deaths=Math.floor(represented*deathPermille/365000+rng(map.seed+19,i,civ.day))
   if(td?.fallen)deaths+=Math.max(1,Math.floor(d.total*0.015))
   deaths=Math.min(deaths,Math.max(0,d.total+births-c.people))

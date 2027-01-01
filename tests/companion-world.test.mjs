@@ -6350,3 +6350,36 @@ test('经济专项审查回归：E01权威国库联动/E02重整对手分录/E03
     assert.match(diag.budgetBlocker,/银行停业/,'E11: 必须向界面准确报告国库不足且银行停业的真实立项阻塞原因')
   }
 })
+
+test('人口与地底怪物繁衍节奏回归：丰裕工业城宏观人口向住宅承载力自然增长且严格守恒、地底族群数年内自然扩增并破土涌现',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],abyssMod=deps['./worldAbyss'],civSave=deps['./worldCivSave']
+  const w=createWorld(42,now,mind),s=w.society,c=w.civ,t0=c.towns[0]
+  // 1. 工业时代高承载、粮食充裕的和平城镇：月度人口应稳步增长超过微观户籍基数，且出生/死亡/年龄结构严格守恒
+  w.abyss.towns[0].techEra=3;w.abyss.towns[0].techPeak=3
+  s.counts[0].city.extra=[...(s.counts[0].city.extra??[]),...Array.from({length:12},(_,k)=>({p:net.towns[0].p+20+k,kind:'红砖公寓',level:3}))]
+  t0.stock.粮食=400;t0.stock.耐储食品=120;t0.stock.水=300;t0.foodOutput=60
+  const initPop=t0.demo.total,initBirths=t0.demo.births,initDeaths=t0.demo.deaths
+  for(let m=1;m<=12;m++){
+    s.day+=30;s.civic.day=s.day;c.day=s.day
+    auditCiv.stepDemographics(net,s,w.abyss,c,t0,0,true)
+    t0.stock.粮食=Math.max(t0.stock.粮食,300);t0.stock.水=Math.max(t0.stock.水,200)
+  }
+  assert.ok(t0.demo.total>initPop+40,`丰裕高承载工业城 12 个月后宏观人口应明显增长，原=${initPop} 现=${t0.demo.total}`)
+  assert.equal(t0.demo.total,initPop+(t0.demo.births-initBirths)-(t0.demo.deaths-initDeaths),'宏观人口增长必须严格计入 births 保持守恒')
+  assert.equal(t0.demo.young+t0.demo.adult+t0.demo.elder,t0.demo.total,'幼/青壮/老年人口之和必须严格等于总人口')
+
+  // 2. 地底怪物在自然演化下（3 年）应稳定扩增种群并自然掘进突破浅层/地表，且不突破生态容量上限
+  const wa=createWorld(42,now,mind)
+  const initMonsters=wa.abyss.totalMonsters
+  let peakMonsters=initMonsters,sawSurface=false
+  for(let d=1;d<=3*365;d++){
+    wa.society.day++;wa.society.civic.day=wa.society.day
+    abyssMod.abyssDay(net,wa.society,wa.home,wa.abyss,undefined,wa)
+    if(wa.abyss.totalMonsters>peakMonsters)peakMonsters=wa.abyss.totalMonsters
+    if(wa.abyss.surfaceNests>0)sawSurface=true
+  }
+  assert.ok(peakMonsters>=initMonsters*5,`地底怪物 3 年内峰值种群应显著增长（初始 ${initMonsters}，峰值 ${peakMonsters}）`)
+  assert.ok(sawSurface,'地底怪物在数年自然演化中应能掘进破土形成地表巢穴')
+  assert.ok(wa.abyss.surfaceNests<=12&&wa.abyss.sites.length<=48&&wa.abyss.groups.length<=64,'怪物扩张仍须严格受地表巢穴与洞穴生态容量上限约束')
+  assert.equal(civSave.validCiv(w),true)
+})

@@ -267,8 +267,8 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
   for(const g of a.groups)sitePop.set(g.siteId,(sitePop.get(g.siteId)??0)+g.pop)
 
   for(const site of a.sites){
-    const regen=site.habitat==='volcanic'?5:site.habitat==='subriver'?7:site.habitat==='ruin'?4:6
-    site.resources=clamp(site.resources+regen-Math.floor((sitePop.get(site.id)??0)*0.07),0,240+site.depth*40)
+    const regen=site.habitat==='volcanic'?7:site.habitat==='subriver'?9:site.habitat==='ruin'?6:8
+    site.resources=clamp(site.resources+regen-Math.floor((sitePop.get(site.id)??0)*0.07),0,260+site.depth*45)
     if(site.spore>25){
       for(const lid of site.links){
         const nb=siteMap.get(lid)
@@ -324,7 +324,7 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
     const decay=1/Math.max(90,spec.lifespan)
     const starve=g.hunger>75?0.045:g.hunger>50?0.015:0
     const crowdDeath=crowding>1.05?Math.min(0.14,(crowding-1.0)*0.09):0
-    const naturalGrowth=tempFit&&crowding<1.0&&g.hunger<45?spec.breedRate*0.24*(1-crowding*0.75)*(1+site.spore*0.003*(g.clade==='fungal'?2:0)):0
+    const naturalGrowth=tempFit&&crowding<1.0&&g.hunger<48?spec.breedRate*0.42*(1-crowding*0.65)*(1+site.spore*0.004*(g.clade==='fungal'?2:0)):0
     const netRate=naturalGrowth-decay-starve-crowdDeath
     const exact=g.pop*netRate
     const delta=Math.trunc(exact)
@@ -342,9 +342,10 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
       continue
     }
 
-    if((crowding>0.72||g.hunger>45)&&g.pop>=12&&rng(seed,g.id,day+13)<0.045){
+    if((crowding>0.52||g.hunger>38)&&g.pop>=10&&rng(seed,g.id,day+13)<0.085){
       const linked=site.links.map(id=>siteMap.get(id)).filter((s):s is UndergroundSite=>!!s)
-      const room=linked.find(s=>(sitePop.get(s.id)??0)<s.capacity*0.75&&s.resources>25)
+      const preferDigUp=site.depth>=1&&crowding>0.58&&rng(seed,g.id,day+15)<0.48
+      const room=preferDigUp?undefined:linked.find(s=>(sitePop.get(s.id)??0)<s.capacity*0.75&&s.resources>25)
       if(room){
         const moved=Math.max(2,Math.floor(g.pop*0.35))
         g.pop-=moved
@@ -378,7 +379,7 @@ function stepUnderground(a:AbyssState,seed:number,map:Network){
           if(wet(ground)||!passable(ground,[])||map.layout.land.has(nextP))continue
         }
         const area=regionOf(nextP)
-        const newDepth=toSurface?0:clamp(site.depth+(rng(seed,g.id,day+23)<0.72?-1:1),1,5)
+        const newDepth=toSurface?0:clamp(site.depth+(rng(seed,g.id,day+23)<0.82?-1:1),1,5)
         const existingNear=a.sites.find(s=>s.id!==site.id&&s.surface===toSurface&&Math.abs(s.depth-newDepth)<=1&&distance(s.p,nextP)<=24)
         const surfaceCount=a.sites.filter(s=>s.surface).length
         const canDigNew=a.sites.length<maxAbyssSites&&a.groups.length<maxAbyssGroups&&(!toSurface||surfaceCount<maxSurfaceNests)
