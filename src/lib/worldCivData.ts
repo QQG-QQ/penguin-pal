@@ -1,4 +1,5 @@
 import type {MonsterMaterial,TechEra} from './worldAbyssData'
+import type {TownEconomyState} from './worldEconomy'
 
 export type CivGoodGroup='energy'|'mineral'|'agro'|'processed'|'industrial'|'abyss'
 
@@ -201,6 +202,10 @@ export function eraTargetKind(kind:string,era:TechEra):string|undefined{
     return undefined
   }
   return undefined
+}
+
+export function isUpgradeableBuilding(kind:string):boolean{
+  return renovationLadders.some(ladder=>ladder.includes(kind))
 }
 
 export function renovationCostForEra(targetEra:TechEra):{primary:Partial<Record<string,number>>;fallback:Partial<Record<string,number>>;cash:number}{
@@ -505,6 +510,24 @@ export interface TownAssets {
   orbitalCollectors:number
 }
 
+export interface TownAssetOps {
+  brokenTractors:number
+  brokenLocomotives:number
+  brokenTrucks:number
+  brokenMachines:number
+  brokenRobots:number
+  brokenSpacecraft:number
+  activeTractors:number
+  activeLocomotives:number
+  activeTrucks:number
+  activeMachines:number
+  activeRobots:number
+  activeSpacecraft:number
+  drivers:number
+  agroCrew:number
+  techCrew:number
+}
+
 export type BuildProjectCategory='facility'|'zone'|'zone_upgrade'|'rail'
 export interface BuildProject {
   id:number
@@ -515,6 +538,17 @@ export interface BuildProject {
   progress:number
   totalWork:number
   targetId?:number
+  paidCost?:Partial<Record<string,number>>
+  paidCash?:number
+  paidYuan?:number
+  paidPayer?:string
+  paidShares?:Record<string,number>
+}
+
+export interface PendingRefund {
+  payer:string
+  from:string
+  amount:number
 }
 
 export interface TownPowerGrid {
@@ -543,8 +577,11 @@ export interface TownCivState {
   env?:EnvPollution
   domains?:TownDomains
   assets?:TownAssets
+  assetOps?:TownAssetOps
   queue?:BuildProject[]
+  pendingRefunds?:PendingRefund[]
   grid?:TownPowerGrid
+  econ?:TownEconomyState
   renovationDue:number
   powerGen:number
   powerDemand:number
@@ -645,4 +682,5 @@ export interface CivState {
   chaos?:ChaosState
   relations?:Record<string,TownRelation>
   railways?:RailLine[]
+  econVersion?:1
 }

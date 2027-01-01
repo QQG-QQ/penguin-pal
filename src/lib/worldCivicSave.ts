@@ -89,6 +89,16 @@ function transit(b:Civic,w:World,map:Network){
     if(l.foot!==undefined&&(l.foot!==true||l.mode!==0||edge.sea||w.job.ride===l.id||l.letters||l.contract!==undefined))return false
     if(l.fresh!==undefined&&(!l.cargo.果蔬||!numbers(l.fresh,2)||l.fresh.length!==2||
       l.fresh[0]>=15||l.fresh[1]>=b.regions.length))return false
+    let bulkLoad=0
+    if(l.bulk!==undefined){
+      const allowed=new Set(['煤炭','铁矿','原油','钢材','砖瓦水泥','化肥','机械零件','电子芯片'])
+      if(l.foot||(l.mode!==2&&l.mode!==0)||!dict(l.bulk,8))return false
+      for(const [k,v] of Object.entries(l.bulk)){
+        if(v===undefined||!allowed.has(k)||!int(v)||v<1||v>64)return false
+        bulkLoad+=v
+      }
+      if(bulkLoad<1||bulkLoad>32)return false
+    }
     if(!(edge.a===l.from&&edge.b===l.to||edge.b===l.from&&edge.a===l.to)||l.duration<=0||l.elapsed>l.duration||
       ![l.id,l.depart,l.duration,l.elapsed,l.delay,l.letters].every(int)||typeof l.held!=='boolean'||!list(l.mail,4)||!l.mail.every(r=>mail(r,l.from,l.to))||
       l.seats!==modes[l.mode].seats||l.capacity!==modes[l.mode].capacity||!numbers(l.riders,l.seats))return false
@@ -99,7 +109,7 @@ function transit(b:Civic,w:World,map:Network){
     if(!tickets(b,l,map))return false
     const seats=passengers(l)
     if(l.withdrawing!==undefined&&(l.withdrawing!==true||l.boarding||!l.riders.length||l.mail.length||l.letters||
-      l.contract!==undefined||l.aid!==undefined||w.job.ride===l.id||!l.foot&&l.guests?.length))return false
+      l.contract!==undefined||l.aid!==undefined||l.bulk!==undefined||w.job.ride===l.id||!l.foot&&l.guests?.length))return false
     if(l.foot&&(!seats.length||l.mail.length))return false
     for(const key of l.guests??[]){
       const v=b.visitors?.[key]
@@ -112,7 +122,7 @@ function transit(b:Civic,w:World,map:Network){
     }
     const load=Object.values(l.cargo).reduce<number>((n,v)=>n+(v??0),0)
     if(l.aid!==undefined&&(!int(l.aid)||l.aid>10||!w.abyss||l.foot||l.contract!==undefined||l.cargo.粮食!==6||Object.keys(l.cargo).length!==1))return false
-    if(seats.length+Number(w.job.ride===l.id)>l.seats||load>l.capacity||!!load!==(l.contract!==undefined||l.aid!==undefined))return false
+    if(seats.length+Number(w.job.ride===l.id)>l.seats||load+bulkLoad>l.capacity||!!load!==(l.contract!==undefined||l.aid!==undefined))return false
     if(l.contract!==undefined){
       const c=b.contracts.find(c=>c.id===l.contract)
       if(!c||!c.sum||c.town!==l.to||c.a!==firm(l.to,2)||![firm(l.from,0),firm(l.from,1)].includes(c.b)||c.kind!=='运输'||c.state!=='有效'||escrow.has(c.id))return false

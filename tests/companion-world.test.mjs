@@ -18,7 +18,7 @@ const deps={}
 for(const name of ['worldClimate','worldMap','worldTravel','worldClock','worldCalendar','earthLand','earthWater','earthLife','worldEarth',
   'worldSpecies','worldNature','worldBiosphere','worldAnimals','worldEcology','worldRegions','worldCivData','worldTown','worldInteriors','worldLedger','worldTrades','worldPopulation',
   'worldEventData','worldCivilization','worldTerrain','worldTectonics','worldZoning','worldExpansion','worldSurvey','worldLaw','worldFinance','worldCommunity','worldProduction','worldDevelopment',
-  'worldAbyssData','worldTechnology','worldAbyss','worldAbyssSave','worldTransit','worldJourney','worldField','worldCivSim','worldCivSave',
+  'worldAbyssData','worldTechnology','worldAbyss','worldAbyssSave','worldEconomy','worldTransit','worldJourney','worldField','worldCivSim','worldCivSave',
   'worldKnowledge','worldExchange','worldEventSave','worldCivicSave','worldSociety','worldPlaces','worldEventPeople','worldNews',
   'worldEventRules','worldEvents','companionWorld','worldScenery','worldAbyssArt','worldCivArt','worldWilderness','worldArchitecture','worldBuildings',
   'worldAtlas','worldCamera','worldFauna','worldFarmArt','worldRoomArt','worldRooms']){
@@ -800,6 +800,7 @@ function eraFixture(){
   const w=createWorld(42,now,mind),s=w.society,b=s.civic,net=civ.civilization(w.seed)
   const abyss=deps['./worldAbyss'].ensureAbyss(w),sim=deps['./worldCivSim'],c=sim.ensureCiv(w)
   const t=abyss.towns[1],r=b.regions[1],tech=deps['./worldTechnology'],lab=deps['./worldTrades'].industry(r)
+  t.techEra=t.techPeak=1
   const members=s.registry.rows.filter(a=>a[3]===1&&b.workers[a[0]]).map(a=>a[0]).slice(0,3)
   lab.faculty={day:s.day,members,education:55}
   for(const j of [0,2,5])r.companies[j].staff=0
@@ -4899,4 +4900,1422 @@ test('全时代回归4：污染持久性与流域水污扩散、离线勘测与�
   assert.equal(civSave.validCiv(badRail),false)
   const badQueue=structuredClone(w);badQueue.civ.towns[0].queue[0].category='magic'
   assert.equal(civSave.validCiv(badQueue),false)
+})
+test('全时代回归5：六阶段铁路发车与专职司机、装备待修与配额、两大时代解死锁、煤枯竭应急转型与三端资产运维校验',()=>{
+  const transit=deps['./worldTransit'],tech=deps['./worldTechnology'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave']
+  const {api}=setup()
+  const w=createWorld(42,now,mind),net=civ.civilization(42),s=w.society
+  const landLink=net.links.findIndex(l=>!l.sea)
+  assert.ok(landLink>=0)
+  // 1. 移除公路+车站旁路：未建成实体铁路或铁轨损毁(hp<=20)不得识别为铁路模式
+  s.civic.roads.push(landLink)
+  for(const end of [net.links[landLink].a,net.links[landLink].b]){
+    s.counts[end].city.extra=[...(s.counts[end].city.extra??[]),{p:net.towns[end].p+16,kind:'车站',level:1}]
+  }
+  w.civ.railways=[]
+  assert.equal(transit.lineMode(net,s,landLink,w.civ),0,'仅有公路和车站但无实体铁轨时必须归为公路而非火车')
+  w.civ.railways=[{link:landLink,gauge:'steam',hp:15,builtPct:100,freightTotal:0}]
+  assert.equal(transit.lineMode(net,s,landLink,w.civ),0,'损毁铁轨(hp<=20)必须停运退回公路')
+  w.civ.railways[0].hp=80
+  assert.equal(transit.lineMode(net,s,landLink,w.civ),2,'完好实体铁轨(hp>20)才允许按铁路模式调度')
+  // 2. 专职司机配额与装备待修：无司机时 activeLocomotives 必须为 0，有待修机车时不计入可用
+  const tc0=w.civ.towns[0],r0=s.civic.regions[0]
+  w.abyss.towns[0].techEra=3
+  tc0.assets={tractors:4,locomotives:3,trucks:3,machines:4,robots:0,spacecraft:0,orbitalCollectors:0}
+  tc0.assetOps={brokenTractors:1,brokenLocomotives:1,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+    activeTractors:0,activeLocomotives:0,activeTrucks:0,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:0,agroCrew:0,techCrew:0}
+  r0.companies[5].staff=0;r0.companies[2].staff=5 // 杂货铺有人但运输公司 0 司机
+  s.day++;s.civic.day=s.day
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.equal(tc0.assetOps.drivers,0,'运输公司 0 人时司机数必须为 0，不得借用杂货铺店员')
+  assert.equal(tc0.assetOps.activeLocomotives,0,'无专职司机时机车必须闲置在车库不得投入运行')
+  r0.companies[5].staff=2;r0.companies[5].closed=false
+  s.day++;s.civic.day=s.day
+  civSim.stepCivDay(net,s,w.abyss,w)
+  assert.equal(tc0.assetOps.drivers,2)
+  assert.ok(tc0.assetOps.activeLocomotives<=2&&tc0.assetOps.activeLocomotives>=1,'有 2 名司机且 1 台待修时在用机车受完好台数与司机数双约束')
+  // 3. 时代死锁已解除：非矿城 Era 2 有烧炭窑/水车+木炭可进入 Era 3；Era 4 全部可升级建筑完成后不受非梯队公建分母卡死
+  const wDead=createWorld(42,now,mind)
+  wDead.abyss.towns[1].techEra=2
+  wDead.civ.facilities=wDead.civ.facilities.filter(f=>f.town!==1)
+  wDead.civ.facilities.push({id:9901,town:1,kind:'charcoal_kiln',p:net.towns[1].p+12,era:1,hp:100,active:true})
+  wDead.civ.towns[1].stock.木炭=20
+  const plan1=net.layout.districts[1],city1=wDead.society.counts[1].city
+  city1.kinds={}
+  for(let k=0;k<city1.levels.length;k++){
+    const kind=plan1.parcels[k]?.kind
+    if(kind==='民居')city1.kinds[String(k)]='砖瓦联排楼'
+    else if(kind==='粮仓')city1.kinds[String(k)]='货栈'
+    else if(kind==='诊所')city1.kinds[String(k)]='诊所'
+  }
+  assert.equal(tech.eraReadiness(net,wDead.society,wDead.abyss.towns[1],wDead.civ).ok,true,'非矿城具备 Era 1 能源设施与木炭储量应可通过 Era 2→3 就绪校验')
+  // 4. assetOps 三端存档校验（含合法通过、旧档缺省兼容与非法负值拒绝）
+  w.society.civic.day=w.society.day;w.stamp=w.time
+  assert.equal(civSave.validCiv(w),true)
+  assert.ok(api.parseWorld(JSON.stringify(w)),'含 assetOps 的完整存档应通过 parseWorld')
+  const badOps=structuredClone(w);badOps.civ.towns[0].assetOps.drivers=-1
+  assert.equal(civSave.validCiv(badOps),false)
+})
+test('全时代回归6：Codex专项审查9大核心缺陷（真实大宗装卸/断轨停车/铁路防重不降级/电网储能/医院优先供电/非法targetId/零电治污/农机空转/施工人力与翻新扣款）',()=>{
+  const transit=deps['./worldTransit'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],ledger=deps['./worldLedger'],tech=deps['./worldTechnology']
+  const {api}=setup()
+  const net=civ.civilization(42)
+  const landLink=net.links.findIndex(l=>!l.sea)
+  const {a:tA,b:tB}=net.links[landLink]
+
+  // 1 & 2. 真实大宗装卸 + 断轨即时停车：空车不得事后从始发城扣货，装车必须发车即扣、到达卸货、中断原路退回；断轨 hp<=20 立即停车
+  {
+    const w=createWorld(42,new Date(2027,5,10,7,0).getTime(),mind),s=w.society
+    for(const ti of [tA,tB]){
+      w.abyss.towns[ti].techEra=3
+      s.counts[ti].city.extra=[...(s.counts[ti].city.extra??[]),{p:net.towns[ti].p+16,kind:'车站',level:1}]
+      s.civic.regions[ti].companies[5].closed=false
+      s.civic.regions[ti].companies[5].staff=4
+      s.civic.regions[ti].stock.燃料=30;s.civic.regions[ti].stock.水=30
+      w.civ.towns[ti].assets={tractors:0,locomotives:3,trucks:0,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+      w.civ.towns[ti].assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+        activeTractors:0,activeLocomotives:3,activeTrucks:0,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:4,agroCrew:0,techCrew:0}
+    }
+    w.civ.railways=[{link:landLink,gauge:'steam',hp:100,builtPct:100,freightTotal:0}]
+    // 1a) 空车（无 line.bulk）到达终点，始发城煤炭=100、终点=0，事后不得偷扣也不得凭空卸货
+    w.civ.towns[tA].stock.煤炭=100;w.civ.towns[tB].stock.煤炭=0
+    const emptyTrain={id:88801,link:landLink,from:tA,to:tB,mode:2,depart:w.time-3600000,duration:3600000,elapsed:0,delay:0,held:false,seats:30,capacity:40,riders:[],cargo:{},mail:[],letters:0}
+    s.civic.lines=[emptyTrain]
+    w.time+=3600000;w.stamp=w.time
+    transit.transportHour(w,net)
+    assert.equal(w.civ.towns[tA].stock.煤炭,100,'空车到达不得事后从始发城偷扣煤炭')
+    assert.equal(w.civ.towns[tB].stock.煤炭,0,'空车到达不得凭空卸出大宗货运')
+    assert.equal(w.civ.railways[0].freightTotal,0,'空车到达不得虚增铁路货运量')
+    // 1b) 真实满载发车：发车即扣始发城 stock，携带 line.bulk 并在到达时准确卸入终点（6:00 调度 7:00 班次）
+    w.time=new Date(2027,5,10,6,0).getTime();w.stamp=w.time
+    w.civ.towns[tA].stock.煤炭=100;w.civ.towns[tB].stock.煤炭=0
+    s.civic.lines=[]
+    transit.transportHour(w,net)
+    const train=s.civic.lines.find(l=>l.link===landLink&&l.from===tA&&l.mode===2&&l.bulk&&Object.keys(l.bulk).length>0)
+    assert.ok(train,'存在显著大宗差价/缺口时火车发车应真实装载 line.bulk')
+    const loadedCoal=train.bulk.煤炭??0
+    assert.ok(loadedCoal>0,'始发城富余煤炭应装入 train.bulk')
+    assert.equal(w.civ.towns[tA].stock.煤炭,100-loadedCoal,'煤炭必须在发车装车瞬间从始发城扣除')
+    // 2) 发车后在途断轨即时停车（hp 降为 0 时下一小时不得前进）
+    w.time+=3600000;w.stamp=w.time
+    transit.transportHour(w,net) // 7:00 正式发车离站
+    w.civ.railways[0].hp=0
+    const beforeElapsed=train.elapsed
+    w.time+=3600000;w.stamp=w.time
+    transit.transportHour(w,net)
+    assert.equal(train.held,true,'铁轨损毁后在途列车必须立即停车等待')
+    assert.equal(train.elapsed,beforeElapsed,'断轨停车后在途列车进度不得继续推进')
+    // 抢通铁轨后列车恢复运行并卸货到终点
+    w.civ.railways[0].hp=100
+    for(let h=0;h<24&&s.civic.lines.includes(train);h++){
+      w.time+=3600000;w.stamp=w.time
+      transit.transportHour(w,net)
+    }
+    assert.ok((w.civ.towns[tB].stock.煤炭??0)>=loadedCoal,'列车到达后应将随车 bulk 煤炭完整卸入终点城')
+    assert.ok(w.civ.railways[0].freightTotal>=loadedCoal)
+  }
+
+  // 3. 铁路跨城防重锁 + 制式单调不降级
+  {
+    const w=createWorld(42,now,mind),s=w.society
+    for(const ti of [tA,tB]){
+      w.abyss.towns[ti].techEra=4
+      w.civ.towns[ti].assets={tractors:0,locomotives:3,trucks:0,machines:2,robots:0,spacecraft:0,orbitalCollectors:0}
+      w.civ.towns[ti].stock={钢材:200,铜材线缆:200,原木:200,特种合金:100,电子芯片:100,粮食:200,水:200,电力:200}
+      const o=ledger.office(ti),add=500-(s.civic.cash[o]??0)
+      if(add>0){s.civic.cash[o]=500;s.civic.supply+=add}
+    }
+    w.civ.railways=[]
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    const railQueues=w.civ.towns.flatMap(t=>t.queue??[]).filter(q=>q.category==='rail'&&q.targetId===landLink)
+    assert.ok(railQueues.length<=1,'同一条跨城铁路绝不得被两端城镇同时重复立项扣费')
+    // 制式单调不降级：已有 maglev 铁路，后续竣工 steam 项目不得覆盖降级
+    w.civ.railways=[{link:landLink,gauge:'maglev',hp:80,builtPct:100,freightTotal:10}]
+    w.civ.towns[tA].queue=[{id:99901,category:'rail',kind:'steam',p:net.towns[tA].p,era:3,progress:9,totalWork:10,targetId:landLink}]
+    s.civic.regions[tA].companies[1].closed=false;s.civic.regions[tA].companies[1].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(w.civ.railways.find(r=>r.link===landLink).gauge,'maglev','已有磁悬浮铁路不得被旧蒸汽工程竣工覆盖降级')
+  }
+
+  // 4 & 5. 混沌电网故障保留电池储能 + 医院优先供电不被全城停电覆盖
+  {
+    const w=createWorld(23,now,mind),net23=civ.civilization(23),s=w.society,tc0=w.civ.towns[0],r0=s.civic.regions[0]
+    w.abyss.towns[0].techEra=4
+    w.civ.facilities=[{id:9001,town:0,kind:'battery_station',p:net23.towns[0].p+14,era:4,hp:100,active:true}]
+    tc0.grid={storage:120,storageCap:180,hospitalPowered:true,priorityCut:0,lossPct:6}
+    tc0.stock.电力=0
+    const chain={id:1,originTown:0,originKind:'npc',status:'active',intensity:1,nextDay:w.civ.day,steps:[{day:w.civ.day-1,town:0,p:net23.towns[0].p,domain:'order',title:'前日',effect:'故障'}]}
+    Object.assign(w.civ.chaos,{x:.05,y:.2,tension:95,lastDay:w.civ.day-1,chains:[chain]})
+    civSim.stepCivDay(net23,s,w.abyss,w)
+    assert.equal(tc0.grid.storageCap,180,'电网混沌故障调用 syncPower 后绝不得清零储能站 storageCap')
+    assert.ok(tc0.grid.storage>0,'有余电储能站在故障放电后应保留剩余储能而非归零')
+    // 医院优先供电：当 grid.hospitalPowered===true 且全城停电 upkeep.power===false 时，医疗评分必须享受医院供电加成
+    r0.upkeep.power=false
+    s.counts[0].city.extra=[...(s.counts[0].city.extra??[]),{p:net23.towns[0].p+18,kind:'医院',level:1}]
+    tc0.grid.hospitalPowered=true
+    const medOn=tech.computeTownDomains(net23,s,0,w.abyss.towns[0],tc0,w.civ).medical
+    tc0.grid.hospitalPowered=false
+    const medOff=tech.computeTownDomains(net23,s,0,w.abyss.towns[0],tc0,w.civ).medical
+    assert.ok(medOn>medOff,'全城停电但医院优先供电生效时医疗能力必须显著高于断电状态')
+  }
+
+  // 6. 非法 rail targetId 存档校验拒绝 + 运行期安全防崩
+  {
+    const w=createWorld(42,now,mind)
+    w.society.civic.day=w.society.day;w.stamp=w.time
+    const badRailQ=structuredClone(w)
+    badRailQ.civ.towns[0].queue=[{id:99902,category:'rail',kind:'steam',p:net.towns[0].p,era:3,progress:5,totalWork:10,targetId:99999}]
+    assert.equal(civSave.validCiv(badRailQ),false,'越界 targetId=99999 的铁路队列存档必须被 validCiv 拒绝')
+    assert.equal(api.parseWorld(JSON.stringify(badRailQ)),undefined,'越界 targetId=99999 的铁路队列存档必须被 parseWorld 拒绝')
+    // 即使内存注入异常 targetId=99999，步进也不得崩溃
+    w.civ.towns[0].queue=[{id:99903,category:'rail',kind:'steam',p:net.towns[0].p,era:3,progress:9,totalWork:10,targetId:99999}]
+    w.society.civic.regions[0].companies[1].staff=4
+    w.society.day++;w.society.civic.day=w.society.day
+    civSim.stepCivDay(net,w.society,w.abyss,w)
+    assert.ok(true)
+  }
+
+  // 7. 零电城镇不得开展市政治污 + 停摆/损坏车辆不产生尾气
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.civ.facilities=[];w.civ.zones=[]
+    tc0.stock.水=40;tc0.stock.电力=0
+    tc0.env={air:70,water:70,soil:70,aqi:70}
+    const o0=ledger.office(0),cashBefore=s.civic.cash[o0]
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(!w.civ.logs.some(l=>l.text.includes('市政治污')),'零电力城镇绝不得执行需要水电的市政治污')
+    assert.ok(!s.civic.entries.some(e=>e[4]==='治污'),'未执行市政治污时账本不得产生治污扣款')
+    assert.ok(tc0.env.soil>=65,'未执行市政治污时土壤污染不得被白嫖削减')
+  }
+
+  // 8. 机械化农业空转日不烧油，牧场不套用拖拉机烧油
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.abyss.towns[0].techEra=3
+    w.civ.facilities=[]
+    w.civ.zones=[{id:7001,town:0,kind:'pasture',p:net.towns[0].p+12,era:3,scale:1,hp:100,livestock:20}]
+    tc0.assets={tractors:4,locomotives:0,trucks:0,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+    tc0.assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+      activeTractors:4,activeLocomotives:0,activeTrucks:0,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:0,agroCrew:4,techCrew:0}
+    tc0.stock.燃油=20;tc0.stock.饲料=50;tc0.stock.水=50
+    s.civic.regions[0].companies[0].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.stock.燃油,20,'仅有牧场无农田作业日时拖拉机不得白白消耗燃油')
+  }
+
+  // 9. 施工零人停摆 + 多项目拆分工力 + 建筑翻新真实扣款
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0],r0=s.civic.regions[0]
+    w.abyss.towns[0].techEra=3
+    tc0.queue=[
+      {id:99911,category:'facility',kind:'thermal_plant',p:net.towns[0].p+12,era:3,progress:0,totalWork:40},
+      {id:99912,category:'facility',kind:'wind_farm',p:net.towns[0].p+16,era:3,progress:0,totalWork:40}
+    ]
+    r0.companies[1].closed=true;r0.companies[1].staff=0
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.queue[0].progress+tc0.queue[1].progress,0,'建筑工业公司停业且 0 人时施工队进度必须为 0')
+    r0.companies[1].closed=false;r0.companies[1].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    const gained=tc0.queue[0].progress+tc0.queue[1].progress
+    assert.ok(gained>=1&&gained<=8,'2 个并行工程必须拆分总工力而非各自白嫖满额工力')
+    // 建筑翻新真实扣款
+    tc0.stock.原木=100;tc0.stock.石材=100;tc0.stock.砖瓦水泥=100;tc0.stock.钢材=100
+    const o0=ledger.office(0),add=200-(s.civic.cash[o0]??0)
+    if(add>0){s.civic.cash[o0]=200;s.civic.supply+=add}
+    const beforeRenCash=s.civic.cash[o0]
+    // 找一个翻新日（day % 7 === 0）
+    while((s.day+1)%7!==0)s.day++
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(s.civic.cash[o0]<beforeRenCash,'建筑翻新必须真实扣除市政翻新经费')
+  }
+})
+test('全时代回归7：六大守恒与二轮Codex13项审查（洪水零复制/单车防多线/总载重上限/缺工自救/产线设施硬门槛/待机零耗电/牧场转型清算/退款/bad_zone拦截/储能上限钳位）',()=>{
+  const transit=deps['./worldTransit'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],civicSave=deps['./worldCivicSave'],ledger=deps['./worldLedger'],tech=deps['./worldTechnology'],prod=deps['./worldProduction']
+  const {api}=setup()
+  const net=civ.civilization(42)
+  const landLink=net.links.findIndex(l=>!l.sea)
+  const {a:tA,b:tB}=net.links[landLink]
+
+  // 1. P0 洪水返程零货物复制：24 煤炭 + 迁徙居民抵达洪水目的城后，总煤炭严格守恒为 124（绝不变 148）
+  {
+    const w=createWorld(42,new Date(2027,5,10,8,0).getTime(),mind),s=w.society
+    w.civ.railways=[{link:landLink,gauge:'steam',hp:100,builtPct:100,freightTotal:0}]
+    w.civ.towns[tA].stock.煤炭=100;w.civ.towns[tB].stock.煤炭=0
+    s.counts[tB].event='洪水'
+    const rider=s.registry.rows.find(r=>r[3]===tA&&r[5]>=0)[0]
+    const train={id:++s.civic.serial,link:landLink,from:tA,to:tB,mode:2,depart:w.time-3600000,duration:3600000,elapsed:0,delay:0,held:false,seats:30,capacity:40,riders:[rider],cargo:{},bulk:{煤炭:24},mail:[],letters:0}
+    s.civic.lines=[train]
+    // 抵达洪水目的城：卸下 24 煤炭并触发原路返程
+    w.time+=3600000;w.stamp=w.time
+    transit.transportHour(w,net)
+    assert.equal(train.withdrawing,true,'目的城洪水时迁徙列车应触发原路返程')
+    assert.equal(train.bulk,undefined,'卸货返程后原列车 bulk 必须立即清空')
+    assert.equal(w.civ.towns[tA].stock.煤炭+w.civ.towns[tB].stock.煤炭,124,'到站遇洪水时全大陆煤炭总量必须严格守恒为 124')
+    // 返程回到出发城：绝不得再次退还 24 煤炭造成凭空复制
+    for(let h=0;h<6&&s.civic.lines.includes(train);h++){
+      w.time+=3600000;w.stamp=w.time
+      transit.transportHour(w,net)
+    }
+    assert.equal(w.civ.towns[tA].stock.煤炭,100,'出发城煤炭不得被重复退还')
+    assert.equal(w.civ.towns[tB].stock.煤炭,24,'目的城应保留已卸下的 24 煤炭')
+    assert.equal(w.civ.towns[tA].stock.煤炭+w.civ.towns[tB].stock.煤炭,124,'全流程结束煤炭总量严格守恒（零复制）')
+  }
+
+  // 2 & 3. 单辆卡车+1名司机绝不可同时跑多条线路 + 公路/铁路统一总载重上限（含存档校验）
+  {
+    const w=createWorld(42,new Date(2027,5,10,5,0).getTime(),mind),s=w.society
+    // 找一个至少连接 2 条陆路的中心城镇
+    let hub=0
+    for(let ti=0;ti<net.towns.length;ti++){
+      if(net.links.filter(l=>!l.sea&&(l.a===ti||l.b===ti)).length>=2){hub=ti;break}
+    }
+    w.civ.railways=[]
+    w.abyss.towns[hub].techEra=3
+    w.civ.towns[hub].assets={tractors:0,locomotives:0,trucks:1,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+    w.civ.towns[hub].assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+      activeTractors:0,activeLocomotives:0,activeTrucks:1,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:1,agroCrew:0,techCrew:0}
+    s.civic.regions[hub].companies[5].closed=false;s.civic.regions[hub].companies[5].staff=1
+    s.civic.regions[hub].companies[2].closed=false;s.civic.regions[hub].companies[2].staff=0
+    s.civic.regions[hub].stock.燃料=50
+    w.civ.towns[hub].stock.煤炭=100
+    for(let ti=0;ti<w.civ.towns.length;ti++)if(ti!==hub)w.civ.towns[ti].stock.煤炭=0
+    s.civic.lines=[]
+    transit.transportHour(w,net)
+    const hubBulkRuns=s.civic.lines.filter(l=>l.from===hub&&!l.foot&&l.bulk&&Object.keys(l.bulk).length>0)
+    assert.ok(hubBulkRuns.length<=1,'仅有 1 辆卡车与 1 名司机时同小时最多只能发 1 趟公路大宗班次')
+    for(const l of s.civic.lines){
+      const totalLoad=Object.values(l.cargo).reduce((n,v)=>n+(v??0),0)+Object.values(l.bulk??{}).reduce((n,v)=>n+(v??0),0)
+      assert.ok(totalLoad<=l.capacity,`单车总载重 ${totalLoad} 不得超过车辆容量 ${l.capacity}`)
+    }
+    // 存档校验必须拦截超载（公路 capacity=12 时 bulk=16 必须拒绝）
+    w.society.civic.day=w.society.day;w.stamp=w.time
+    const overload=structuredClone(w)
+    overload.society.civic.lines=[{id:++overload.society.civic.serial,link:landLink,from:tA,to:tB,mode:0,depart:w.time,duration:3600000,elapsed:0,delay:0,held:false,seats:8,capacity:12,riders:[],cargo:{},bulk:{煤炭:16},mail:[],letters:0}]
+    assert.equal(civicSave.validCivic(overload,net),false,'公路大宗载重 16 超过标称容量 12 时存档校验必须拒绝')
+  }
+
+  // 4. 落后小城（核心地块 < 8、尚未建成工坊）具备自救施工与岗位机制，不再全年 0 工业人员停滞
+  {
+    const w=createWorld(42,now,mind),s=w.society
+    s.counts[0].city.levels=s.counts[0].city.levels.slice(0,6)
+    s.counts[0].city.extra=[]
+    s.civic.regions[0].companies[1].closed=false;s.civic.regions[0].companies[1].staff=0
+    prod.produceDay(net,s,0,true,calendar(w),0,0,0)
+    assert.ok(s.civic.regions[0].companies[1].staff>=1,'尚未建满 8 栋核心建筑的村镇应允许组织基础工匠施工岗自救')
+  }
+
+  // 5 & 7. 专业设施硬门槛（无电子晶圆厂 0 芯片、无机械厂 0 机械零件）+ 无产出工厂不白白扣电
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0],r0=s.civic.regions[0]
+    w.abyss.towns[0].techEra=4
+    w.civ.facilities=[];w.civ.zones=[]
+    s.counts[0].city.kinds={};s.counts[0].city.extra=[]
+    r0.companies[1].closed=false;r0.companies[1].staff=4
+    tc0.stock={稀土矿:50,铜材线缆:50,钢材:50,水:50,电力:60,粮食:100}
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.stock.电子芯片??0,0,'未建成电子晶圆厂时不得凭空量产电子芯片')
+    assert.equal(tc0.stock.机械零件??0,0,'未建成机械厂时不得凭空量产机械零件')
+    // 工厂无任何可产原材料时不得白白扣工业基础电力（待机零工业耗电）
+    const wIdle=createWorld(42,now,mind),sIdle=wIdle.society,tcI=wIdle.civ.towns[0]
+    wIdle.abyss.towns[0].techEra=3
+    wIdle.civ.facilities=[];wIdle.civ.zones=[]
+    sIdle.civic.regions[0].companies[1].closed=false;sIdle.civic.regions[0].companies[1].staff=4
+    sIdle.civic.regions[0].stock.电力=20 // 经典电网库存已足，避免触发并网转移干扰电力守恒检验
+    tcI.stock={电力:200,粮食:200,水:50};tcI.powerDemand=0
+    // 清空流域储量使采矿/伐木也不产生原材料
+    const basin=deps['./worldBiosphere'].basinAt(sIdle,net.towns[0].p)
+    if(basin)basin.reserves=[0,0,0]
+    sIdle.day++;sIdle.civic.day=sIdle.day
+    civSim.stepCivDay(net,sIdle,wIdle.abyss,wIdle)
+    // 城市生活电网按 demand 扣电，工厂空转 0 批绝不得额外扣除 2 点工业运行基础电
+    const pDemand=tcI.powerDemand
+    assert.equal(tcI.stock.电力??0,Math.max(0,200-pDemand),'0 产出待机工厂不得额外扣除工业运行基础电力')
+  }
+
+  // 8. 牧场升级蛋白质实验室必须清算原存栏 37 头牲畜并清除 livestock 字段（保留至少 1 座兄妹传统牧场）
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.abyss.towns[0].techEra=5
+    w.civ.zones=[
+      {id:7701,town:0,kind:'pasture',p:net.towns[0].p+12,era:3,scale:1,hp:100,livestock:37},
+      {id:7702,town:0,kind:'pasture',p:net.towns[0].p+18,era:3,scale:1,hp:100,livestock:120}
+    ]
+    tc0.queue=[{id:99701,category:'zone_upgrade',kind:'protein_lab',p:net.towns[0].p+12,era:5,progress:9,totalWork:10,targetId:7701,paidCost:{钢材:4},paidCash:12}]
+    tc0.stock.肉类=0;tc0.stock.原皮羊毛=0;tc0.stock.粮食=200;tc0.stock.水=100;tc0.stock.电力=100
+    s.civic.regions[0].companies[1].closed=false;s.civic.regions[0].companies[1].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    const z=w.civ.zones.find(x=>x.id===7701)
+    assert.equal(z.kind,'protein_lab')
+    assert.equal(z.livestock,undefined,'升级为蛋白质实验室后不得遗留无人管理的 livestock 字段')
+    assert.ok((tc0.stock.肉类??0)>=140,'兄妹牧场满栏时原 37 头牲畜必须合理出栏结算为肉类')
+    assert.ok((tc0.stock.原皮羊毛??0)>=37,'原 37 头牲畜必须结算对应原皮羊毛')
+  }
+
+  // 9. 时代 4→5 电子工业门槛：仅靠 1 单位贸易芯片不能满足现代工业条件
+  {
+    const w=createWorld(42,now,mind),s=w.society,td0=w.abyss.towns[0],tc0=w.civ.towns[0]
+    td0.techEra=4
+    s.counts[0].city.extra=[]
+    const plan0=net.layout.districts[0],city0=s.counts[0].city
+    city0.kinds={}
+    for(let k=0;k<city0.levels.length;k++){
+      const kind=plan0.parcels[k]?.kind
+      if(kind==='民居')city0.kinds[String(k)]='高层住宅'
+      else if(kind==='木工坊'||kind==='磨坊')city0.kinds[String(k)]='自动化工厂'
+      else if(kind==='粮仓')city0.kinds[String(k)]='冷链物流库'
+      else if(kind==='诊所')city0.kinds[String(k)]='现代医院'
+    }
+    tc0.stock.电子芯片=1
+    tc0.assets={tractors:0,locomotives:0,trucks:0,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+    tc0.assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+      activeTractors:0,activeLocomotives:0,activeTrucks:0,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:0,agroCrew:0,techCrew:0}
+    assert.equal(tech.eraReadiness(net,s,td0,w.civ).ok,false,'仅有 1 单位库存芯片且无电子晶圆厂/规模化机床时不得满足 5 级时代现代工业条件')
+  }
+
+  // 11. 重复/无法落地的工程完工必须按实付记录退还材料与经费（零资源黑洞）
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.civ.facilities=[
+      {id:8801,town:0,kind:'thermal_plant',p:net.towns[0].p+12,era:3,hp:100,active:true},
+      {id:8802,town:0,kind:'thermal_plant',p:net.towns[0].p+18,era:3,hp:100,active:true}
+    ]
+    tc0.queue=[{id:99702,category:'facility',kind:'thermal_plant',p:net.towns[0].p+12,era:3,progress:11,totalWork:12,paidCost:{砖瓦水泥:10,钢材:8},paidCash:22}]
+    tc0.stock.砖瓦水泥=0;tc0.stock.钢材=0
+    const o0=ledger.office(0),f1=ledger.firm(0,1)
+    s.civic.cash[f1]+=50;s.civic.supply+=50
+    const cashBefore=s.civic.cash[o0]
+    s.civic.regions[0].companies[1].closed=false;s.civic.regions[0].companies[1].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok((tc0.stock.砖瓦水泥??0)>=10&&(tc0.stock.钢材??0)>=8,'重复/无法落地工程完工必须退还实付建材')
+    assert.ok(s.civic.cash[o0]>=cashBefore+22,'重复/无法落地工程完工必须退还实付工程款')
+  }
+
+  // 12 & 13. 非法队列类型 bad_zone 存档拦截 + 储能容量缩水时剩余储能自动钳位且存档校验 storage <= storageCap
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.society.civic.day=w.society.day;w.stamp=w.time
+    const badZoneQ=structuredClone(w)
+    badZoneQ.civ.towns[0].queue=[{id:99703,category:'zone_upgrade',kind:'bad_zone',p:net.towns[0].p+12,era:4,progress:5,totalWork:10,targetId:1}]
+    assert.equal(civSave.validCiv(badZoneQ),false,'非法园区类型 bad_zone 必须在入档校验阶段被拦截')
+    assert.equal(api.parseWorld(JSON.stringify(badZoneQ)),undefined)
+    // 储能容量从 360 跌至 180 时，剩余储能 350 必须钳位 <= 180
+    w.abyss.towns[0].techEra=4
+    w.civ.facilities=[{id:8802,town:0,kind:'battery_station',p:net.towns[0].p+14,era:4,hp:100,active:true}]
+    tc0.grid={storage:350,storageCap:360,hospitalPowered:true,priorityCut:0,lossPct:6}
+    const overBat=structuredClone(w);overBat.civ.towns[0].grid.storageCap=180
+    assert.equal(civSave.validCiv(overBat),false,'storage > storageCap 的异常存档必须被拦截')
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.grid.storageCap,180)
+    assert.ok(tc0.grid.storage<=180,'储能站损毁缩容后剩余储能必须钳位不超过当前 storageCap')
+  }
+})
+test('全时代回归8：三轮Codex专项（真实税率征税/市政债翻新/原子工业耗电/实付退款零炼金/不存在园区引用拦截/多卡车严格运力/在途大宗预留/最后传统牧场双保险）',()=>{
+  const transit=deps['./worldTransit'],civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],ledger=deps['./worldLedger'],fin=deps['./worldFinance']
+  const {api}=setup()
+  const net=civ.civilization(42)
+
+  // 1 & 2. 政府 taxRate 真实接入企业利润征税（12% vs 24%）+ 财政枯竭时发债/联建翻新守恒不卡死
+  {
+    const wLo=createWorld(42,now,mind),wHi=structuredClone(wLo)
+    for(const w of [wLo,wHi]){
+      const r=w.society.civic.regions[0]
+      r.companies[1].closed=false;r.companies[1].revenue=200;r.companies[1].expense=100
+      const f1=ledger.firm(0,1),add=300-(w.society.civic.cash[f1]??0)
+      if(add>0){w.society.civic.cash[f1]=300;w.society.civic.supply+=add}
+    }
+    const o0=ledger.office(0),loBefore=wLo.society.civic.cash[o0],hiBefore=wHi.society.civic.cash[o0]
+    fin.financeMonth(net,wLo.society,0,12)
+    fin.financeMonth(net,wHi.society,0,24)
+    assert.equal(wLo.society.civic.cash[o0]-loBefore,12,'12% 税率对 100 利润应征税 12')
+    assert.equal(wHi.society.civic.cash[o0]-hiBefore,24,'24% 税率对 100 利润应征税 24（不再写死 10%）')
+    // 财政为 0 时可通过真实市政公债完成时代翻新（全城货币守恒）
+    const wBond=createWorld(42,now,mind),s=wBond.society,b=s.civic
+    wBond.abyss.towns[0].techEra=4
+    b.cash[ledger.bank(0)]+=200;b.supply+=200
+    b.cash[ledger.firm(0,1)]+=b.cash[o0];b.cash[o0]=0
+    wBond.civ.towns[0].stock={原木:80,石材:80,砖瓦水泥:80,钢材:80,特种合金:40,电子芯片:20,粮食:200,水:100,电力:100}
+    s.civic.regions[0].companies[1].closed=false;s.civic.regions[0].companies[1].staff=4
+    const supplyBefore=b.supply
+    while((s.day+1)%7!==0)s.day++
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,wBond.abyss,wBond)
+    assert.equal(b.supply,supplyBefore,'发债翻新全流程货币总量必须严格守恒')
+    assert.ok(b.contracts.some(c=>c.b===o0&&c.kind==='债券')||Object.keys(s.counts[0].city.kinds??{}).length>0,'财政余额为 0 时应能借银行公债或商行联建推进翻新')
+  }
+
+  // 3. 原子工业电力扣除：芯片配方 4 电 + 工业基础 2 电 = 6 电；仅有 4 或 5 电时绝不得产出芯片！
+  {
+    for(const initP of [4,5,6]){
+      const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0],r0=s.civic.regions[0]
+      w.abyss.towns[0].techEra=4
+      w.civ.facilities=[];w.civ.zones=[]
+      s.counts[0].city.extra=[{p:net.towns[0].p+14,kind:'电子晶圆厂',level:1}]
+      r0.companies[1].closed=false;r0.companies[1].staff=4
+      const basin=deps['./worldBiosphere'].basinAt(s,net.towns[0].p)
+      if(basin)basin.reserves=[0,0,0]
+      tc0.stock={稀土矿:20,铜材线缆:20,水:20,电力:initP,粮食:200}
+      s.day=Math.floor(Date.UTC(2027,5,10)/dayLength);s.civic.day=s.day // 夏季（无冬季取暖耗电干扰）
+      civSim.stepCivDay(net,s,w.abyss,w)
+      if(initP<6)assert.equal(tc0.stock.电子芯片??0,0,`初始电力 ${initP} 不足 4+2=6 时绝不得产出芯片`)
+      else assert.ok((tc0.stock.电子芯片??0)>0,'初始电力 6 满足 4+2 原子扣电时应正常产出芯片')
+    }
+  }
+
+  // 4 & 5. 实付退款零炼金（应急光伏失败只退原木+石材，绝不凭空退电子芯片！）+ 不存在 targetId=99999 存档拦截且零白嫖退款
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.civ.facilities=[
+      {id:9501,town:0,kind:'solar_farm',p:net.towns[0].p+12,era:4,hp:100,active:true},
+      {id:9502,town:0,kind:'solar_farm',p:net.towns[0].p+18,era:4,hp:100,active:true}
+    ]
+    tc0.queue=[{id:99801,category:'facility',kind:'solar_farm',p:net.towns[0].p+12,era:4,progress:15,totalWork:16,paidCost:{原木:8,石材:6},paidCash:12}]
+    tc0.stock={原木:0,石材:0,钢材:0,电子芯片:0,粮食:200,水:100}
+    s.civic.regions[0].companies[1].closed=false;s.civic.regions[0].companies[1].staff=4
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.stock.电子芯片??0,0,'应急光伏退款绝不得凭空产生标准造价里的电子芯片')
+    assert.equal(tc0.stock.钢材??0,0,'应急光伏退款绝不得凭空产生钢材')
+    assert.ok((tc0.stock.原木??0)>=8&&(tc0.stock.石材??0)>=6,'应按实付记录准确退还原木与石材')
+    // 不存在的园区 targetId=99999：存档校验必须拒绝，且无 paidCost 时运行期也不得白嫖退款
+    w.society.civic.day=w.society.day;w.stamp=w.time
+    const ghostQ=structuredClone(w)
+    ghostQ.civ.towns[0].queue=[{id:99802,category:'zone_upgrade',kind:'protein_lab',p:net.towns[0].p+12,era:5,progress:9,totalWork:10,targetId:99999}]
+    assert.equal(civSave.validCiv(ghostQ),false,'指向不存在园区 targetId=99999 的升级任务必须被存档校验拒绝')
+    assert.equal(api.parseWorld(JSON.stringify(ghostQ)),undefined)
+    tc0.queue=[{id:99803,category:'zone_upgrade',kind:'protein_lab',p:net.towns[0].p+12,era:5,progress:9,totalWork:10,targetId:99999}]
+    tc0.stock.特种合金=0;tc0.stock.电子芯片=0
+    s.day++;s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(tc0.stock.特种合金??0,0,'无实付凭证的幽灵工程绝不得白嫖退款特种合金')
+    assert.equal(tc0.stock.电子芯片??0,0,'无实付凭证的幽灵工程绝不得白嫖退款电子芯片')
+  }
+
+  // 6 & 7. 3 辆卡车 + 3 名司机在 4 条线路上的总大宗运量严格 <= 3*4=12 + 在途大宗需求预留防重复配送
+  {
+    const w=createWorld(42,new Date(2027,5,10,5,0).getTime(),mind),s=w.society
+    let hub=0
+    for(let ti=0;ti<net.towns.length;ti++){
+      if(net.links.filter(l=>!l.sea&&(l.a===ti||l.b===ti)).length>=3){hub=ti;break}
+    }
+    w.civ.railways=[]
+    w.abyss.towns[hub].techEra=3
+    w.civ.towns[hub].assets={tractors:0,locomotives:0,trucks:3,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+    w.civ.towns[hub].assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+      activeTractors:0,activeLocomotives:0,activeTrucks:3,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:3,agroCrew:0,techCrew:0}
+    s.civic.regions[hub].companies[5].closed=false;s.civic.regions[hub].companies[5].staff=3
+    s.civic.regions[hub].companies[2].closed=false;s.civic.regions[hub].companies[2].staff=0
+    s.civic.regions[hub].stock.燃料=60
+    w.civ.towns[hub].stock.煤炭=100
+    for(let ti=0;ti<w.civ.towns.length;ti++)if(ti!==hub)w.civ.towns[ti].stock.煤炭=0
+    s.civic.lines=[]
+    transit.transportHour(w,net)
+    const hubBulk=s.civic.lines.filter(l=>l.from===hub&&!l.foot&&l.bulk).reduce((n,l)=>n+(l.bulk.煤炭??0),0)
+    assert.ok(hubBulk<=12,`3 辆卡车单小时大宗总运量 ${hubBulk} 必须严格 <= 3×4=12（不得把 3 辆车算成 6 辆车）`)
+    // 在途预留：目标城煤炭=0，但已有 24 煤炭在途，补发最多只补 4 单位（28-24=4）
+    const link0=net.links.findIndex(l=>!l.sea&&(l.a===hub||l.b===hub))
+    const peer=net.links[link0].a===hub?net.links[link0].b:net.links[link0].a
+    w.civ.towns[peer].stock.煤炭=0;w.civ.towns[hub].stock.煤炭=100
+    w.civ.towns[hub].assets.locomotives=2;w.civ.towns[hub].assetOps.activeLocomotives=2
+    w.civ.railways=[{link:link0,gauge:'steam',hp:100,builtPct:100,freightTotal:0}]
+    s.civic.regions[hub].stock.水=30
+    w.time=new Date(2027,5,10,6,0).getTime();w.stamp=w.time
+    const existingId=++s.civic.serial
+    const otherSender=net.towns.findIndex((_,idx)=>idx!==hub&&idx!==peer)
+    s.civic.lines=[{id:existingId,link:link0,from:otherSender,to:peer,mode:2,depart:w.time-1000,duration:3600000,elapsed:0,delay:0,held:false,seats:30,capacity:40,riders:[],cargo:{},bulk:{煤炭:24},mail:[],letters:0}]
+    transit.transportHour(w,net)
+    const addedRun=s.civic.lines.find(l=>l.id!==existingId&&l.from===hub&&l.to===peer&&l.bulk)
+    assert.ok(!addedRun||(addedRun.bulk.煤炭??0)<=4,'目标城已有 24 煤炭在途时其他城最多只能补发 4 单位，不得按 0 库存重复满发')
+  }
+
+  // 8. 保留最后一座传统牧场双保险：2 座牧场连排两月也绝不会双双转型清零！
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc0=w.civ.towns[0]
+    w.abyss.towns[0].techEra=5
+    w.civ.zones=[
+      {id:7801,town:0,kind:'pasture',p:net.towns[0].p+12,era:3,scale:1,hp:100,livestock:20},
+      {id:7802,town:0,kind:'pasture',p:net.towns[0].p+18,era:3,scale:1,hp:100,livestock:20}
+    ]
+    tc0.stock={钢材:100,电子芯片:50,特种合金:50,机械零件:50,粮食:200,饲料:200,水:200,电力:200}
+    const o0=ledger.office(0);s.civic.cash[o0]+=300;s.civic.supply+=300
+    s.civic.regions[0].companies[1].closed=true;s.civic.regions[0].companies[1].staff=0 // 暂时停工使第一个升级停在队列中
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    s.day=Math.floor(Date.UTC(2027,7,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    const upgCount=(tc0.queue??[]).filter(q=>q.category==='zone_upgrade'&&q.kind==='protein_lab').length
+    assert.ok(upgCount<=1,'2 座牧场停工期间连经两月立项也最多只能立项 1 座转型，绝不得绕过保底把两座牧场都排进队列')
+  }
+})
+test('全时代回归9：六大社会系统深度审查（金融偿付红线与主权信用/医疗救助实扣与医院优先供电/军饷人力上限/监狱容量与狱政经费/离线教育与成人培训/战后重建实耗/地底互市资源守恒）',()=>{
+  const fin=deps['./worldFinance'],pop=deps['./worldPopulation'],prod=deps['./worldProduction'],civSim=deps['./worldCivSim'],ledger=deps['./worldLedger'],abyssMod=deps['./worldAbyss']
+  const net=civ.civilization(42)
+
+  // 1. 金融分红偿付红线（低余额不掏空发薪底线）+ 市政违约期居民停购新公债
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic
+    const r0=b.regions[0],f1=ledger.firm(0,1),o0=ledger.office(0)
+    const richId=s.registry.rows.find(r=>r[3]===0&&r[5]>=0)[0]
+    const pAcc=ledger.person(richId)
+    b.cash[pAcc]+=200;b.supply+=200
+    // 银行营业并持仓一份股权，但工厂现金仅 25（低于 40 偿付底线）
+    r0.companies[4].closed=false;r0.companies[4].staff=2
+    s.counts[0].city.extra=[{p:net.towns[0].p+12,kind:'银行',level:1}]
+    r0.companies[1].closed=false;r0.companies[1].revenue=200;r0.companies[1].expense=50
+    const drain=Math.max(0,b.cash[f1]-25)
+    b.cash[f1]-=drain;b.cash[o0]+=drain
+    b.contracts.push({id:++b.serial,town:0,kind:'股权',a:pAcc,b:f1,sum:100,rate:0,signed:b.day-10,due:b.day+100,state:'有效'})
+    // 存在一笔未清偿违约市政债且公署余额 < 160
+    b.cash[o0]=20
+    b.contracts.push({id:++b.serial,town:0,kind:'债券',a:pAcc,b:o0,sum:30,rate:4,signed:b.day-100,due:b.day-10,state:'违约'})
+    const divBefore=b.entries.filter(e=>e[4]==='分红').length
+    const bondBefore=b.contracts.filter(c=>c.kind==='债券'&&c.b===o0).length
+    fin.financeMonth(net,s,0,12)
+    assert.equal(b.entries.filter(e=>e[4]==='分红').length,divBefore,'企业余额低于运营安全底线 40 时不得掏空工资储备分红')
+    assert.equal(b.contracts.filter(c=>c.kind==='债券'&&c.b===o0).length,bondBefore,'市政存在违约债券时居民不得继续盲目认购新公债')
+  }
+
+  // 2. 医疗救助真实扣款（不自转账）+ 全城停电但医院优先供电时保留完整床位（无条件断言，不允许跳过）
+  {
+    const w=createWorld(53451,new Date(2027,5,16,10,0).getTime(),mind),net5=civ.civilization(53451),s=w.society,b=s.civic
+    const r0=b.regions[0],o0=ledger.office(0)
+    r0.stock.药材=12
+    const sick=s.registry.rows.find(row=>row[3]===0&&row[5]>=0)
+    sick[5]=s.day+5
+    // 让病人零现金触发市政医疗救助，确保有至少一名医务/诊所床位且公署资金充足
+    s.counts[0].city.extra=[{p:net5.towns[0].p+12,kind:'医院',level:1}]
+    const pAcc=ledger.person(sick[0]),moved=b.cash[pAcc]
+    b.cash[pAcc]=0;b.cash[o0]+=moved+200;b.supply+=200
+    const oBefore=b.cash[o0],medBefore=r0.stock.药材,supplyBefore=b.supply
+    // 全城停电但医院优先供电
+    r0.upkeep.power=false
+    w.civ.towns[0].grid={storage:20,storageCap:180,hospitalPowered:true,priorityCut:10,lossPct:6}
+    const care=pop.receiveTreatment(s,0,sick[0],{beds:6,staff:2,level:2,treated:0,power:true})
+    assert.equal(care,2,'贫困患者在市政金库与药材充足时必须无条件成功获得医疗救助')
+    assert.equal(r0.stock.药材,medBefore-1,'医疗救助成功必须真实扣除 1 份药材')
+    assert.equal(b.cash[o0],oBefore-2,'医疗救助成功必须真实扣除市政金库 2 贝币')
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),supplyBefore,'医疗救助后全城货币总量必须守恒')
+  }
+
+  // 3 & 4. 军事人力受青壮年上限约束且欠薪裁减士气下滑 + 监狱受容量与狱政经费约束
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,tc0=w.civ.towns[0]
+    tc0.demo.adult=12;tc0.demo.total=20
+    tc0.forces.army=10;tc0.forces.militia=10;tc0.forces.rationSupply=0
+    const o0=ledger.office(0),oldCash=b.cash[o0]
+    b.cash[o0]=0;b.cash[ledger.firm(0,2)]+=oldCash
+    // 监狱满员超载 + 无狱政经费
+    tc0.gov.prison.era=0;tc0.gov.prison.hp=100;tc0.gov.prison.inmates=20;tc0.gov.prison.security=80
+    const secBefore=tc0.gov.prison.security
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(tc0.forces.army+tc0.forces.militia<=12,'军队与民兵总编制不得突破青壮年人口物理约束')
+    assert.ok(tc0.forces.army<10,'财政欠薪且断粮时常备军应因士气低落与裁减而缩编')
+    assert.ok(tc0.gov.prison.security<secBefore,'监狱超载且无狱政经费时监管安全度必须下降')
+  }
+
+  // 5. 离线/逐日模拟中有学校与在岗教师时学龄儿童可真实增长学历
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic
+    const r0=b.regions[0]
+    s.counts[0].city.extra=[{p:net.towns[0].p+12,kind:'学校',level:1}]
+    r0.companies[3].closed=false;r0.companies[3].staff=3
+    delete b.attendance
+    // 造 6 名 10 岁学龄儿童
+    const kids=s.registry.rows.filter(r=>r[3]===0&&r[5]>=0).slice(0,6)
+    for(const k of kids){k[1]=s.day-10*365;k[5]=0;b.workers[k[0]][2]=0}
+    let gained=0
+    for(let m=1;m<=12;m++){
+      s.day=Math.floor(Date.UTC(2027,m,1)/dayLength);b.day=s.day
+      prod.produceDay(net,s,0,1,true,2,0,0,12)
+    }
+    gained=kids.reduce((n,k)=>n+b.workers[k[0]][2],0)
+    assert.ok(gained>=1,'逐日/离线模拟中具备学校与在岗教师时学龄儿童应获得真实学历成长')
+  }
+
+  // 6. 地底停火互市必须消耗洞穴真实 resources（0 资源洞穴不得凭空产出怪物材料）
+  {
+    const w=createWorld(42,now,mind),s=w.society,td0=w.abyss.towns[0],tc0=w.civ.towns[0]
+    const grp=w.abyss.groups[0],site=w.abyss.sites.find(st=>st.id===grp.siteId)
+    site.discovered=true;site.resources=0
+    grp.pop=20;grp.dormantUntil=0
+    td0.truceWith=grp.faction;td0.fallen=false;td0.underSiege=false
+    const drop=deps['./worldAbyssData'].clades[grp.clade].drop
+    td0.materials[drop]=0
+    tc0.stock.粮食=50;tc0.stock.基础工具=10
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(td0.materials[drop],0,'资源枯竭(resources=0)的地底洞穴不得在互市中凭空产出怪物材料')
+    site.resources=20
+    s.day=Math.floor(Date.UTC(2027,7,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(site.resources,14,'洞穴资源充足时互市应真实扣减洞穴 6 单位储量')
+    assert.ok(w.civ.logs.some(l=>l.text.includes('和平互市')),'洞穴资源充足时应成功达成和平互市并换回对应材料')
+  }
+})
+
+test('全时代回归10：全城镇原始时代起步、史诗多代科研节奏与物理文明度门控、企业联建电厂及受损设施实耗维修与多燃料火电',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],ledger=deps['./worldLedger']
+  const tech=deps['./worldTechnology'],civSave=deps['./worldCivSave'],civicSave=deps['./worldCivicSave']
+
+  // 1. 新世界全部城镇统一从原始时代 Era 0 起步，自然运行 2 年不得飙升到未来/星际时代
+  {
+    const w=createWorld(42,now,mind),s=w.society
+    assert.ok(w.abyss.towns.every(t=>t.techEra===0),'新开档全部城镇必须统一从原始时代 Era 0 起步')
+    for(let d=1;d<=730;d++){
+      w.time+=dayLength;w.stamp=w.time
+      society.progressSociety(w,w.time)
+    }
+    const maxEra2y=Math.max(...w.abyss.towns.map(t=>t.techEra))
+    assert.ok(maxEra2y<=2,`史诗多代档运行 2 年最高时代不应超过火器时代，实得 ${maxEra2y}`)
+    assert.ok(civSave.validCiv(w)&&civicSave.validCivic(w,net),'2 年长跑后文明与市政存档校验须保持通过')
+  }
+
+  // 2. Era 5→6 必须受综合文明度 domains.civEra 与高阶自动化/能源成熟度约束，不能“空壳跳级”
+  {
+    const w=createWorld(42,now,mind),s=w.society,td=w.abyss.towns[1],tc=w.civ.towns[1]
+    td.techEra=5;td.techPeak=5
+    const plan=net.layout.districts[1],city=s.counts[1].city
+    city.kinds={}
+    for(let k=0;k<city.levels.length;k++){
+      const kind=plan.parcels[k]?.kind
+      if(kind==='民居')city.kinds[String(k)]='生态塔楼'
+      else if(kind==='粮仓')city.kinds[String(k)]='生态补给库'
+      else if(kind==='诊所')city.kinds[String(k)]='医疗舱中心'
+      else if(kind==='木工坊'||kind==='冶炼厂'||kind==='磨坊')city.kinds[String(k)]='机甲工坊'
+    }
+    city.extra=[{p:net.towns[1].p+12,kind:'轨道发射港',level:1}]
+    tc.assets={tractors:0,locomotives:0,trucks:0,machines:3,robots:1,spacecraft:1,orbitalCollectors:0}
+    tc.assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,activeTractors:0,activeLocomotives:0,activeTrucks:0,activeMachines:3,activeRobots:1,activeSpacecraft:1,drivers:0,techCrew:4,agroCrew:0}
+    tc.domains={science:80,industry:40,agro:40,urban:70,energy:30,transit:40,military:40,medical:50,education:60,info:50,automation:20,living:50,civEra:3}
+    const blocked=tech.eraReadiness(net,s,td,w.civ)
+    assert.equal(blocked.ok,false,'综合文明度 civEra<4 或自动化/能源未达标时不得跳级进入星际时代')
+    assert.equal(blocked.code,'maturity')
+    tc.domains={...tc.domains,civEra:5,automation:55,energy:70}
+    assert.equal(tech.eraReadiness(net,s,td,w.civ).ok,true,'综合文明度、航天设施与自动化能源均达标后才允许迈入星际时代')
+  }
+
+  // 3. 市政零余额但本地商行富余时，可通过企业联建维修受损水电站并保持货币总供给严格守恒，火电缺煤时支持燃油/木炭兜底
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,tc=w.civ.towns[1]
+    w.abyss.towns[1].techEra=3;w.abyss.towns[1].techPeak=3
+    const o1=ledger.office(1),f2=ledger.firm(1,2),supplyBefore=b.supply
+    b.cash[f2]+=b.cash[o1]+500;b.cash[o1]=0
+    const actualSupply=Object.values(b.cash).reduce((n,v)=>n+v,0)
+    b.supply=actualSupply
+    b.regions[1].companies[1].closed=false;b.regions[1].companies[1].staff=4
+    tc.stock.砖瓦水泥=30;tc.stock.钢材=30;tc.stock.煤炭=0;tc.stock.木炭=24;tc.stock.电力=0
+    const dam={id:9911,town:1,kind:'hydro_dam',p:net.towns[1].p+15,era:3,hp:40,active:true}
+    const therm={id:9912,town:1,kind:'thermal_plant',p:net.towns[1].p+18,era:3,hp:100,active:true}
+    w.civ.facilities.push(dam,therm)
+    const f2Before=b.cash[f2]
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(dam.hp>40,`受损水电站应通过企业联建消耗建材与资金修复，实得 hp=${dam.hp}`)
+    assert.ok(b.cash[f2]<f2Before,'企业联建维修必须真实扣除本地富余企业资金')
+    assert.ok(therm.active&&(tc.stock.木炭??0)<24,'火电厂在煤炭归零时应能真实消耗木炭维持发电')
+    assert.ok(tc.powerGen>0,'修复水电与多燃料火电应产生真实供电')
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),b.supply,'企业联建与设施维护全过程货币总量必须严格守恒')
+    assert.ok(supplyBefore>0&&civSave.validCiv(w)&&civicSave.validCivic(w,net))
+  }
+})
+
+test('P0回归：A01迁徙原子性/A02营地防重叠/A03医疗与狱政实付/B02伪造实付凭证拦截/D01地底材料零截断',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],ledger=deps['./worldLedger']
+  const civSave=deps['./worldCivSave'],dev=deps['./worldDevelopment'],pop=deps['./worldPopulation']
+
+  // A01: 仅 1~3 名可迁徙成年人时 dispatchSettlers 必须原子失败，不注销居民、不扣粮水、不改账目
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,tc=c.towns[0]
+    const copy=structuredClone(s)
+    assert.equal(pop.relocateAdults(copy,0,1),1)
+    const eligibleIds=[]
+    for(let k=0;k<3;k++){
+      const c2=structuredClone(s)
+      for(const id of eligibleIds){const row=c2.registry.rows.find(r=>r[0]===id);if(row)row[5]=s.day+5}
+      if(!pop.relocateAdults(c2,0,1))break
+      const picked=s.registry.rows.find(a=>!c2.registry.rows.some(x=>x[0]===a[0]))[0]
+      eligibleIds.push(picked)
+    }
+    assert.equal(eligibleIds.length,3)
+    for(const keep of [1,2,3]){
+      const w2=createWorld(42,now,mind),s2=w2.society,c2=w2.civ,tc2=c2.towns[0]
+      const allowed=new Set(eligibleIds.slice(0,keep))
+      for(const a of s2.registry.rows)if(a[3]===0&&a[5]>=0&&!allowed.has(a[0]))a[5]=s2.day+5
+      tc2.demo.total=s2.counts[0].people;tc2.stock={粮食:20,水:20}
+      const beforePop=s2.counts[0].people,beforeRows=s2.registry.rows.length
+      civSim.stepCivDay(net,s2,w2.abyss,w2)
+      // Also directly verify relocateAdults(s, 0, 4, 4) atomic rollback
+      const moved=pop.relocateAdults(s2,0,4,4)
+      assert.equal(moved,0,`仅 ${keep} 名可迁徙成人时 relocateAdults(...,4,4) 必须返回 0`)
+      assert.equal(s2.counts[0].people,beforePop,`仅 ${keep} 名可迁徙成人时城 0 人口不得减少`)
+      assert.equal(s2.registry.rows.length,beforeRows,`仅 ${keep} 名可迁徙成人时居民花名册不得丢失记录`)
+      for(const id of allowed)assert.ok(s2.registry.rows.some(x=>x[0]===id),`居民 ${id} 不得被误注销`)
+    }
+  }
+
+  // A02: 难民村选址与落地必须感知能源设施/园区/在建项目等全局占地，禁止压在既有设施上
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ
+    const p=dev.campSite(net,s,0,123,[])
+    assert.notEqual(p,undefined)
+    c.facilities[0].p=p
+    const countBefore=s.civic.settlements.length
+    const built=dev.foundRefugeeSettlement(net,s,0,2027,4,p)
+    assert.equal(built,undefined,'目标地块已被能源设施占用时 foundRefugeeSettlement 必须拒绝重叠落村')
+    assert.equal(s.civic.settlements.length,countBefore,'拒绝重叠落村时聚落总数不得增加')
+    const alt=dev.campSite(net,s,0,123,[])
+    assert.ok(alt===undefined||alt!==p,'campSite 必须避开已被能源设施占用的地块')
+  }
+
+  // A03: 贫困患者医疗救助与狱政经费不得因 office(i)===firm(i,3) 自转账而恒定失败
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,r=b.regions[0],tc=w.civ.towns[0]
+    const o=ledger.office(0),patient=s.registry.rows.find(x=>x[3]===0&&x[5]>=0)[0]
+    r.stock.药材=12;b.cash[o]=500;b.cash[ledger.person(patient)]=0
+    const supplyBefore=Object.values(b.cash).reduce((n,v)=>n+v,0)
+    b.supply=supplyBefore
+    const cap={beds:20,staff:5,level:2,treated:0,power:true}
+    const care=pop.receiveTreatment(s,0,patient,cap)
+    assert.equal(care,2,'市政金库充足时贫困患者(余额 0)必须获得真实医疗救助而非自转账失败')
+    assert.equal(r.stock.药材,11,'医疗救助成功必须真实消耗 1 份药材')
+    assert.equal(b.cash[o],498,'医疗救助成功必须真实扣除市政金库 2 贝币')
+    assert.equal(cap.treated,1,'医疗救助成功必须递增当日接诊人数')
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),supplyBefore,'医疗救助后总货币量严格守恒')
+
+    // 监狱有充足经费且不超载、有食水时，月结不得触发欠费惩罚
+    tc.demo.adult=30;tc.demo.total=50;tc.stock={粮食:500,水:500}
+    const oBeforePrison=b.cash[o]
+    Object.assign(tc.gov.prison,{inmates:1,laborInmates:0,lifeInmates:0,security:80,hp:100,era:1})
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(tc.gov.prison.security>=80,`资金与食水充足且未超载的监狱月结安全度不得跌落，实得 ${tc.gov.prison.security}`)
+    assert.ok(b.cash[o]<oBeforePrison,'正常狱政月结必须真实支付狱政经费')
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),supplyBefore,'狱政付款后总货币量严格守恒')
+  }
+
+  // B02: 伪造或超额 paidCost 队列凭证必须被 validCiv 严格拦截，不得通过重复工程退款套利
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,tc=c.towns[0]
+    const f=c.facilities.find(x=>x.town===0)
+    assert.ok(f)
+    tc.queue=[{id:c.nextId++,category:'facility',kind:f.kind,era:f.era,p:f.p,totalWork:1,progress:0,paidCost:{电子芯片:9999}}]
+    assert.equal(civSave.validCiv(w),false,'伐木场队列塞入非法 paidCost:{电子芯片:9999} 必须被 validCiv 拒绝')
+    // 合法造价的伐木场队列必须通过
+    tc.queue=[{id:c.nextId++,category:'facility',kind:'woodyard',era:0,p:f.p,totalWork:4,progress:0,paidCost:{原木:6},paidCash:4}]
+    assert.equal(civSave.validCiv(w),true,'合法造价的伐木场队列必须通过 validCiv')
+    // 重复 id 必须拒绝
+    tc.queue.push({...tc.queue[0]})
+    assert.equal(civSave.validCiv(w),false,'重复项目 id 的施工队列必须被 validCiv 拒绝')
+  }
+
+  // D01: 地底材料超过城镇仓库上限(capacity)时日结不得截断销毁权威库存
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,tc=c.towns[0],td=w.abyss.towns[0]
+    tc.demo.total=50;tc.demo.adult=24;tc.stock={};td.materials.chitin=250;td.materials.core=180;td.techEra=0
+    s.civic.regions[0].companies[1].closed=true
+    s.day=Math.floor(Date.UTC(2027,6,2)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(td.materials.chitin,250,`工厂停业时地底甲壳权威库存不得被仓库上限截断，实得 ${td.materials.chitin}`)
+    assert.equal(td.materials.core,180,`工厂停业时地底晶核权威库存不得被仓库上限截断，实得 ${td.materials.core}`)
+  }
+})
+
+test('P1回归：A05军力人力硬上限/B01停业与违约禁贷/B03退款立应收/B04敌对禁运与在途统一预留/C02拆毁废墟禁刷配套率/D02断电禁冷藏/D04离岗税率与教师实核',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],ledger=deps['./worldLedger']
+  const tech=deps['./worldTechnology'],tr=deps['./worldTransit'],fin=deps['./worldFinance'],prod=deps['./worldProduction']
+
+  // A05: 成年人口为 0 / 1 / 骤降至 12 时，军队与民兵总编制必须立即严守人力硬上限，不得超编
+  {
+    for(const [adult,initArmy] of [[0,1],[1,1],[12,30]]){
+      const w=createWorld(42,now,mind),s=w.society,b=s.civic,tc=w.civ.towns[0],o=ledger.office(0)
+      b.cash[o]=500;tc.stock={粮食:500,水:500};tc.forces.rationSupply=80;tc.forces.army=initArmy
+      // 真实调整户籍成年人口数量为 0 / 1 / 12（其余设为 10 岁未成年），贯穿人口普查→军力编制全链路
+      let keptAdults=0
+      for(const row of s.registry.rows){
+        if(row[3]!==0||row[5]<0)continue
+        if(keptAdults<adult){row[1]=s.day-25*365;keptAdults++}
+        else row[1]=s.day-10*365
+      }
+      tc.demo.total=s.counts[0].people;tc.demo.adult=adult
+      s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+      civSim.stepCivDay(net,s,w.abyss,w)
+      assert.ok(tc.forces.army+tc.forces.militia<=adult,`成年人口 ${adult} 时军队(${tc.forces.army})+民兵(${tc.forces.militia})不得超过青壮年人数`)
+      if(adult===0)assert.equal(tc.forces.army+tc.forces.militia+tc.gov.police,0,'无成年人口时常备军、民兵与巡警均须归零')
+    }
+  }
+
+  // B01: 银行停业或市政存在未清偿违约债券时，payRenovation/payBuildCost 均不得继续向银行发债，且正利率小额债须计息
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,r=b.regions[0],tc=w.civ.towns[0]
+    const bk=ledger.bank(0),of=ledger.office(0)
+    b.cash[bk]=500;b.cash[of]=0
+    for(const j of [0,2,5])b.cash[ledger.firm(0,j)]=0
+    r.companies[4].closed=true
+    tc.stock={钢材:50,机械零件:20,砖瓦水泥:50,原木:50,石材:50}
+    w.abyss.towns[0].techEra=4;w.abyss.towns[0].techPeak=4
+    const bondsBefore=b.contracts.filter(c=>c.kind==='债券').length
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(b.contracts.filter(c=>c.kind==='债券').length,bondsBefore,'银行停业时市政不得借发市政债/基建公债')
+    // 银行恢复营业但存在一笔违约债券时，仍不得再借新债
+    r.companies[4].closed=false;r.companies[4].staff=2
+    b.contracts.push({id:++b.serial,town:0,kind:'债券',a:bk,b:of,sum:14,rate:4,signed:b.day-200,due:b.day-20,state:'违约'})
+    const bondsAfterDefault=b.contracts.filter(c=>c.kind==='债券').length
+    s.day+=7;b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(b.contracts.filter(c=>c.kind==='债券').length,bondsAfterDefault,'存在未清偿违约债时不得继续向银行借发新债')
+    // 小额正利率债券到期偿付至少计 1 贝币利息（不再向下取整为 0 白嫖无息贷）
+    const wInt=createWorld(42,now,mind),sb=wInt.society.civic
+    const cSmall=ledger.contract(sb,{town:0,kind:'债券',a:ledger.bank(0),b:ledger.office(0),sum:14,rate:4,due:sb.day})
+    sb.cash[ledger.office(0)]=100
+    const bkBefore=sb.cash[ledger.bank(0)]
+    fin.financeDay(wInt.society)
+    assert.equal(cSmall.state,'履行')
+    assert.ok(sb.cash[ledger.bank(0)]-bkBefore>=15,`14 贝币 4% 债券到期应至少偿还 15(本14+息1)，实得 ${sb.cash[ledger.bank(0)]-bkBefore}`)
+  }
+
+  // B03: 重复工程退款时若施工方现金不足，必须生成真实应收债权合同而非仅写日志
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,tc=w.civ.towns[0],f=w.civ.facilities[0]
+    b.cash[ledger.firm(0,1)]=3
+    tc.queue=[{id:w.civ.nextId++,category:'facility',kind:f.kind,era:f.era,p:f.p,totalWork:1,progress:0,paidCost:{原木:6},paidCash:4}]
+    b.regions[0].companies[1].closed=false;b.regions[0].companies[1].staff=4
+    const loansBefore=b.contracts.filter(c=>c.b===ledger.firm(0,1)&&c.kind==='借贷'&&c.state==='有效').length
+    s.day=Math.floor(Date.UTC(2027,6,2)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    const loansAfter=b.contracts.filter(c=>c.b===ledger.firm(0,1)&&c.kind==='借贷'&&c.state==='有效')
+    assert.ok(loansAfter.length>loansBefore,'施工方余款不足以全额退还工程款时必须生成真实应收账款合同')
+    assert.equal(loansAfter.at(-1).sum,1,'应收账款金额应精确等于未退余额 4-3=1')
+  }
+
+  // B04: 外交处于 rivalry 敌对状态时，worldTransit 不得向敌对城市发运大宗工业物资
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ
+    w.time=new Date(2027,5,10,5,0).getTime()
+    c.relations={}
+    for(let i=1;i<c.towns.length;i++)c.relations['0-'+i]={trust:0,pact:'rivalry'}
+    const hub=0,reg=s.civic.regions[hub]
+    Object.assign(reg.stock,{燃料:50,水:40})
+    Object.assign(reg.companies[5],{closed:false,staff:3})
+    reg.companies[2].closed=false
+    c.towns[hub].assets={tractors:0,locomotives:0,trucks:3,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+    c.towns[hub].assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,activeTractors:0,activeLocomotives:0,activeTrucks:3,activeMachines:0,activeRobots:0,activeSpacecraft:0,drivers:3,agroCrew:0,techCrew:0}
+    s.civic.lines=[];c.railways=[]
+    for(const t of c.towns)t.stock.煤炭=0
+    c.towns[hub].stock.煤炭=100
+    tr.transportHour(w,net)
+    const rivalBulk=s.civic.lines.filter(x=>x.from===hub&&x.bulk&&Object.keys(x.bulk).length>0)
+    assert.equal(rivalBulk.length,0,`外交处于 rivalry 敌对状态时不得发运大宗工业物资，实发 ${JSON.stringify(rivalBulk.map(l=>[l.to,l.bulk]))}`)
+  }
+
+  // C02: 拆除或损毁落后建筑变成废墟/空城时，eraReadiness 不得把空分母当作 100% 配套达标
+  {
+    const w=createWorld(42,now,mind),s=w.society,td=w.abyss.towns[1],tc=w.civ.towns[1]
+    td.techEra=2;td.techPeak=2
+    const plan=net.layout.districts[1],city=s.counts[1].city
+    city.ruins={};city.kinds={}
+    for(let k=0;k<city.levels.length;k++)city.ruins[String(k)]=0
+    tc.powerGen=50
+    const res=tech.eraReadiness(net,s,td,w.civ)
+    assert.equal(res.ok,false,'全城建筑化为废墟时 eraReadiness 不得因空分母而判定配套达标')
+    assert.equal(res.code,'build')
+  }
+
+  // D02: 无实发电(powerGen=0)仅靠残留 1 单位电力库存不得长期享受冷链减腐效果
+  {
+    const w=createWorld(42,now,mind),s=w.society,tc=w.civ.towns[0]
+    w.abyss.towns[0].techEra=3;tc.powerGen=0;tc.powerDemand=80;tc.powerDeficit=80
+    tc.stock={鲜鱼:100,电力:1,原木:100,石材:100}
+    w.civ.facilities=w.civ.facilities.filter(f=>f.town!==0)
+    w.civ.zones=w.civ.zones.filter(z=>z.town!==0)
+    s.day=Math.floor(Date.UTC(2027,6,2)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok((tc.stock.鲜鱼??0)<=92,`无实发电仅残留 1 电时鲜鱼必须按常温腐败(-10)，而非冷链(-3)，实余 ${tc.stock.鲜鱼}`)
+  }
+
+  // D04: 离线教育要求城内有真实在岗公共教育部门教师/高学历教员（全员无教师且低学历时不得凭空涨学历），且离岗结薪与 taxRate 一致
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,r0=b.regions[0]
+    s.counts[0].city.extra=[{p:net.towns[0].p+12,kind:'学校',level:1}]
+    r0.companies[3].closed=false;r0.companies[3].staff=2
+    delete b.attendance
+    // 起始日设为 2027-01-01，城 0 全部成年人休病假不在岗且学历归零（无任何在岗健康教师或合格公共教员）
+    s.day=Math.floor(Date.UTC(2027,0,1)/dayLength);b.day=s.day
+    const kids=[]
+    for(const [slot,row] of s.registry.rows.entries()){
+      if(row[3]!==0||row[5]<0)continue
+      if(kids.length<6){row[1]=s.day-10*365;row[5]=0;b.workers[row[0]][0]=-1;b.workers[row[0]][2]=0;kids.push(row)}
+      else{row[5]=s.day+400;b.workers[row[0]][0]=0;b.workers[row[0]][2]=0}
+    }
+    for(let m=1;m<=12;m++){
+      s.day=Math.floor(Date.UTC(2027,m,1)/dayLength);b.day=s.day
+      prod.produceDay(net,s,0,1,true,2,0,0,12)
+    }
+    const gainedNoTeacher=kids.reduce((n,k)=>n+b.workers[k[0]][2],0)
+    assert.equal(gainedNoTeacher,0,'城内无在岗健康教师或合格公共教育人员时，离线教育不得凭空增长儿童学历')
+    // 验证 D06 结构化瓶颈诊断接口
+    const diag=civSim.diagnoseTownBottlenecks(net,s,w.abyss,w.civ,0)
+    assert.equal(diag.town,0)
+    assert.equal(typeof diag.treasury,'number')
+    assert.ok(Array.isArray(diag.scarcestGoods))
+  }
+})
+
+test('二轮审查回归：R01废墟防重叠/R02双电厂竣工一致性/R03企业联建原路退款/R04合同满额待结追偿/R05迁徙自预留放行/R06足额零借款/R07维修人力统一/R08家养牧场实耗冷链/L02铁路次选',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],ledger=deps['./worldLedger']
+  const dev=deps['./worldDevelopment'],animals=deps['./worldAnimals'],civSave=deps['./worldCivSave']
+
+  // R01: hp=0 能源设施废墟仍保留占地，禁止在其同格建村；若旧档已有重叠也不得原位复活压住新村
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,t=c.towns[0]
+    const p=dev.campSite(net,s,0,123,[],w)
+    assert.notEqual(p,undefined)
+    const f=c.facilities[0]
+    f.p=p;f.hp=0
+    const beforeN=s.civic.settlements.length
+    const built=dev.foundRefugeeSettlement(net,s,0,2027,4,p,w)
+    assert.equal(built,undefined,'hp=0 未清场的能源设施废墟仍须保留占地，禁止在其上新建村落')
+    assert.equal(s.civic.settlements.length,beforeN)
+    // 即使旧档里人为存在同格冲突，月度结算也不得把 hp=0 废墟原地复活与新村重叠
+    s.civic.settlements.push({id:99,town:0,p,year:2027,homes:1,empty:0,spur:[p],yards:[p],name:'旧档村',people:4,kinds:['民居'],refugee:true,wall:6,techEra:0,alert:0,underSiege:false,fallen:false,raidsRepelled:0})
+    t.stock={原木:80,石材:80,基础工具:20,砖瓦水泥:50,钢材:50}
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(f.hp,0,'同格已被既有村落占用时，废墟不得原位复活导致建筑重叠')
+  }
+
+  // R02 & R03: 缺电时第二座同类火电厂应正常竣工（不再立项批准却完工被拒）；若因满额真实取消，企业联建款须原路退回商行而非公署
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,t=c.towns[0],b=s.civic
+    w.abyss.towns[0].techEra=3;c.day=14
+    c.facilities=[{id:999,town:0,kind:'thermal_plant',p:net.towns[0].p+25,era:3,hp:100,active:true}]
+    t.powerDeficit=90;t.powerGen=0;t.powerDemand=90;t.stock={钢材:50,砖瓦水泥:50,煤炭:50,原木:50,石材:50}
+    b.cash.f0_3=0;b.cash.f0_2=500;b.regions[0].companies[2].closed=false
+    b.regions[0].companies[1].staff=5;b.regions[0].companies[1].closed=false
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(t.queue?.some(q=>q.kind==='thermal_plant'),'缺电且仅有 1 座火电厂时应成功立项第 2 座火电厂')
+    assert.equal(t.queue.find(q=>q.kind==='thermal_plant').paidPayer,'f0_2','企业联建立项必须记录真实付款账户 f0_2')
+    for(let d=0;d<20&&t.queue?.length;d++){
+      s.day++;b.day=s.day
+      civSim.stepCivDay(net,s,w.abyss,w)
+    }
+    assert.equal(c.facilities.filter(f=>f.town===0&&f.kind==='thermal_plant'&&f.hp>0).length,2,'第 2 座火电厂竣工时应正常落成投产，不得与立项规则冲突而取消')
+    // 构造已有 2 座满额火电厂后强制取消第 3 座由 f0_2 付款的工程：退款必须原路退回 f0_2，公署 f0_3 不得渔利
+    b.cash.f0_3=0;b.cash.f0_2=400;b.cash.f0_1=200
+    const f2Before=b.cash.f0_2,f3Before=b.cash.f0_3
+    t.queue=[{id:c.nextId++,category:'facility',kind:'thermal_plant',era:3,p:net.towns[0].p+30,totalWork:1,progress:0,paidCost:{砖瓦水泥:10,钢材:8},paidCash:22,paidPayer:'f0_2'}]
+    s.day++;b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(b.cash.f0_2,f2Before+22,'企业联建工程取消时实付经费必须原路退回商行 f0_2')
+    assert.equal(b.cash.f0_3,f3Before,'企业联建工程退款不得误入公署 f0_3')
+    assert.ok(civSave.validCiv(w),'含 paidPayer 的队列与完工存档须通过 validCiv')
+  }
+
+  // R04: 合同满额(180份全有效)且施工方无现金时，退款追偿不得蒸发，须落入持久化待结队列并可随后续资金/空位清偿
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,c=w.civ,t=c.towns[0]
+    b.cash.f0_1=0;b.cash.f0_2=500
+    while(b.contracts.length<180)ledger.contract(b,{town:0,kind:'借贷',a:'f0_4',b:'f0_2',due:b.day+90,rate:2,sum:1})
+    c.facilities=[
+      {id:901,town:0,kind:'thermal_plant',p:net.towns[0].p+22,era:3,hp:100,active:true},
+      {id:902,town:0,kind:'thermal_plant',p:net.towns[0].p+30,era:3,hp:100,active:true}
+    ]
+    t.queue=[{id:c.nextId++,category:'facility',kind:'thermal_plant',era:3,p:net.towns[0].p+35,totalWork:1,progress:0,paidCost:{砖瓦水泥:10,钢材:8},paidCash:22,paidPayer:'f0_2'}]
+    b.regions[0].companies[1].closed=false;b.regions[0].companies[1].staff=4
+    s.day=Math.floor(Date.UTC(2027,6,2)/dayLength);b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok((t.pendingRefunds?.length??0)>=1,'合同池满 180 份且施工方无现金时，未退余款必须持久化进入 pendingRefunds 不得蒸发')
+    assert.equal(t.pendingRefunds[0].amount,22)
+    assert.equal(t.pendingRefunds[0].payer,'f0_2')
+    assert.ok(civSave.validCiv(w),'含 pendingRefunds 的存档必须通过 validCiv')
+    // 次日施工方入账 30 后应自动清偿该笔待结退款给 f0_2
+    b.cash.f0_1=30
+    const f2Before=b.cash.f0_2
+    s.day++;b.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(b.cash.f0_2,f2Before+22,'施工方恢复资金后必须自动清偿 pendingRefunds 给原付款方 f0_2')
+    assert.equal(t.pendingRefunds?.length??0,0,'清偿完毕后 pendingRefunds 必须清空防重复退款')
+  }
+
+  // R05: 迁徙队抵达自己预留的 toP 时，不得被自身预留挡住而瞬移到另一格建村
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,t=c.towns[0],b=s.civic
+    t.stock={粮食:80,水:80};t.demo.total=s.counts[0].people+15;t.demo.adult=30
+    // 构造一次合法出发并到达原预留点
+    const hazards=w.abyss.sites.filter(st=>st.surface).map(st=>st.p)
+    const goal=dev.campSite(net,s,0,c.day,hazards,w)
+    assert.notEqual(goal,undefined)
+    const u={id:c.nextId++,kind:'refugee',name:'迁徙队',faction:'civil',town:0,mission:'migrate',era:0,settlers:6,
+      fromP:net.towns[0].p,toP:goal,p:goal,progress:1,speed:0.1,strength:22,maxStrength:22,morale:68,armed:2,vehicles:0,supplies:80,fuel:0,state:'moving',bornAt:now}
+    c.units.push(u)
+    const count=b.settlements.length
+    civSim.stepCivRealtime(w,net,1000,now+1000)
+    assert.equal(b.settlements.length,count+1)
+    assert.equal(b.settlements.at(-1).p,goal,'迁徙队抵达无外部冲突的预留地块时，必须在原预留坐标落村而非被自身预留阻挡')
+  }
+
+  // R06: 公款恰好等于工程款(22)时应直接足额支付，不得多余借出 1 贝币小额债券
+  {
+    // R06: 城 1 公款恰好等于火电厂造价(22)时直接足额支付，零基建公债、零小额债券
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,t=w.civ.towns[1]
+    b.cash.f1_3=22;b.cash.f1_4=500;b.regions[1].companies[4].closed=false
+    for(const j of [0,2,5])b.cash['f1_'+j]=10
+    b.contracts=[];t.stock={砖瓦水泥:10,钢材:8,煤炭:50}
+    w.abyss.towns[1].techEra=3
+    t.powerDeficit=80;t.powerDemand=80;t.powerGen=0
+    w.civ.facilities=w.civ.facilities.filter(f=>f.town!==1)
+    let d7=Math.floor(Date.UTC(2027,6,2)/dayLength)
+    while(d7%7!==0)d7++
+    s.day=d7;b.day=d7
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.ok(t.queue?.some(q=>q.kind==='thermal_plant'),'公款恰为 22 时应能直接立项 22 贝币火电厂')
+    assert.equal(b.contracts.filter(x=>x.kind==='债券'&&x.town===1).length,0,'公款恰好足额时不得多此一举向银行借出 1 贝币小额债券')
+    assert.equal(b.cash.f1_3,0,'足额付款后公署余额应恰好归零而非留 1 贝币并发 1 贝币债')
+  }
+
+  // R07: 工厂停业、在岗 0 人且公款 0 时，月度不得绕过人力与经费约束自动把受损设施修满
+  {
+    const w=createWorld(42,now,mind),s=w.society,c=w.civ,t=c.towns[0]
+    t.stock={原木:90,石材:90,基础工具:90,砖瓦水泥:50,钢材:50}
+    const f=c.facilities[0];f.hp=10
+    Object.assign(s.civic.regions[0].companies[1],{closed:true,staff:0})
+    s.civic.cash.f0_3=0
+    for(const j of [0,2,5])s.civic.cash['f0_'+j]=0
+    s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);s.civic.day=s.day
+    civSim.stepCivDay(net,s,w.abyss,w)
+    assert.equal(f.hp,10,'工厂停业、无施工人员且无资金时，设施耐久不得绕过人力/经费限制自动修复')
+  }
+
+  // R08: 非冬季无发电仅残留 1 单位电量时，桌宠家养牧场鲜肉不得白嫖永久冷链保鲜
+  {
+    const w0=createWorld(42,now,mind),w1=createWorld(42,now,mind),w2=createWorld(42,now,mind)
+    w0.built=[];w0.animals={livestock:[],meat:120};w0.civ.towns[0].stock.电力=0;w0.civ.towns[0].powerGen=0
+    w1.built=[];w1.animals={livestock:[],meat:120};w1.civ.towns[0].stock.电力=1;w1.civ.towns[0].powerGen=0
+    w2.built=[];w2.animals={livestock:[],meat:120};w2.civ.towns[0].stock.电力=20;w2.civ.towns[0].powerGen=40
+    animals.stepRanchDay(w0,now,1)
+    animals.stepRanchDay(w1,now,1)
+    animals.stepRanchDay(w2,now,1)
+    assert.equal(w1.animals.meat,w0.animals.meat,'非冬季仅 1 单位余电且无实发电时家养鲜肉须按常温损耗，不得白嫖冷链')
+    assert.ok(w2.animals.meat>w0.animals.meat&&w2.civ.towns[0].stock.电力===19,'有真实供电/足额储电时家养鲜肉冷藏须实际扣除 1 单位电力')
+  }
+
+  // L02: 首选最长铁路线路造价超预算时，AI 必须继续尝试次选可负担线路，不能只看 railCands[0] 就直接放弃
+  {
+    const w=createWorld(42,now,mind),s=w.society,b=s.civic,c=w.civ
+    const hub=5,tc=c.towns[hub]
+    w.abyss.towns[hub].techEra=3;w.abyss.towns[hub].techPeak=3
+    tc.assets={tractors:0,locomotives:2,trucks:0,machines:2,robots:0,spacecraft:0,orbitalCollectors:0}
+    tc.assetOps={brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,activeTractors:0,activeLocomotives:2,activeTrucks:0,activeMachines:2,activeRobots:0,activeSpacecraft:0,drivers:2,agroCrew:0,techCrew:4}
+    // 找城 5 相邻的非海路边，把排序第一的邻城设为敌对(rivalry)，验证 AI 自动转选次选邻城开工蒸汽铁路
+    const adj=net.links.map((l,idx)=>({l,idx})).filter(({l})=>!l.sea&&(l.a===hub||l.b===hub))
+    if(adj.length>=2){
+      adj.sort((x,y)=>{
+        const ox=x.l.a===hub?x.l.b:x.l.a,oy=y.l.a===hub?y.l.b:y.l.a
+        return (s.counts[oy].people+net.towns[oy].ore*80)-(s.counts[ox].people+net.towns[ox].ore*80)
+      })
+      const firstOther=adj[0].l.a===hub?adj[0].l.b:adj[0].l.a
+      const rk=hub<firstOther?`${hub}-${firstOther}`:`${firstOther}-${hub}`
+      c.relations={[rk]:{trust:0,pact:'rivalry'}}
+      tc.stock.钢材=40;tc.stock.原木=40;b.cash[ledger.office(hub)]=200
+      s.day=Math.floor(Date.UTC(2027,6,1)/dayLength);b.day=s.day
+      civSim.stepCivDay(net,s,w.abyss,w)
+      assert.ok(tc.queue?.some(q=>q.category==='rail'&&q.targetId!==adj[0].idx),'首选线路不可行时铁路 AI 必须继续尝试次选可行线路并成功立项')
+    }
+  }
+  function c_town(w){return w.civ.towns[0]}
+})
+
+test('现实经济重构回归：分时代币制/物理单位/RMB购买力与动态工程造价/复式记账与资产负债恒等/破产复苏/危机冲击/旧档一次性迁移/三端溢出拦截',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],econMod=deps['./worldEconomy']
+
+  // 1. 分时代币制（0-6时代）、物理单位、万/亿/万亿格式化
+  assert.equal(econMod.currencyByEra.length,7)
+  assert.match(econMod.currencyByEra[0].regimeName,/以物易物|贝壳/)
+  assert.match(econMod.currencyByEra[1].regimeName,/铜钱|碎银/)
+  assert.match(econMod.currencyByEra[4].regimeName,/现代信用法币/)
+  assert.match(econMod.currencyByEra[5].regimeName,/数字货币/)
+  assert.match(econMod.currencyByEra[6].regimeName,/星际/)
+  assert.equal(econMod.formatMoney(8500,4),'¥8,500元')
+  assert.equal(econMod.formatMoney(125000,4),'¥12.50万元')
+  assert.equal(econMod.formatMoney(350_000_000,4),'¥3.50亿元')
+  assert.equal(econMod.formatMoney(2_400_000_000_000,4),'¥2.40万亿元')
+  assert.equal(econMod.resourceUnits.粮食.unit,'吨')
+  assert.equal(econMod.resourceUnits.电力.unit,'千瓦时')
+  assert.equal(econMod.resourceUnits.燃油.unit,'升')
+  assert.equal(econMod.resourceUnits.肉类.unit,'公斤')
+  assert.match(econMod.formatResourceQty('电力',12),/千瓦时/)
+
+  // 2. 现代(时代4)真实 RMB 购买力规模、动态基建造价与宏观-微观双层不重复计数
+  const w=createWorld(42,now,mind),s=w.society,c=w.civ,t0=c.towns[0]
+  w.abyss.towns[0].techEra=4;w.abyss.towns[0].techPeak=4
+  t0.demo.capacity=4000;t0.foodOutput=180;t0.livestockOutput=80;t0.powerGen=240;t0.stock.粮食=200;t0.stock.电力=180
+  delete t0.econ
+  delete c.econVersion
+  // 旧存档缺少 econ 与 econVersion 必须 100% 通过校验（零旧档破坏）
+  assert.equal(civSave.validCiv(w),true,'不含 econ 的旧存档必须完全通过存档校验')
+  // ensureCiv 触发一次性确定性迁移
+  civSim.ensureCiv(w)
+  assert.equal(c.econVersion,1)
+  assert.ok(t0.econ,'旧存档加载后必须完成一次性经济数据迁移')
+  assert.equal(t0.econ.currencyEra,4)
+  assert.ok(t0.econ.avgWageMonthly>=4000&&t0.econ.avgWageMonthly<=35000,'现代居民月薪应在现实数千至数万元区间')
+  assert.ok(t0.econ.macroPop>=t0.demo.total&&t0.econ.macroPop>=s.counts[0].people&&t0.econ.macroPop>=10000,'现代城市在实有粮食/供电与住宅支撑下宏观人口应同步扩大且不低于微观居民数')
+  assert.ok(t0.econ.gdpAnnual>=1_000_000_000,'现代城市年 GDP 应达到数十亿以上现实规模')
+  assert.ok(t0.econ.firms.some(f=>f.fixedAssets+f.cash+f.inventoryVal>=10_000_000),'现代企业资产应达到数千万至百亿元现实规模')
+  for(const f of t0.econ.firms){
+    assert.equal(f.equity,f.cash+f.inventoryVal+f.fixedAssets-f.debt,'六大行业资产负债表须严格恒等: equity = cash + inv + fixed - debt')
+  }
+  const budgets=econMod.previewTownInfraBudgets(t0.econ,4)
+  assert.ok(budgets.powerPlant.totalCost>=10_000_000&&budgets.powerPlant.landCost>0&&budgets.powerPlant.laborCost>0&&budgets.powerPlant.materialCost>0,'核电/火电厂造价须由材料/人工/土地/设备动态计算达到现实规模')
+  const shortRail=econMod.estimateProjectCostYuan(t0.econ,4,{category:'rail',kind:'electric',cost:{钢材:8,铜材线缆:6},days:24,distanceKm:10})
+  const longRail=econMod.estimateProjectCostYuan(t0.econ,4,{category:'rail',kind:'electric',cost:{钢材:8,铜材线缆:6},days:48,distanceKm:60})
+  assert.ok(longRail.totalCost>shortRail.totalCost&&longRail.logisticsCost>shortRail.logisticsCost&&longRail.landCost>shortRail.landCost,'更长运距与工期的铁路造价必须动态高于短距离工程')
+  const resSamples=econMod.sampleResidentEconomics(s,c,0,6)
+  assert.ok(resSamples.length>0&&resSamples.length<=s.counts[0].people&&resSamples.every(r=>r.personalAssets>0),'可见具名居民月薪与个人资产映射须真实且不重复统计人口')
+
+  // 3. 时代币制演进 + 危机冲击(停电+围城+缺粮)导致通胀/失业/赤字上升 + 破产坏账核销与灾后复产复苏
+  const prevCpi=t0.econ.cpi
+  const firmInd=t0.econ.firms[1]
+  firmInd.cash=0;firmInd.debt=Math.round(firmInd.fixedAssets*0.95+firmInd.inventoryVal+50_000_000)
+  econMod.syncTownEconAggregates(t0.econ)
+  t0.stock.粮食=0;t0.stock.煤炭=0;t0.stock.电力=0;t0.powerDemand=120;t0.powerDeficit=120
+  w.abyss.towns[0].underSiege=true
+  s.civic.regions[0].food={...(s.civic.regions[0].food??{}),pressure:35}
+  for(let m=0;m<4;m++){
+    c.day+=30
+    econMod.stepTownEconomyMonth(net,s,w.abyss,c,t0,0)
+  }
+  assert.ok(t0.econ.cpi>prevCpi,'停电、围城与缺粮冲击必须推高 CPI 物价')
+  assert.ok(t0.econ.firms[1].bankrupt&&t0.econ.writeOffs>0,'资不抵债企业必须触发正式破产并产生坏账核销记账')
+  assert.ok(t0.econ.ledger.some(e=>e[1]==='writeoff'),'破产核销必须进入复式会计流水')
+  // 解除危机后银行重整放贷复产 + 晋升时代 5 触发数字货币发行记账
+  w.abyss.towns[0].underSiege=false
+  w.abyss.towns[0].techEra=5
+  t0.stock.粮食=200;t0.stock.煤炭=200;t0.stock.电力=200;t0.powerDeficit=0
+  s.civic.regions[0].food={...(s.civic.regions[0].food??{}),pressure:0}
+  s.civic.regions[0].companies[1].closed=false
+  t0.econ.treasury=Math.max(t0.econ.treasury,500_000_000)
+  for(let m=0;m<3;m++){
+    c.day+=30
+    econMod.stepTownEconomyMonth(net,s,w.abyss,c,t0,0)
+  }
+  assert.equal(t0.econ.currencyEra,5,'时代升级后币制必须自动演进到数字货币')
+  assert.equal(t0.econ.firms[1].bankrupt,false,'危机解除且流动性恢复后破产行业应能完成重组复产')
+  assert.ok(t0.econ.ledger.some(e=>e[1]==='issue')&&t0.econ.ledger.some(e=>e[1]==='loan'),'货币发行与贷款重组必须有完整会计记录')
+  assert.equal(civSave.validCiv(w),true,'危机与复苏后的经济状态必须完整通过存档校验')
+
+  // 4. 校验安全边界：篡改资产负债恒等或超过 1e15 溢出上限必须被拦截
+  const badEq=structuredClone(w)
+  badEq.civ.towns[0].econ.firms[0].equity+=1
+  assert.equal(civSave.validCiv(badEq),false,'篡改企业资产负债恒等式必须被拦截')
+  const badOverflow=structuredClone(w)
+  badOverflow.civ.towns[0].econ.gdpAnnual=econMod.MAX_ECON_MONEY+1
+  assert.equal(civSave.validCiv(badOverflow),false,'超过安全整数上限 1e15 的金额必须被拦截防溢出')
+})
+
+test('经济专项审查回归：E01权威国库联动/E02重整对手分录/E03分红入户/E04全账跨户校验/E05空城零营收/E06停业零营收/E07物流复工/E08宏观人口物理联动/E09CPI满12月同比/E10真实交割净出口',()=>{
+  const net=civ.civilization(42),civSim=deps['./worldCivSim'],civSave=deps['./worldCivSave'],econMod=deps['./worldEconomy'],ledger=deps['./worldLedger'],fin=deps['./worldFinance']
+  const base=createWorld(42,now,mind)
+  econMod.ensureWorldEconomy(net,base.society,base.abyss,base.civ)
+
+  // E01: 权威国库与实际工程付款严格联动（4组对照 + 退款回账）
+  {
+    const runCase=(treasury,cash)=>{
+      const x=structuredClone(base),t=x.civ.towns[0],b=x.society.civic
+      t.econ.treasury=treasury
+      b.regions[0].companies[4].closed=true
+      for(const k of [0,2,5])b.cash[ledger.firm(0,k)]=0
+      b.cash[ledger.office(0)]=cash
+      t.stock={钢材:8,砖瓦水泥:10}
+      const out={}
+      const ok=civSim.payBuildCost(x.society,0,t.stock,{钢材:8,砖瓦水泥:10},22,out,x.civ)
+      return {ok,treasury:t.econ.treasury,cash:b.cash[ledger.office(0)],firmCash:t.econ.firms[1].cash,ledger:t.econ.ledger,out,econ:t.econ}
+    }
+    const c00=runCase(0,0)
+    assert.equal(c00.ok,false,'E01: 宏观与微观均无资金时必须拒付')
+    const c10=runCase(1_000_000_000_000,0)
+    assert.equal(c10.ok,true,'E01: 万亿国库足额时必须允许直接支付工程款')
+    assert.ok(c10.treasury<1_000_000_000_000,'E01: 支付工程款后国库余额必须真实扣减')
+    assert.ok(c10.ledger.some(e=>e[1]==='project'),'E01: 工程付款必须在总账留下可追溯凭证')
+    assert.equal(econMod.validTownEconomy(c10.econ),true,'E01: 工程付款后经济账本须满足全部恒等式')
+    const c01=runCase(0,100)
+    assert.equal(c01.ok,false,'E01: 权威国库归零时不得绕过国库直接用小额公署余额付款')
+    assert.equal(c01.cash,100,'E01: 拒付后公署余额不得被扣除')
+    const c11=runCase(1_000_000_000_000,100)
+    assert.equal(c11.ok,true,'E01: 双层均有预算时须同步实扣')
+    assert.equal(c11.cash,78,'E01: 微观账本须扣除 22')
+    assert.ok(c11.treasury<1_000_000_000_000,'E01: 宏观国库须按同一凭证同步扣除对应人民币金额')
+  }
+
+  // E02: 破产重整必须有严格对手分录（银行停业走财政注资，无出资方则重整失败，银行营业走等额借贷）
+  {
+    // 2a: 银行停业 + 财政有钱 -> 走财政注资（扣减国库、不增假贷款、不记 loan）
+    const x=structuredClone(base),t=x.civ.towns[0],r=x.society.civic.regions[0],f=t.econ.firms[1]
+    f.bankrupt=true;f.cash=0;f.debt=0;f.equity=f.inventoryVal+f.fixedAssets
+    t.econ.bankLoans=t.econ.firms.reduce((n,u)=>n+u.debt,0)
+    t.econ.treasury=100_000_000;r.companies[1].closed=false;r.companies[1].staff=4;r.companies[4].closed=true
+    r.upkeep.blackout=false;t.powerDeficit=0;x.abyss.towns[0].alert=0
+    const trBefore=t.econ.treasury
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,t,0)
+    assert.equal(f.bankrupt,false,'E02a: 银行停业但财政有充足国库时可由财政注资重整')
+    assert.equal(f.debt,0,'E02a: 财政注资重整不得凭空生成银行负债')
+    assert.ok(t.econ.treasury<trBefore,'E02a: 财政注资必须真实扣减财政国库')
+    assert.equal(t.econ.ledger.some(e=>e[1]==='loan'&&e[5].includes('重整')),false,'E02a: 银行停业时绝不得登记商业银行重整贷款')
+    assert.equal(econMod.validTownEconomy(t.econ),true)
+
+    // 2b: 银行停业且财政归零 -> 无出资方，重整必须失败
+    const xNo=structuredClone(base),tNo=xNo.civ.towns[0],rNo=xNo.society.civic.regions[0],fNo=tNo.econ.firms[1]
+    fNo.bankrupt=true;fNo.cash=0;fNo.debt=0;fNo.equity=fNo.inventoryVal+fNo.fixedAssets
+    tNo.econ.bankLoans=tNo.econ.firms.reduce((n,u)=>n+u.debt,0)
+    tNo.econ.treasury=0;rNo.companies[1].closed=false;rNo.companies[1].staff=4;rNo.companies[4].closed=true
+    rNo.upkeep.blackout=false;tNo.powerDeficit=0;xNo.abyss.towns[0].alert=0
+    econMod.stepTownEconomyMonth(net,xNo.society,xNo.abyss,xNo.civ,tNo,0)
+    assert.equal(fNo.bankrupt,true,'E02b: 银行停业且国库归零时无合法出资方，不得凭空重整')
+    assert.equal(fNo.cash,0,'E02b: 重整失败时企业现金须仍为 0')
+
+    // 2c: 银行营业 -> 重整贷款金额与新增负债、新增现金严格 1:1 相等（零凭空净资产）
+    const xBk=structuredClone(base),tBk=xBk.civ.towns[0],rBk=xBk.society.civic.regions[0],fBk=tBk.econ.firms[1]
+    fBk.bankrupt=true;fBk.cash=0;fBk.debt=0;fBk.equity=fBk.inventoryVal+fBk.fixedAssets
+    tBk.econ.bankLoans=tBk.econ.firms.reduce((n,u)=>n+u.debt,0)
+    tBk.econ.treasury=0;rBk.companies[1].closed=false;rBk.companies[1].staff=4;rBk.companies[4].closed=false;rBk.companies[4].staff=2
+    rBk.upkeep.blackout=false;tBk.powerDeficit=0;xBk.abyss.towns[0].alert=0
+    econMod.stepTownEconomyMonth(net,xBk.society,xBk.abyss,xBk.civ,tBk,0)
+    assert.equal(fBk.bankrupt,false,'E02c: 银行正常营业时应放贷重整')
+    assert.equal(fBk.cash,fBk.debt,'E02c: 贷款重整新增现金必须与新增债务严格 1:1 相等，禁止凭空多出净资产')
+    const loanEntry=tBk.econ.ledger.find(e=>e[1]==='loan'&&e[5].includes('重整'))
+    assert.ok(loanEntry&&loanEntry[4]===fBk.debt,'E02c: 重整贷款分录金额必须与实际新增债务一致')
+  }
+
+  // E03: 企业分红必须真实流入持股家庭与分红税国库，并记入总账流水（不得凭空乘 0.92 蒸发）
+  {
+    const runDiv=(delta)=>{
+      const x=structuredClone(base),e0=x.civ.towns[0].econ,f=e0.firms[1]
+      f.cash=100_000_000+delta;f.debt=0;f.equity=f.cash+f.inventoryVal+f.fixedAssets
+      e0.bankLoans=e0.firms.reduce((n,u)=>n+u.debt,0)
+      econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,x.civ.towns[0],0)
+      return {cash:f.cash,tiers:e0.householdTiers,treasury:e0.treasury,divLogs:e0.ledger.filter(j=>j[5].includes('分红'))}
+    }
+    const d0=runDiv(0),d1=runDiv(100_000_000)
+    assert.ok(d1.divLogs.length>0,'E03: 超额现金分红必须有明确分红会计流水')
+    assert.ok(d1.tiers[2]>d0.tiers[2]||d1.tiers[1]>d0.tiers[1],'E03: 多派发的分红必须真实进入持股家庭账户，不得凭空蒸发')
+    assert.ok(d1.treasury>d0.treasury,'E03: 分红股息税必须真实进入财政国库')
+  }
+
+  // E04: 全账跨账户一致性校验（bankLoans / fiscalDeficit / m2 / bankDeposits）
+  {
+    const x=structuredClone(base),e=x.civ.towns[0].econ
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,x.civ.towns[0],0)
+    assert.equal(econMod.validTownEconomy(e),true,'E04: 正常月结后经济数据必须通过全账校验')
+    const badLoan=structuredClone(e);badLoan.bankLoans=0
+    assert.equal(econMod.validTownEconomy(badLoan),false,'E04: 篡改 bankLoans 与企业负债合计不符必须被拦截')
+    const badDef=structuredClone(e);badDef.fiscalDeficit=99999999
+    assert.equal(econMod.validTownEconomy(badDef),false,'E04: 篡改 fiscalDeficit 与收支差额不符必须被拦截')
+    const badM2=structuredClone(e);badM2.m2=0
+    assert.equal(econMod.validTownEconomy(badM2),false,'E04: 篡改 m2 与存款+基础货币口径不符必须被拦截')
+    const badDep=structuredClone(e);badDep.bankDeposits=0
+    assert.equal(econMod.validTownEconomy(badDep),false,'E04: bankDeposits 小于企业现金总额必须被拦截')
+  }
+
+  // E05: 无人空城严禁产生本地工资、营业收入与本地税收
+  {
+    const x=structuredClone(base),t=x.civ.towns[0],r=x.society.civic.regions[0]
+    x.society.counts[0].people=0;t.demo.total=0;t.demo.adult=0;x.abyss.towns[0].fallen=true
+    for(const co of r.companies){co.closed=true;co.staff=0}
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,t,0)
+    assert.equal(t.econ.macroPop,0,'E05: 空城宏观人口必须为 0')
+    assert.equal(t.econ.firms[1].revenue,0,'E05: 空城工业营收必须为 0')
+    assert.equal(t.econ.fiscalRevenue,0,'E05: 空城财政税收必须为 0')
+    assert.equal(t.econ.gdpAnnual,0,'E05: 空城年 GDP 必须为 0')
+    assert.equal(econMod.validTownEconomy(t.econ),true,'E05: 空城账本须继续满足跨户校验')
+  }
+
+  // E06: 微观全部停业的企业月营收必须为 0（不可乘 0.45 伪造营业收入）
+  {
+    const x=structuredClone(base),t=x.civ.towns[0],r=x.society.civic.regions[0]
+    for(const co of r.companies){co.closed=true;co.staff=0}
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,t,0)
+    assert.equal(t.econ.firms[1].revenue,0,'E06: 微观停业工业企业不得产生虚假月营业收入')
+    assert.ok(t.econ.unemploymentBps>=8000,'E06: 全城企业停业时失业率必须如实飙升')
+    const samples=econMod.sampleResidentEconomics(x.society,x.civ,0,6)
+    assert.ok(samples.every(sr=>sr.monthlyWage===0),'E06: 雇主已停业时抽样居民月薪须为 0')
+  }
+
+  // E07: 居民城公署余额仅 1 但银行或姐妹企业富余时，停业的交通物流企业(companies[5])可通过市场重整/收购复工
+  {
+    const x=structuredClone(base),b=x.society.civic,r=b.regions[0]
+    r.companies[5].closed=true;r.companies[5].staff=0
+    b.cash[ledger.office(0)]=1
+    b.cash[ledger.firm(0,5)]=0
+    b.cash[ledger.firm(0,2)]=400
+    b.titles['equipment0_5']=ledger.title(ledger.bank(0))
+    const supBefore=Object.values(b.cash).reduce((n,v)=>n+v,0)
+    b.supply=supBefore
+    fin.financeMonth(net,x.society,0,12)
+    assert.equal(r.companies[5].closed,false,'E07: 公署缺钱但姐妹商行/银行富余且有居民城时，停业交通物流企业应能完成收购或重整复工')
+    assert.equal(Object.values(b.cash).reduce((n,v)=>n+v,0),supBefore,'E07: 企业收购复工过程微观货币总量必须严格守恒')
+  }
+
+  // E08: 宏观人口受物理粮食/供电/住宅承载力共同约束（杜绝 131 人小城膨胀到 1200 万）且消耗真实资源
+  {
+    const x=structuredClone(base),t=x.civ.towns[0]
+    x.abyss.towns[0].techEra=4;t.demo.capacity=2000;t.foodOutput=20;t.livestockOutput=10;t.powerGen=40;t.stock.粮食=50;t.stock.电力=40
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,t,0)
+    assert.ok(t.econ.macroPop<500_000&&t.econ.macroPop>=t.demo.total,'E08: 宏观人口必须与物理粮食/供电承载力匹配，禁止脱离物理产出虚高至千万级')
+  }
+
+  // E09: CPI 同比必须回看满 12 个间隔（length - 13）
+  {
+    const x=structuredClone(base),e=x.civ.towns[0].econ
+    e.cpiHistory=[8000,...Array(11).fill(10000)];e.cpi=10000
+    econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,x.civ.towns[0],0)
+    const expectedYoy=Math.round((e.cpi-8000)/8000*10000)
+    assert.equal(e.inflationBps,expectedYoy,'E09: 满 13 个月度点后 CPI 同比必须对比 12 个月前(length-13)而非 11 个月前')
+  }
+
+  // E10: 无关铁路与断轨铁路绝不得虚增城市 GDP；真实逐小时交割货运才计入始发城出口与到站城进口
+  {
+    const edge=net.links.findIndex(l=>!l.sea),{a,b:end}=net.links[edge]
+    const unrelated=net.towns.findIndex((_,j)=>j!==a&&j!==end)
+    const runGdp=(rail)=>{
+      const x=structuredClone(base)
+      x.civ.railways=rail
+      econMod.stepTownEconomyMonth(net,x.society,x.abyss,x.civ,x.civ.towns[unrelated],unrelated)
+      return x.civ.towns[unrelated].econ.gdpAnnual
+    }
+    const gNone=runGdp([])
+    const gBroken=runGdp([{link:edge,hp:0,builtPct:100,gauge:'steam',freightTotal:0}])
+    const gFull=runGdp([{link:edge,hp:0,builtPct:100,gauge:'steam',freightTotal:10000}])
+    assert.equal(gBroken,gNone,'E10: 断轨/无关铁路绝不得增加无关城市的 GDP')
+    assert.equal(gFull,gNone,'E10: 仅挂历史累计货运数字绝不得增加无关城市的 GDP')
+    // 验证逐小时真实交割记入进出口且跨城净出口抵销为 0
+    const ev=deps['./worldEvents'],start=new Date(2027,5,10,5).getTime()
+    const x=createWorld(42,start,mind)
+    econMod.ensureWorldEconomy(net,x.society,x.abyss,x.civ)
+    for(const i of [a,end]){
+      x.abyss.towns[i].techEra=3
+      const r=x.society.civic.regions[i],t=x.civ.towns[i],city=x.society.counts[i].city
+      city.extra=[...(city.extra??[]),{p:net.towns[i].p+16,kind:'车站',level:1}]
+      Object.assign(r.companies[5],{closed:false,staff:4});Object.assign(r.stock,{燃料:30,水:30})
+      t.assets={tractors:0,locomotives:3,trucks:0,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
+      t.assetOps={activeLocomotives:3,brokenLocomotives:0,drivers:4}
+      t.stock.煤炭=i===a?100:0
+    }
+    x.civ.railways=[{link:edge,gauge:'steam',hp:100,builtPct:100,freightTotal:0}]
+    for(let at=start+3600000;at<=start+7*3600000;at+=3600000)ev.progressEvents(x,at,false)
+    assert.ok(x.civ.railways[0].freightTotal>0,'E10: 逐小时运输应完成真实铁路货运交割')
+    assert.ok((x.civ.towns[a].econ.monthExports??0)>0,'E10: 始发城真实交割后必须计入当月出口货值')
+    assert.equal(x.civ.towns[a].econ.monthExports,x.civ.towns[end].econ.monthImports,'E10: 双城交割的出口与进口货值必须严格相等、内贸净额抵销')
+  }
 })

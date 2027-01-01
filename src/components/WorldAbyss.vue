@@ -3,7 +3,7 @@ import {computed,ref} from 'vue'
 import type {World} from '../lib/companionWorld'
 import {civilization} from '../lib/worldCivilization'
 import {settlementTier} from '../lib/worldLedger'
-import {researchStatus} from '../lib/worldTechnology'
+import {eraReadiness,researchStatus} from '../lib/worldTechnology'
 import {regions} from '../lib/worldMap'
 import {
   abyssStages,clades,habitatNames,materialNames,outcomeMeta,petPathNames,relationNames,
@@ -33,6 +33,7 @@ const townRows=computed(()=>{
   const history=society.civic?.history.slice().reverse()??[]
   return abyss.value?.towns.map((td,i)=>{
     const research=researchStatus(net.value,society,td)
+    const readiness=eraReadiness(net.value,society,td,civ)
     const milestone=history.find(([,town,text])=>town===i&&/试制|技术提升|技术经验|科技退回/.test(text))
     const macro=civ?.towns[i]?.demo.total
     if(!research)return {td,macro,milestone,plan:undefined}
@@ -42,8 +43,8 @@ const townRows=computed(()=>{
     const pending=research.projects.filter(project=>!project.done)
     const first=gaps[0],missing=pending[0]?.missing
     const more=gaps.length>1?'，另有 '+(gaps.length-1)+' 项未达标':''
-    const obstacle=research.hold||research.plant||(first?`${first.name} ${first.value}/${first.need}${more}`:missing?'试制需要'+missing:'')
-    return {td,macro,milestone,plan:{...research,points,checks,obstacle,completed:research.projects.length-pending.length}}
+    const obstacle=research.hold||research.plant||(first?`${first.name} ${first.value}/${first.need}${more}`:missing?'试制需要'+missing:!readiness.ok?readiness.missing:'')
+    return {td,macro,milestone,plan:{...research,ready:research.ready&&readiness.ok,points,checks,obstacle,completed:research.projects.length-pending.length}}
   })??[]
 })
 const dynamicSettlements=computed(()=>props.world.society.civic?.settlements??[])

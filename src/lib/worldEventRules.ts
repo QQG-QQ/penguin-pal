@@ -7,7 +7,7 @@ import {locals,pair} from './worldEventPeople'
 import {distance,fields,noise,regions,sites,tile} from './worldMap'
 import {environment} from './worldNature'
 import {flight} from './worldSurvey'
-import {service} from './worldTown'
+import {cityLots,service} from './worldTown'
 import {localFestival} from './worldCommunity'
 
 export type Candidate={kind:Kind;town:number;p:number;people?:number[];plot?:number;detail?:string;link?:number}
@@ -101,7 +101,8 @@ function localEvent(w:World,town:number,kind:Kind,cl:ReturnType<typeof calendar>
       const shop=kind==='opening'?'杂货铺':'科研站'
       if(!service(plan,c,shop)||c.stores<40)return
       const worker=locals(w,town).find(a=>(kind==='opening'?a.role==='商人':['科研员','研究员'].includes(a.role))&&!a.sick)
-      if(worker)return {...base,p:plan.parcels.find(a=>a.kind===shop)!.p,people:[worker.key]}
+      const site=cityLots(plan,c.city).find(a=>!a.removed&&a.hp>0&&(a.kind===shop||(shop==='科研站'?/科研|学院|实验室/.test(a.kind):/杂货铺|商行|百货|超市/.test(a.kind))))
+      if(worker)return {...base,p:site?.p??t.market,people:[worker.key]}
       return
     }
     case 'care':{

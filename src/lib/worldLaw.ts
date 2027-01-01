@@ -129,7 +129,7 @@ export function governance(map:Network,s:Society,i:number){
   if(r.pollution>policy.limit&&policy.active&&staff.has(5)&&service(plan,c,'巡防所')){
     file(b,{town:i,law:7,actor:firm(i,1),claimant:office(i),amount:8,proof:['排放监测'],witness:[staff.get(5)!]})
   }
-  if(r.protected&&transfer(b,office(i),firm(i,0),1,'服务'))r.pollution=Math.max(0,r.pollution-2)
+  if(r.protected&&!r.companies[0].closed&&r.companies[0].staff>0&&transfer(b,office(i),firm(i,0),1,'服务'))r.pollution=Math.max(0,r.pollution-2)
   for(const d of b.cases){
     if(d.town!==i||d.stage===8||d.due>b.day)continue
     proceed(s,d,staff)

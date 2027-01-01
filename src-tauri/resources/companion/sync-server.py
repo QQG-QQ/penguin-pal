@@ -991,9 +991,19 @@ def validate_escrow(book):
             raise ValueError("invalid freight order")
         held[key] = amount
     total = 0
+    bulk_goods = {"煤炭", "铁矿", "原油", "钢材", "砖瓦水泥", "化肥", "机械零件", "电子芯片"}
     for line in book["lines"]:
         if not isinstance(line, dict) or not isinstance(line.get("cargo"), dict):
             raise ValueError("invalid cargo")
+        if "bulk" in line:
+            bulk = line["bulk"]
+            cargo_sum = sum(v for v in line["cargo"].values() if type(v) is int and v > 0)
+            cap = line.get("capacity") if type(line.get("capacity")) is int else (40 if line.get("mode") == 2 else 12)
+            if (not isinstance(bulk, dict) or not bulk or len(bulk) > 8
+                    or "foot" in line or "withdrawing" in line or line.get("mode") not in (0, 2)
+                    or any(k not in bulk_goods or type(v) is not int or not 1 <= v <= 64 for k, v in bulk.items())
+                    or sum(bulk.values()) > 32 or cargo_sum + sum(bulk.values()) > cap):
+                raise ValueError("invalid bulk cargo")
         if "aid" in line:
             if (type(line["aid"]) is not int or not 0 <= line["aid"] <= 10 or "contract" in line or "foot" in line
                     or line["cargo"] != {"粮食": 6} or type(line["cargo"]["粮食"]) is not int):
@@ -1365,34 +1375,197 @@ def validate_world(data, previous):
                         or any(type(a.get(k)) is not int or a[k] < 0
                                for k in ("tractors", "locomotives", "trucks", "machines", "robots", "spacecraft", "orbitalCollectors"))):
                     raise ValueError("invalid civ town assets")
+            if "assetOps" in t:
+                o = t["assetOps"]
+                if (not isinstance(o, dict)
+                        or any(type(o.get(k)) is not int or o[k] < 0
+                               for k in ("brokenTractors", "brokenLocomotives", "brokenTrucks", "brokenMachines", "brokenRobots", "brokenSpacecraft",
+                                         "activeTractors", "activeLocomotives", "activeTrucks", "activeMachines", "activeRobots", "activeSpacecraft",
+                                         "drivers", "agroCrew", "techCrew"))):
+                    raise ValueError("invalid civ town assetOps")
             if "queue" in t:
                 q = t["queue"]
-                if (not isinstance(q, list) or len(q) > 16
-                        or any(not isinstance(item, dict)
-                               or type(item.get("id")) is not int or item["id"] < 1
-                               or item.get("category") not in ("facility", "zone", "zone_upgrade", "rail")
-                               or not isinstance(item.get("kind"), str) or not 0 < len(item["kind"].encode("utf-16-le")) <= 64
-                               or type(item.get("p")) is not int or not 0 <= item["p"] < 196608
-                               or type(item.get("era")) is not int or not 0 <= item["era"] <= 6
-                               or type(item.get("progress")) is not int or item["progress"] < 0
-                               or type(item.get("totalWork")) is not int or item["totalWork"] < 1
-                               or "targetId" in item and (type(item["targetId"]) is not int or item["targetId"] < 0)
-                               for item in q)):
+                fac_specs = {
+                    "woodyard": (4, {"原木": 6}, None),
+                    "charcoal_kiln": (6, {"石材": 6, "黏土砂石": 4}, None),
+                    "waterwheel": (8, {"原木": 8, "石材": 4}, None),
+                    "windmill": (8, {"原木": 8, "石材": 4}, None),
+                    "coal_shallow": (12, {"原木": 8, "石材": 6, "基础工具": 2}, None),
+                    "coal_deep": (20, {"砖瓦水泥": 10, "钢材": 6, "机械零件": 2}, None),
+                    "oil_rig": (24, {"钢材": 10, "机械零件": 3}, None),
+                    "refinery": (26, {"砖瓦水泥": 10, "钢材": 8, "机械零件": 3}, None),
+                    "hydro_dam": (28, {"砖瓦水泥": 12, "钢材": 8}, {"原木": 8, "石材": 6}),
+                    "thermal_plant": (22, {"砖瓦水泥": 10, "钢材": 8}, None),
+                    "solar_farm": (28, {"钢材": 6, "铜材线缆": 6, "电子芯片": 2}, {"原木": 8, "石材": 6}),
+                    "wind_farm": (26, {"钢材": 8, "铜材线缆": 4, "机械零件": 3}, {"原木": 8, "石材": 6}),
+                    "tidal_plant": (28, {"砖瓦水泥": 10, "钢材": 8, "铜材线缆": 4}, {"原木": 8, "石材": 6}),
+                    "geothermal": (30, {"钢材": 10, "机械零件": 4, "铜材线缆": 4}, None),
+                    "uranium_mine": (32, {"钢材": 10, "机械零件": 4, "电子芯片": 1}, None),
+                    "nuclear_plant": (48, {"砖瓦水泥": 16, "钢材": 14, "电子芯片": 4}, None),
+                    "battery_station": (22, {"钢材": 6, "铜材线缆": 6, "电子芯片": 2}, None),
+                    "fusion_plant": (68, {"特种合金": 14, "电子芯片": 8, "机械零件": 6}, None),
+                    "crystal_reactor": (58, {"特种合金": 10, "电子芯片": 6}, None),
+                    "orbital_receiver": (90, {"特种合金": 16, "电子芯片": 10, "高能晶胞": 4}, None),
+                    "antimatter_core": (110, {"特种合金": 20, "电子芯片": 12, "高能晶胞": 6}, None),
+                }
+                zone_specs = {
+                    "farm_belt": (6, {"原木": 6, "基础工具": 1}),
+                    "pasture": (6, {"原木": 6, "基础工具": 1}),
+                    "processing_park": (14, {"原木": 8, "石材": 6, "基础工具": 2}),
+                    "greenhouse": (24, {"钢材": 8, "砖瓦水泥": 6, "电子芯片": 2}),
+                    "vertical_farm": (40, {"特种合金": 10, "电子芯片": 4, "机械零件": 4}),
+                    "protein_lab": (36, {"特种合金": 8, "电子芯片": 4, "机械零件": 4}),
+                }
+                rail_specs = {
+                    "steam": (120, {"钢材": 24, "原木": 24, "石材": 16}),
+                    "electric": (120, {"钢材": 16, "铜材线缆": 12}),
+                    "maglev": (120, {"特种合金": 16, "电子芯片": 8}),
+                }
+                def fits_spec(pc, allowed):
+                    return allowed is not None and all(k in allowed and type(v) is int and 1 <= v <= allowed[k] for k, v in pc.items())
+                seen_q_ids = set()
+                def valid_q_item(item):
+                    if (not isinstance(item, dict)
+                            or type(item.get("id")) is not int or item["id"] < 1 or item["id"] in seen_q_ids
+                            or type(item.get("p")) is not int or not 0 <= item["p"] < 196608
+                            or type(item.get("era")) is not int or not 0 <= item["era"] <= 6
+                            or type(item.get("progress")) is not int or item["progress"] < 0
+                            or type(item.get("totalWork")) is not int or item["totalWork"] < 1
+                            or item["progress"] > item["totalWork"]
+                            or "targetId" in item and (type(item["targetId"]) is not int or item["targetId"] < 0)):
+                        return False
+                    seen_q_ids.add(item["id"])
+                    cat, kind = item.get("category"), item.get("kind")
+                    acc_pat = r"f\d+_[0-5]" if cat == "rail" else rf"f{idx}_[0-5]"
+                    if "paidPayer" in item:
+                        pp = item["paidPayer"]
+                        if not isinstance(pp, str) or not re.fullmatch(acc_pat, pp):
+                            return False
+                    if cat == "facility" and kind in fac_specs:
+                        max_cash, primary, fallback = fac_specs[kind]
+                    elif cat == "zone" and kind in zone_specs:
+                        max_cash, primary = zone_specs[kind]
+                        fallback = None
+                    elif cat == "zone_upgrade" and kind in zone_specs:
+                        tid = item.get("targetId")
+                        if type(tid) is not int or tid < 1 or not any(isinstance(z, dict) and z.get("id") == tid and z.get("town") == idx for z in c["zones"]):
+                            return False
+                        max_cash, primary = zone_specs[kind]
+                        fallback = None
+                    elif cat == "rail" and kind in rail_specs and type(item.get("targetId")) is int and 0 <= item["targetId"] < 32:
+                        max_cash, primary = rail_specs[kind]
+                        fallback = None
+                    else:
+                        return False
+                    if "paidShares" in item:
+                        ps = item["paidShares"]
+                        if (not isinstance(ps, dict) or len(ps) > 4
+                                or any(not isinstance(k, str) or not re.fullmatch(acc_pat, k)
+                                       or type(v) is not int or not 1 <= v <= max_cash for k, v in ps.items())
+                                or sum(ps.values()) > max_cash):
+                            return False
+                    if "paidCash" in item and (type(item["paidCash"]) is not int or not 0 <= item["paidCash"] <= max_cash):
+                        return False
+                    if "paidYuan" in item and (type(item["paidYuan"]) is not int or not 0 <= item["paidYuan"] <= 10**15):
+                        return False
+                    if "paidCost" in item:
+                        pc = item["paidCost"]
+                        if not isinstance(pc, dict) or len(pc) > 8 or not (fits_spec(pc, primary) or fits_spec(pc, fallback)):
+                            return False
+                    return True
+                if not isinstance(q, list) or len(q) > 16 or not all(valid_q_item(item) for item in q):
                     raise ValueError("invalid civ town queue")
+            if "pendingRefunds" in t:
+                prs = t["pendingRefunds"]
+                if (not isinstance(prs, list) or len(prs) > 16
+                        or any(not isinstance(pr, dict)
+                               or not isinstance(pr.get("payer"), str) or not re.fullmatch(r"f\d+_[0-5]", pr["payer"])
+                               or not isinstance(pr.get("from"), str) or not re.fullmatch(rf"f{idx}_[0-5]", pr["from"])
+                               or type(pr.get("amount")) is not int or not 1 <= pr["amount"] <= 10000 for pr in prs)):
+                    raise ValueError("invalid civ town pendingRefunds")
             if "grid" in t:
                 gr = t["grid"]
                 if (not isinstance(gr, dict)
                         or type(gr.get("storage")) is not int or gr["storage"] < 0
                         or type(gr.get("storageCap")) is not int or gr["storageCap"] < 0
+                        or gr["storage"] > gr["storageCap"]
                         or type(gr.get("hospitalPowered")) is not bool
                         or type(gr.get("priorityCut")) is not int or gr["priorityCut"] < 0
                         or type(gr.get("lossPct")) is not int or not 0 <= gr["lossPct"] <= 100):
                     raise ValueError("invalid civ town grid")
+            if "econ" in t:
+                ec = t["econ"]
+                MAX_ECON = 10**15
+                ok_m = lambda v: type(v) is int and 0 <= v <= MAX_ECON
+                ok_s = lambda v, lo=-MAX_ECON, hi=MAX_ECON: type(v) is int and lo <= v <= hi
+                if (not isinstance(ec, dict)
+                        or ec.get("version") != 1
+                        or type(ec.get("currencyEra")) is not int or not 0 <= ec["currencyEra"] <= 6
+                        or type(ec.get("macroPop")) is not int or not 0 <= ec["macroPop"] <= 12_000_000
+                        or type(ec.get("cpi")) is not int or not 2000 <= ec["cpi"] <= 500_000
+                        or not ok_s(ec.get("inflationBps"), -5000, 20000)
+                        or type(ec.get("policyRateBps")) is not int or not 0 <= ec["policyRateBps"] <= 3000
+                        or type(ec.get("unemploymentBps")) is not int or not 0 <= ec["unemploymentBps"] <= 10000
+                        or type(ec.get("giniBps")) is not int or not 1000 <= ec["giniBps"] <= 9000
+                        or not ok_s(ec.get("fiscalDeficit"))
+                        or any(not ok_m(ec.get(k)) for k in (
+                            "landPrice", "avgWageMonthly", "householdConsumption",
+                            "gdpAnnual", "gdpPerCapita", "fiscalRevenue", "fiscalExpense",
+                            "treasury", "govDebt", "militaryBudget", "publicServiceCost",
+                            "monetaryBase", "bankDeposits", "bankLoans", "m2", "writeOffs"
+                        ))):
+                    raise ValueError("invalid civ town econ")
+                prices = ec.get("prices")
+                if (not isinstance(prices, dict) or len(prices) > 64
+                        or any(not isinstance(k, str) or not 0 < len(k.encode("utf-16-le")) <= 64
+                               or type(v) is not int or not 1 <= v <= 1_000_000_000 for k, v in prices.items())):
+                    raise ValueError("invalid civ town econ prices")
+                hist = ec.get("cpiHistory")
+                if (not isinstance(hist, list) or not 1 <= len(hist) <= 24
+                        or any(type(v) is not int or not 2000 <= v <= 500_000 for v in hist)):
+                    raise ValueError("invalid civ town econ cpiHistory")
+                firms = ec.get("firms")
+                if not isinstance(firms, list) or len(firms) != 6:
+                    raise ValueError("invalid civ town econ firms")
+                sum_debt = 0
+                sum_firm_cash = 0
+                for fidx, f in enumerate(firms):
+                    if (not isinstance(f, dict) or f.get("sector") != fidx
+                            or any(not ok_m(f.get(k)) for k in ("cash", "inventoryVal", "fixedAssets", "debt", "revenue", "cost"))
+                            or not ok_s(f.get("equity")) or not ok_s(f.get("profit"))
+                            or f["equity"] != f["cash"] + f["inventoryVal"] + f["fixedAssets"] - f["debt"]
+                            or type(f.get("bankrupt")) is not bool):
+                        raise ValueError("invalid civ town econ firm")
+                    sum_debt += f["debt"]
+                    sum_firm_cash += f["cash"]
+                if (ec["bankLoans"] != sum_debt
+                        or ec["bankDeposits"] < sum_firm_cash
+                        or ec["fiscalDeficit"] != ec["fiscalExpense"] - ec["fiscalRevenue"]
+                        or ec["m2"] != ec["bankDeposits"] + (ec["monetaryBase"] // 4)
+                        or any(k in ec and not ok_m(ec[k]) for k in ("monthExports", "monthImports", "monthProjectSpend"))):
+                    raise ValueError("invalid civ town econ cross-account consistency")
+                tiers = ec.get("householdTiers")
+                if not isinstance(tiers, list) or len(tiers) != 3 or any(not ok_m(v) for v in tiers):
+                    raise ValueError("invalid civ town econ tiers")
+                ledger = ec.get("ledger")
+                valid_ek = {"issue", "loan", "repay", "tax", "fiscal", "writeoff", "project", "wage"}
+                if (not isinstance(ledger, list) or len(ledger) > 24
+                        or any(not isinstance(row, list) or len(row) != 6
+                               or not ok_s(row[0], -50000, 10_000_000)
+                               or row[1] not in valid_ek
+                               or not isinstance(row[2], str) or not 0 < len(row[2].encode("utf-16-le")) <= 96
+                               or not isinstance(row[3], str) or not 0 < len(row[3].encode("utf-16-le")) <= 96
+                               or not ok_m(row[4]) or row[4] < 1
+                               or not isinstance(row[5], str) or len(row[5].encode("utf-16-le")) > 256
+                               for row in ledger)):
+                    raise ValueError("invalid civ town econ ledger")
+        if "econVersion" in c and (type(c["econVersion"]) is not int or c["econVersion"] != 1):
+            raise ValueError("invalid civ econVersion")
         if "railways" in c:
             rails = c["railways"]
             if (not isinstance(rails, list) or len(rails) > 32
                     or any(not isinstance(rl, dict)
-                           or type(rl.get("link")) is not int or rl["link"] < 0
+                           or type(rl.get("link")) is not int or not 0 <= rl["link"] < 32
                            or rl.get("gauge") not in ("steam", "electric", "maglev")
                            or type(rl.get("hp")) is not int or not 0 <= rl["hp"] <= 100
                            or type(rl.get("builtPct")) is not int or not 0 <= rl["builtPct"] <= 100

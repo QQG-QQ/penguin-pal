@@ -1,4 +1,4 @@
-import {adjust,office,person,sectorRole,stock,transfer} from './worldLedger'
+import {adjust,firm,office,person,sectorRole,stock,transfer} from './worldLedger'
 import {trades as specialties} from './worldTrades'
 import {rules} from './worldClimate'
 import {noise} from './worldMap'
@@ -134,11 +134,13 @@ export function validRegistry(s:Society){
   return counts.every((n,i)=>n===s.counts[i].people)&&book.memorials.every(e=>valid(e,7)&&e[5]>=e[1]&&e[5]<=s.day&&e[6]>=0)
 }
 type MedCapacity={beds:number;staff:number;power:boolean;level:number;treated:number}
-function medicalCapacities(map:Network,s:Society,away:Set<number>):MedCapacity[]{
+function medicalCapacities(map:Network,s:Society,away:Set<number>,civ?:import('./worldCivData').CivState):MedCapacity[]{
   const caps:MedCapacity[]=s.counts.map((town,i)=>{
     const plan=map.layout.districts[i]
     const clinic=service(plan,town,'诊所'),hospital=service(plan,town,'医院')
-    const power=s.civic?.regions[i]?.upkeep?.power!==false
+    const tc=civ?.towns[i]
+    // Honor grid hospital priority power protection during citywide blackouts!
+    const power=tc?.grid!==undefined?tc.grid.hospitalPowered:(s.civic?.regions[i]?.upkeep?.power!==false)
     const effHospital=power?hospital:Math.min(hospital,1)
     return {beds:clinic*3+effHospital*6,staff:0,power,level:clinic+2*effHospital,treated:0}
   })
@@ -149,16 +151,26 @@ function medicalCapacities(map:Network,s:Society,away:Set<number>):MedCapacity[]
   }
   return caps
 }
-function receiveTreatment(s:Society,townIdx:number,residentId:number,cap:MedCapacity|undefined){
+export function receiveTreatment(s:Society,townIdx:number,residentId:number,cap:MedCapacity|undefined){
   if(!cap||cap.level<=0)return 0
   if(!s.civic)return cap.level
   const maxPatients=Math.min(cap.beds,cap.staff*4)
   if(cap.staff<=0||cap.treated>=maxPatients)return 0
   if(stock(s,townIdx,'药材')<=0)return 0
   const fee=cap.level>=2?2:1
-  const payer=person(residentId)
-  // Patient pays if solvent; otherwise municipal office provides basic medical aid if funded.
-  const paid=transfer(s.civic,payer,office(townIdx),fee,'医疗')||(s.civic.cash[office(townIdx)]??0)>=fee
+  const payer=person(residentId),hospitalAcc=firm(townIdx,3)
+  // Self-pay goes to public hospital account (firm 3); indigent municipal medical aid pays an active local medic
+  // or local medicine supplier (firm 2), NEVER self-transferring office(i)===firm(i,3)!
+  let paid=transfer(s.civic,payer,hospitalAcc,fee,'医疗')
+  if(!paid){
+    const away=passengersAway(s)
+    const medicRow=s.registry?.rows.find((row,slot)=>
+      row[3]===townIdx&&row[0]!==residentId&&row[5]>=0&&row[5]<=s.day&&!away.has(row[0])&&!s.civic?.visitors?.[row[0]]&&
+      (profile(s,slot).role==='医生'||profile(s,slot).role==='草药师')&&s.civic?.cash[person(row[0])]!==undefined
+    )
+    const aidRecipient=medicRow?person(medicRow[0]):firm(townIdx,2)
+    paid=transfer(s.civic,office(townIdx),aidRecipient,fee,'医疗救助')
+  }
   if(!paid)return 0
   if(!adjust(s,townIdx,{药材:-1}))return 0
   cap.treated++
@@ -217,10 +229,10 @@ function fillHouseholds(s:Society){
 export function passengersAway(s:Society){
   return new Set(s.civic?.lines.flatMap(l=>l.guests?l.riders.concat(l.guests):l.riders))
 }
-export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number;deaths?:number}[],couples:[number,number][]=[]){
+export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:number;deaths?:number}[],couples:[number,number][]=[],civ?:import('./worldCivData').CivState){
   const book=s.registry!,parents:Life[][]=s.counts.map(()=>[]),news:string[]=[]
   const away=passengersAway(s)
-  const medCaps=medicalCapacities(map,s,away)
+  const medCaps=medicalCapacities(map,s,away,civ)
   const sickCounts=s.counts.map(()=>0)
   for(const row of book.rows)if(row[5]>s.day)sickCounts[row[3]]++
   for(let i=book.rows.length-1;i>=0;i--){
@@ -338,9 +350,9 @@ export function vitalDay(map:Network,s:Society,visits?:number[],census?:{births:
   fillHouseholds(s)
   return news
 }
-export function relocateAdults(s:Society,fromTown:number,limit:number){
+function eligibleRelocateIndices(s:Society,fromTown:number,limit:number){
   const book=s.registry
-  if(!book||limit<=0||s.counts[fromTown].people<32)return 0
+  if(!book||limit<=0||s.counts[fromTown].people<32)return []
   const b=s.civic,away=passengersAway(s)
   const pregnant=new Set(book.pregnancies?.map(p=>p[0])??[])
   const owners=new Set(b?.regions[fromTown]?.companies.map(co=>co.owner).filter(k=>k>=0)??[])
@@ -356,11 +368,28 @@ export function relocateAdults(s:Society,fromTown:number,limit:number){
     for(const c of b.contracts)if(c.state==='有效'||c.state==='违约'){busyParties.add(c.a);busyParties.add(c.b)}
     for(const c of b.cases)if(c.stage<8){busyParties.add(c.actor);busyParties.add(c.claimant)}
   }
-  let moved=0
-  for(let idx=book.rows.length-1;idx>=named&&moved<limit&&s.counts[fromTown].people>28;idx--){
+  const indices:number[]=[]
+  const maxTake=Math.min(limit,Math.max(0,s.counts[fromTown].people-28))
+  for(let idx=book.rows.length-1;idx>=named&&indices.length<maxTake;idx--){
     const row=book.rows[idx],key=row[0],age=ageAt(row,s.day)
     if(row[3]!==fromTown||row[5]<0||row[5]>s.day||age<cfg.adult||age>=cfg.retire)continue
     if(away.has(key)||b?.visitors?.[key]||owners.has(key)||pregnant.has(key)||minorParents.has(key)||busyParties.has(person(key)))continue
+    indices.push(idx)
+  }
+  return indices
+}
+export function canRelocateAdults(s:Society,fromTown:number,minRequired:number){
+  return eligibleRelocateIndices(s,fromTown,minRequired).length>=minRequired
+}
+export function relocateAdults(s:Society,fromTown:number,limit:number,minRequired=1){
+  const book=s.registry
+  if(!book)return 0
+  const indices=eligibleRelocateIndices(s,fromTown,limit)
+  // Atomic guard: if fewer than minRequired eligible adults exist, abort cleanly with ZERO mutations!
+  if(indices.length<minRequired)return 0
+  const b=s.civic
+  for(const idx of indices){
+    const row=book.rows[idx],key=row[0]
     book.rows.splice(idx,1)
     s.counts[fromTown].people--
     if(book.coParents)delete book.coParents[key]
@@ -383,9 +412,8 @@ export function relocateAdults(s:Society,fromTown:number,limit:number){
       if(b.lives)delete b.lives[key]
       if(b.paidHours)delete b.paidHours[key]
     }
-    moved++
   }
-  return moved
+  return indices.length
 }
 export function resettleTownFrom(s:Society,fromTown:number,toTown:number,limit:number){
   const book=s.registry

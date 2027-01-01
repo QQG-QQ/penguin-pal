@@ -10,6 +10,7 @@ import {file} from './worldLaw'
 import {companyKind,facility,service} from './worldTown'
 import {routeIndex,routeProfile,walkDuration,walkingSpeed} from './worldTravel'
 import {industry,staffed} from './worldTrades'
+import {recordEconTradeDelivery,resourceUnits} from './worldEconomy'
 import {abandon,account,adjust,availableFood,capacity,contract,firm,fits,foodReserve,office,person,provisions,record,resettleTown,stock,transfer,type Good,type Run} from './worldLedger'
 
 export const modes=[
@@ -24,15 +25,16 @@ type Departure=Frame&{map:Network;locate?:Locations}
 export const passengers=(line:Run)=>line.guests?.length?line.riders.concat(line.guests):line.riders
 export const visiting=(s:Society,key:number)=>s.civic?.visitors?.[key]
 export function lineMode(map:Network,s:Society,index:number,civ?:import('./worldCivData').CivState){
-  const l=map.links[index],b=s.civic!
+  const l=map.links[index]
   const both=(site:string)=>[l.a,l.b].every(i=>service(map.layout.districts[i],s.counts[i],site))
   if(distance(map.towns[l.a].p,map.towns[l.b].p)>90&&both('科研站')&&both('车站'))return 3
   if(l.sea)return 1
-  if(civ?.railways?.some(rl=>rl.link===index&&rl.builtPct>=100&&rl.hp>0))return 2
-  return b.roads.includes(index)&&both('车站')?2:0
+  // Strict physical railway gate: ONLY built, intact (hp > 20) railways operate as rail mode (no road+station bypass).
+  if(civ?.railways?.some(rl=>rl.link===index&&rl.builtPct>=100&&rl.hp>20))return 2
+  return 0
 }
 export function railGaugeOf(w:Pick<Frame,'abyss'|'civ'>,link:number):'steam'|'electric'|'maglev'{
-  const built=w.civ?.railways?.find(rl=>rl.link===link&&rl.builtPct>=100&&rl.hp>0)
+  const built=w.civ?.railways?.find(rl=>rl.link===link&&rl.builtPct>=100&&rl.hp>20)
   if(built)return built.gauge
   const l=w.abyss?.towns
   const maxEra=l?Math.max(...l.map(t=>t.techEra)):0
@@ -43,6 +45,12 @@ function halted(w:Frame,map:Network,line:Run){
   if(line.foot&&(hour<6||hour>=18))return true
   if(line.mode===3)return [3,4,5].includes(sky)
   if(line.mode===1&&sky===5)return true
+  // Broken railway track (hp <= 20) immediately halts in-flight trains mid-route until repaired or withdrawn.
+  if(line.mode===2&&!line.foot){
+    const rl=w.civ?.railways?.find(x=>x.link===line.link)
+    if(!rl||rl.builtPct<100||rl.hp<=20)return true
+    if(rl.gauge!=='steam'&&w.society.civic?.regions[line.from]?.upkeep?.blackout)return true
+  }
   if(closures(w.events).some(e=>roadAhead(map,line,e.p,line.elapsed)))return true
   if(w.tectonics?.mods.length){
     for(const mod of w.tectonics.mods){
@@ -126,7 +134,10 @@ function grainOrder(s:Society,from:number,to:number){
     s.counts[from].stores>Math.max(35,foodReserve(s,from))&&!s.civic!.regions[from].food?.pressure
 }
 function consignment(s:Society,line:Run,urgent?:Good){
-  const b=s.civic!,{from,to,capacity:limit}=line
+  const b=s.civic!,{from,to}=line
+  const usedLoad=Object.values(line.cargo).reduce<number>((n,v)=>n+(v??0),0)+Object.values(line.bulk??{}).reduce<number>((n,v)=>n+(v??0),0)
+  const limit=Math.max(0,line.capacity-usedLoad)
+  if(limit<1)return false
   const goods:Good[]=['粮食','工具','零件','钢材','燃料','药材','木材','果蔬','肥料','种子','成品']
   const needed=repairSupply(s,from,to)
   if(needed&&!grainOrder(s,from,to))goods.unshift(needed)
@@ -318,7 +329,7 @@ function schedule(w:Departure,link:number,from:number,mode:number,traffic:number
   const sky=calendar(w).sky,weather=sky===3||sky===5?1.5:sky===4||sky===1?1.2:1
   const eraA=w.abyss?.towns[from]?.techEra??0
   const gauge=mode===2?railGaugeOf(w,link):undefined
-  const trucks=w.civ?.towns[from]?.assets?.trucks??0
+  const trucks=w.civ?.towns[from]?.assetOps?.activeTrucks??w.civ?.towns[from]?.assets?.trucks??0
   const baseSpeed=mode===2?(gauge==='maglev'?210:gauge==='electric'?128:72):
     mode===0&&trucks>0?Math.min(85,type.speed+trucks*6):
     mode===1?type.speed*(eraA>=3?1.35:1):type.speed
@@ -338,13 +349,34 @@ function issue(w:Departure,link:number,from:number){
   const back=returning(w,from,to,edge.sea),emergency=displaced(s,from)||planned
   const stranded=!edge.sea&&back.some(key=>w.time-b.visitors![key].until>=24*hourMs)
   const foot=emergency&&!edge.sea||stranded
-  const mode=foot?0:lineMode(map,s,link,w.civ),type=modes[mode],depart=w.time+hourMs,hour=new Date(depart).getHours()
+  let mode=foot?0:lineMode(map,s,link,w.civ)
+  const depart=w.time+hourMs,hour=new Date(depart).getHours()
+  // Strict 6-stage vehicle & driver conservation: each in-flight vehicle occupies 1 real vehicle and 1 real crew member.
+  const tcFrom=w.civ?.towns[from]
+  const transportCo=b.regions[from].companies[5]
+  const commCo=b.regions[from].companies[2]
+  const dedicatedDrivers=!transportCo.closed?transportCo.staff:0
+  const commStaff=!commCo.closed?commCo.staff:0
+  const inFlightTrains=b.lines.filter(l=>l.from===from&&l.mode===2&&!l.foot).length
+  const inFlightRoadBulk=b.lines.filter(l=>l.from===from&&l.mode===0&&!l.foot&&l.bulk&&Object.keys(l.bulk).length>0).length
+  const inFlightTotal=b.lines.filter(l=>l.from===from&&!l.foot).length
+  if(mode===2){
+    const healthyLocos=Math.max(0,(tcFrom?.assets?.locomotives??0)-(tcFrom?.assetOps?.brokenLocomotives??0))
+    const railTrack=w.civ?.railways?.find(rl=>rl.link===link&&rl.builtPct>=100&&rl.hp>20)
+    if(!railTrack||healthyLocos<=inFlightTrains||dedicatedDrivers<=inFlightTrains+inFlightRoadBulk){
+      mode=0
+    }
+  }
+  const type=modes[mode]
   if(!type.hours.includes(hour)||!stranded&&(!s.counts[from].people||!s.counts[to].people&&!planned)||b.lines.length>=40)return
   const traffic=b.lines.filter(l=>l.link===link)
   if(traffic.some(l=>l.from===from&&l.held&&l.elapsed<l.duration)||traffic.length>=5)return
   const grid=b.regions[from].upkeep,gauge=mode===2?railGaugeOf(w,link):undefined
-  // Steam locomotives burn fuel/coal; electric & maglev trains require grid power.
-  const power=mode===2?(gauge==='steam'?'燃料':'电力'):'燃料',cost=mode===3?2:1
+  // Distance & load-scaled traction energy: steam burns fuel + boiler water; electric/maglev consumes grid power.
+  const distScale=Math.max(1,Math.min(4,Math.ceil(edge.route.length/45)))
+  const power=mode===2?(gauge==='steam'?'燃料':'电力'):'燃料'
+  const cost=mode===3?2:mode===2?distScale:Math.min(2,Math.ceil(distScale/2))
+  const steamWater=mode===2&&gauge==='steam'?Math.max(1,Math.ceil(distScale/2)):0
   const {line,duration,onFoot}=schedule(w,link,from,mode,traffic.length)
   if(foot&&hour===6&&(planned||s.day%7===from%7||stranded)&&!halted(w,map,line)){
     line.foot=true;line.duration=onFoot
@@ -357,9 +389,15 @@ function issue(w:Departure,link:number,from:number){
     delete line.foot;line.duration=duration
   }
   if(stranded&&hour===6||!s.counts[to].people||planned||w.abyss?.towns[to]?.fallen&&!back.length)return
-  if(halted(w,map,line)||!fits(s,from,{[power]:-cost}))return
-  const available=b.regions[from].companies[5].staff||b.regions[from].companies[2].staff
-  if(!available||b.regions[from].companies[2].closed)return
+  const energyLot:Partial<Record<Good,number>>=steamWater?{[power]:-cost,水:-steamWater}:{[power]:-cost}
+  if(halted(w,map,line)||!fits(s,from,energyLot))return
+  // Enforce crew conservation across ALL non-foot modes (1 vehicle = 1 occupied crew member; no 1-driver 4-route cloning!).
+  if(mode===2){
+    if(dedicatedDrivers<=inFlightTrains+inFlightRoadBulk)return
+  }else{
+    if(commCo.closed&&dedicatedDrivers<=inFlightTotal)return
+    if(dedicatedDrivers+commStaff<=inFlightTotal)return
+  }
   const mail=b.letters[from]||b.post.some(([a,d])=>a===from&&d===to)
   const needed=repairSupply(s,from,to)
   const donor=w.abyss?.towns[from]
@@ -368,22 +406,67 @@ function issue(w:Departure,link:number,from:number){
     s.counts[to].stores+inbound(s,to,'粮食')<=capacity('粮食')-6&&!b.lines.some(l=>l.to===to&&l.aid!==undefined)
   const urgent=grainOrder(s,from,to)?'粮食':needed&&!inbound(s,to,needed)?needed:undefined
   const regular=back.length||mail||type.hours[0]===hour&&(s.day+link)%3===0
-  if(stock(s,from,power)-cost<2||!regular&&!urgent&&!emergency&&!aid)return
+  // Vehicle-occupied & unified-capacity bulk industrial freight planning:
+  // 1 road dispatch = 1 occupied truck + 1 driver (never multiply by total freeTrucks!), AND deduct in-transit inbound bulk!
+  // Respect diplomacy: block commercial bulk industrial shipments to rivalry towns while keeping return/emergency transit open.
+  const relKey=from<to?`${from}-${to}`:`${to}-${from}`
+  const isRival=w.civ?.relations?.[relKey]?.pact==='rivalry'
+  const bulkGoods=['煤炭','铁矿','原油','钢材','砖瓦水泥','化肥','机械零件','电子芯片'] as const
+  const healthyTrucks=Math.max(0,(tcFrom?.assets?.trucks??0)-(tcFrom?.assetOps?.brokenTrucks??0))
+  const freeTrucks=Math.min(Math.max(0,healthyTrucks-inFlightRoadBulk),Math.max(0,dedicatedDrivers-inFlightTrains-inFlightRoadBulk))
+  const railDown=w.civ?.railways?.some(x=>x.link===link&&x.hp<=20)
+  const perTruckCap=railDown?6:4
+  const maxBulkBudget=!isRival&&w.civ&&w.civ.towns[from]&&w.civ.towns[to]
+    ?(mode===2?24:mode===0&&freeTrucks>0?Math.min(line.capacity,perTruckCap):0)
+    :0
+  // Unify in-transit reservations across BOTH regular transit (line.bulk) AND armed caravans (civ.units cargo)!
+  const inboundBulk=(g:string)=>b.lines.reduce((n,l)=>n+(l.to===to&&!l.withdrawing?(l.bulk?.[g]??0):0),0)
+    +(w.civ?.units.reduce((n,u)=>n+(u.mission==='trade'&&u.state==='moving'&&u.targetTown===to?(u.cargo?.[g]??0):0),0)??0)
+  const planBulk=(cap:number)=>{
+    const out:Partial<Record<string,number>>={}
+    let total=0
+    if(cap<=0||!w.civ)return {out,total}
+    const ta=w.civ.towns[from],tb=w.civ.towns[to]
+    if(!ta||!tb)return {out,total}
+    for(const g of bulkGoods){
+      if(total>=cap)break
+      const src=ta.stock[g]??0,dst=(tb.stock[g]??0)+inboundBulk(g)
+      if(src>26&&dst<28){
+        const qty=Math.min(cap-total,Math.floor((src-18)/2),28-dst)
+        if(qty>0){out[g]=qty;total+=qty}
+      }
+    }
+    return {out,total}
+  }
+  const probeBulk=planBulk(Math.min(maxBulkBudget,Math.max(0,line.capacity-(aid?6:0))))
+  if(stock(s,from,power)-cost<2||!regular&&!urgent&&!emergency&&!aid&&!probeBulk.total)return
   const payer=b.cash[firm(from,2)]>=type.cost?firm(from,2):office(from)
-  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency&&!back.length&&!aid)return
+  if(b.cash[payer]<type.cost||payer===office(from)&&!urgent&&!emergency&&!back.length&&!aid&&!probeBulk.total)return
   if(aid&&adjust(s,from,{粮食:-6})){
     line.aid=Math.min(10,donor.supplies)
     donor.supplies-=line.aid
     line.cargo.粮食=6
   }
-  const freight=line.aid!==undefined||urgent&&consignment(s,line,urgent)
+  const gotUrgent=!!(urgent&&consignment(s,line,urgent))
+  // Re-plan bulk strictly within remaining vehicle capacity after aid & contract cargo (unified payload cap!).
+  const usedCargoLoad=Object.values(line.cargo).reduce<number>((n,v)=>n+(v??0),0)
+  const finalBulk=planBulk(Math.min(maxBulkBudget,Math.max(0,line.capacity-usedCargoLoad)))
+  const freight=line.aid!==undefined||gotUrgent||finalBulk.total>0
   if(!freight&&!regular&&!emergency)return
   board(w,line)
   guests(w,line,back)
   if(!freight&&!passengers(line).length&&(!regular||payer===office(from)))return
+  // Deduct loaded bulk industrial cargo from origin warehouse AT DEPARTURE into in-transit line.bulk.
+  if(finalBulk.total>0&&w.civ?.towns[from]){
+    const ta=w.civ.towns[from]
+    for(const [g,qty] of Object.entries(finalBulk.out)){
+      if(qty)ta.stock[g]=Math.max(0,(ta.stock[g]??0)-qty)
+    }
+    line.bulk=finalBulk.out
+  }
   transfer(b,payer,firm(from,5),type.cost,'运费')
   transfer(b,firm(from,5),firm(from,1),cost,'采购')
-  adjust(s,from,{[power]:-cost})
+  adjust(s,from,energyLot)
   if(grid){
     grid.fleet=Math.min(100,grid.fleet+1)
     if(!mode)grid.road=Math.min(100,grid.road+1)
@@ -527,29 +610,34 @@ function deliver(w:World,map:Network,line:Run){
       s.traded+=units
     }
   }
-  // Real bulk macro-industry freight over active rail & truck routes (mine -> warehouse -> rail -> factory).
-  if(w.civ&&!line.foot&&(line.mode===2||(line.mode===0&&(w.civ.towns[from]?.assets?.trucks??0)>0))){
-    const ta=w.civ.towns[from],tb=w.civ.towns[to]
-    if(ta&&tb){
-      const maxBulk=line.mode===2?24:8
-      let moved=0
-      for(const g of ['煤炭','铁矿','原油','钢材','砖瓦水泥','化肥','机械零件','电子芯片']){
-        if(moved>=maxBulk)break
-        const src=ta.stock[g]??0,dst=tb.stock[g]??0
-        if(src>30&&dst<24){
-          const qty=Math.min(maxBulk-moved,Math.floor((src-20)/2),24-dst)
-          if(qty>0){
-            ta.stock[g]=src-qty
-            tb.stock[g]=dst+qty
-            moved+=qty
-          }
+  // Unload ONLY real pre-loaded in-transit bulk cargo (line.bulk) on arrival — zero post-hoc origin deductions!
+  if(w.civ&&!line.foot&&line.bulk){
+    const tb=w.civ.towns[to],tf=w.civ.towns[from]
+    let moved=0,deliveredYuan=0
+    if(tb){
+      for(const [g,qty] of Object.entries(line.bulk)){
+        if(qty&&qty>0){
+          tb.stock[g]=(tb.stock[g]??0)+qty
+          moved+=qty
+          const packP=tf?.econ?.prices[g]??tb.econ?.prices[g]??resourceUnits[g]?.packBaseYuan??3000
+          deliveredYuan+=qty*packP
         }
       }
-      if(moved>0){
-        const rl=w.civ.railways?.find(x=>x.link===line.link)
-        if(rl)rl.freightTotal+=moved
+    }
+    if(deliveredYuan>0)recordEconTradeDelivery(tf?.econ,tb?.econ,deliveredYuan)
+    delete line.bulk
+    if(line.mode===2){
+      const rl=w.civ.railways?.find(x=>x.link===line.link)
+      if(rl){
+        if(moved>0)rl.freightTotal+=moved
+        // Real track wear proportional to loaded freight tonnage.
+        rl.hp=Math.max(0,rl.hp-(moved>=12?2:1))
       }
     }
+  }else if(w.civ&&!line.foot&&line.mode===2){
+    // Even an unloaded passenger train causes light rail wear without fabricating freight!
+    const rl=w.civ.railways?.find(x=>x.link===line.link)
+    if(rl)rl.hp=Math.max(0,rl.hp-1)
   }
   return true
 }
@@ -640,7 +728,7 @@ function returnMigrants(w:World,map:Network,line:Run){
     if(line.elapsed<line.duration)return
     if(!deliver(w,map,{...line,riders:[]})){line.held=true;return}
     line.cargo={};line.letters=0;line.mail=[]
-    delete line.contract;delete line.aid;delete line.fresh;delete line.guests
+    delete line.bulk;delete line.contract;delete line.aid;delete line.fresh;delete line.guests
   }
   line.delay=Math.max(line.delay,w.time-line.depart-line.elapsed)
   line.withdrawing=true
@@ -679,16 +767,25 @@ export function transportHour(w:World,map:Network,locations?:Locations){
     if(line.depart>w.time)return true
     followDetour(w,map,line)
     if(line.boarding&&!dispatch(frame,line))return false
+    // Re-check railway track/power halt BEFORE advancing elapsed so broken tracks stop in-flight trains immediately!
+    if(line.mode===2&&!line.foot&&halted(w,map,line))line.held=true
     if(w.time>line.depart)advanceLine(w,map,line)
     if(line.withdrawing&&!line.elapsed){
       for(const key of passengers(line))b.arrivals[key]=w.time
-      // Return any undelivered cargo & escrow to origin so failed transit never destroys goods or funds.
+      // Return any undelivered classic cargo, bulk industrial freight, & escrow to origin so failed transit never destroys goods or funds.
       const depot=b.regions[line.from]?.depot
       if(depot){
         for(const k of Object.keys(line.cargo) as Good[]){
           const qty=line.cargo[k]??0
           if(qty>0)depot[k]=(depot[k]??0)+qty
         }
+      }
+      if(line.bulk&&w.civ?.towns[line.from]){
+        const orig=w.civ.towns[line.from]
+        for(const [g,qty] of Object.entries(line.bulk)){
+          if(qty&&qty>0)orig.stock[g]=(orig.stock[g]??0)+qty
+        }
+        delete line.bulk
       }
       if(line.contract){
         const order=b.contracts.find(c=>c.id===line.contract&&c.state==='有效')

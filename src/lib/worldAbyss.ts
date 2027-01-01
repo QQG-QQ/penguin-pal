@@ -4,7 +4,7 @@ import {civilization,type Network} from './worldCivilization'
 import {customDefenseBonus,damageNearbyStructures,recordChronicle} from './worldExpansion'
 import {damageTownLot,demolishTownLot,lotHp,lotKind,lotRemoved,repairTownLot,repurposeTownLot} from './worldTown'
 import {defenseBonds} from './worldFinance'
-import {abandon,adjust,firm,office,record,resettleTown,stock,transfer} from './worldLedger'
+import {abandon,adjust,capacity,firm,office,record,resettleTown,stock,transfer} from './worldLedger'
 import {cols,distance,noise,passable,regionOf,regions,rows,sites,terrain,wet,xOf,yOf} from './worldMap'
 import {applyWarCasualties,migrate,passengersAway,personName,resettleTownFrom} from './worldPopulation'
 import type {Society} from './worldSociety'
@@ -112,7 +112,8 @@ function makeGroup(a:AbyssState,seed:number,site:UndergroundSite,clade:MonsterCl
 }
 
 function initialTownDefense(town:number,people:number,civicTech:number):TownDefense{
-  const era:TechEra=civicTech>=5?2:civicTech>=2||people>=35?1:0
+  // All new worlds start every town at Era 0 (Primitive Age); only legacy pre-abyss saves with earned civicTech inherit Era 1/2.
+  const era:TechEra=civicTech>=5?2:civicTech>=2?1:0
   return {
     town,wall:era>=1?18:6,tower:era>=1?1:0,fort:0,shelter:Math.max(8,Math.floor(people*0.35)),
     alert:0,evacuated:0,patrol:0,scoutNet:12,techEra:era,techProgress:0,techPeak:era,
@@ -617,7 +618,9 @@ function stepWarEconomyAndDefenses(a:AbyssState,s:Society,map:Network,td:TownDef
   if(b&&r){
     if(td.alert>=38){
       td.warTax=clamp(Math.floor(td.alert/18),1,5)
-      const tax=Math.min(b.cash[firm(i,2)]??0,td.warTax*3)
+      // Preserve merchant working-capital floor (>=24) so wartime taxes don't bankrupt the local food shop during a siege.
+      const availTax=Math.max(0,(b.cash[firm(i,2)]??0)-24)
+      const tax=Math.min(availTax,td.warTax*3)
       if(tax>0)transfer(b,firm(i,2),office(i),tax,'战时税')
       if(td.underSiege&&r.price<6&&a.day%3===0)r.price=clamp(r.price+1,2,6)
       td.hoarding=clamp(td.hoarding+(td.roles.merchant>0&&td.alert>=55?2:-1),0,30)
@@ -868,10 +871,28 @@ function stepSurfaceAndWar(a:AbyssState,seed:number,s:Society,map:Network,friend
             const kind=lotKind(map.layout.districts[i],city,idx)
             const activeLots=city.levels.length-(city.removed?.length??0)
             if(wasRuined&&s.counts[i].people<activeLots*3&&demolishTownLot(city,idx)){
-              s.counts[i].stores=Math.min(200,s.counts[i].stores+4)
-              addLog(a,day,`${map.towns[i].name}自主拆除了废弃的${kind}废墟以腾出空地并回收建材。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
-            }else if(repairTownLot(city,idx)){
-              addLog(a,day,`${map.towns[i].name}工程师${wasRuined?'从废墟重建了':'修复了'}${kind}。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+              // Salvaging a demolished ruin recovers timber ONLY up to actual warehouse room (truthful log & stock!).
+              let salvaged=0
+              if(s.civic){
+                const room=Math.max(0,capacity('木材')-stock(s,i,'木材'))
+                salvaged=Math.min(2,room)
+                if(salvaged>0&&!adjust(s,i,{木材:salvaged}))salvaged=0
+              }
+              addLog(a,day,`${map.towns[i].name}自主拆除了废弃的${kind}废墟以腾出空地${salvaged>0?`并回收 ${salvaged} 份木材`:''}。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+            }else if(lotHp(city,idx)<100){
+              // Rebuilding/repairing a war-damaged building requires real timber/steel & reconstruction funding!
+              let spent:Partial<Record<'木材'|'钢材',number>>|undefined
+              if(s.civic&&(s.civic.cash[office(i)]??0)>=4){
+                if(adjust(s,i,{木材:-2,钢材:-1}))spent={木材:2,钢材:1}
+                else if(adjust(s,i,{木材:-3}))spent={木材:3}
+              }
+              const canPay=!s.civic||!!spent
+              if(canPay&&repairTownLot(city,idx)){
+                if(s.civic)transfer(s.civic,office(i),firm(i,1),4,'战后重建')
+                addLog(a,day,`${map.towns[i].name}工程师${wasRuined?'从废墟重建了':'修复了'}${kind}。`,false,map.layout.districts[i].parcels[idx]?.p??townPos)
+              }else if(spent&&s.civic){
+                adjust(s,i,spent)
+              }
             }
           }
         }else if(rng(seed,i+203,day)<0.04){

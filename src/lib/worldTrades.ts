@@ -93,7 +93,7 @@ export function discovery(s:Society,i:number,p:number,key:number){
   a.lastField=s.day;a.sites.push(p);a.surveys++
   if(a.sites.length>32)a.sites.shift()
   worker[1]=Math.min(9,worker[1]+1)
-  a.study=Math.min(24,a.study+3)
+  a.study=Math.min(24,a.study+1)
   bulletin(s,i,'居民 '+key+' 完成野外测绘，带回样本')
   return true
 }
@@ -120,7 +120,8 @@ export function researchTeam(map:Network,s:Society,i:number,onDuty:Set<number>,m
     bulletin(s,i,'居民 '+apprentice+' 完成师徒实训，导师 '+members[0])
   }
   const base=Math.round(education*25/Math.max(1,onDuty.size))
-  a.faculty={day:s.day,members,education:Math.min(100,base+members.length*3+r.tech*5)}
+  // Cap team-size bonus so education reflects genuine multi-generation schooling/training rather than raw headcount.
+  a.faculty={day:s.day,members,education:Math.min(100,base+Math.min(15,members.length*3)+r.tech*5)}
 }
 export function research(map:Network,s:Society,i:number,onDuty:Set<number>){
   const b=s.civic!,r=b.regions[i],a=industry(r),c=s.counts[i],plan=map.layout.districts[i]
@@ -129,13 +130,15 @@ export function research(map:Network,s:Society,i:number,onDuty:Set<number>){
   const college=service(plan,c,'学校')||service(plan,c,'图书馆')
   const scientist=onDuty.has(specialist(r,'研究员'))
   if(r.tech>=3&&!college&&!lab||r.tech>=5&&!r.orders||r.tech>=7&&(!lab&&!scientist||a.surveys<(r.tech-6)*3))return
-  if(lab&&adjust(s,i,{电力:-2,成品:-1}))a.study+=6
-  else if(r.tech<2&&r.companies[0].staff||college&&r.tech<5||scientist){
+  const monthIdx=Math.floor(s.day/30)
+  // Multi-generation civil tech pacing: periodic quarterly/seasonal breakthroughs instead of racing 0→9 in 18 months.
+  if(lab&&monthIdx%3===i%3&&adjust(s,i,{电力:-2,成品:-1}))a.study=Math.min(24,a.study+1)
+  else if((scientist&&monthIdx%4===i%4)||((r.tech<2&&r.companies[0].staff||college&&r.tech<5)&&monthIdx%6===i%6)){
     const payer=college?office(i):firm(i,0)
     const teacher=scientist?specialist(r,'研究员'):onDuty.values().next().value!
     if(b.cash[payer]>=3&&adjust(s,i,scientist?{电力:-1,废料:-1}:{废料:-1})){
       transfer(b,payer,person(teacher),3,'培训')
-      a.study+=scientist?3:college?2:1
+      a.study=Math.min(24,a.study+1)
     }
   }
   const cost=researchCost(r.tech)

@@ -79,7 +79,9 @@ function buildings(map:Network,s:Society,i:number,host?:SiteContext){
   }
   const temp=s.registry!.rows.find(([,born,,home,,ill])=>home===i&&ill>=0&&ill<=s.day&&s.day-born>=6575&&s.day-born<23741)
   if(!temp&&!r.companies[1].staff||r.budget<4||c.event==='洪水')return
-  const materials=r.vacant>limit&&!r.stock.工具?{木材:-3}:{木材:-1,工具:-1}
+  // Allow nascent towns (<8 core lots, missing parcel 7 workshop) lacking tools to hand-build with extra timber.
+  const needBootstrap=n<8&&!r.stock.工具
+  const materials=(r.vacant>limit||needBootstrap)&&!r.stock.工具?{木材:-3}:{木材:-1,工具:-1}
   if(!fits(s,i,materials))return
   if(r.vacant){
     r.vacant--;r.green=Math.max(0,r.green-6)
@@ -282,28 +284,30 @@ export function expandOutpost(map:Network,s:Society,site:Settlement,host?:SiteCo
   }
   return false
 }
-function campAvailable(map:Network,s:Society,p:number,avoid:number[]){
+function campAvailable(map:Network,s:Society,p:number,avoid:number[],host?:SiteContext){
   if(terrain(map.seed,p)!=='grass'||!openLand(map.seed,p)||occupiedExtra(s,p))return false
   if(map.towns.some(t=>distance(p,t.p)<24)||s.civic!.settlements.some(v=>distance(p,v.p)<20))return false
   if(avoid.some(ap=>distance(p,ap)<44))return false
+  if(conflictsWithSites(p,reservedSites(s,host),4))return false
+  if(host?.tectonics?.mods.some(([mp,kind])=>distance(p,mp)<=2&&(kind==='lava'||kind==='volcano'||kind==='lake'||kind==='rift')))return false
   const cell=environment(map.seed,xOf(p),yOf(p))
   return cell.groundwater>=.25&&cell.height<9&&yard(map,p,[])
 }
-export function campSite(map:Network,s:Society,town:number,salt:number,avoid:number[]){
+export function campSite(map:Network,s:Society,town:number,salt:number,avoid:number[],host?:SiteContext){
   const center=map.towns[town].p
   for(let k=0;k<80;k++){
     const angle=(salt+k*137.5)*Math.PI/180,r=26+k%35
     const x=xOf(center)+Math.round(r*Math.cos(angle)),y=yOf(center)+Math.round(r*Math.sin(angle))
     if(x<4||x>=cols-4||y<5||y>=rows-4)continue
     const p=y*cols+x
-    if(campAvailable(map,s,p,avoid))return p
+    if(campAvailable(map,s,p,avoid,host))return p
   }
 }
-export function foundRefugeeSettlement(map:Network,s:Society,fromTown:number,year:number,refugees:number,site:number[]|number=[]){
+export function foundRefugeeSettlement(map:Network,s:Society,fromTown:number,year:number,refugees:number,site:number[]|number=[],host?:SiteContext){
   const b=s.civic
   if(!b||refugees<4)return
-  const p=typeof site==='number'?site:campSite(map,s,fromTown,year,site)
-  if(p===undefined||!campAvailable(map,s,p,[]))return
+  const p=typeof site==='number'?site:campSite(map,s,fromTown,year,site,host)
+  if(p===undefined||!campAvailable(map,s,p,[],host))return
   const id=nextSettlementId(b),name=settlementName(map.seed,p,existingTownNames(map,b),true)
   const created:Settlement={
     id,town:fromTown,p,year,homes:1,empty:0,spur:[p],yards:[p],
@@ -394,9 +398,14 @@ export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weathe
   for(let j=0;j<s.counts.length;j++){
     const i=(s.day+j)%s.counts.length
     const tc=host?.civ?.towns[i]
-    const agroMech=tc?.assets?Math.min(1,(tc.assets.tractors*0.2)+(tc.assets.robots*0.15)):0
-    const autoRate=tc?.assets?Math.min(1,(tc.assets.machines*0.08)+(tc.assets.robots*0.18)):0
-    produceDay(map,s,i,season,monthly,host?.abyss?.towns[i]?.techEra,agroMech,autoRate)
+    const ops=tc?.assetOps
+    const actTractors=ops?ops.activeTractors:(tc?.assets?.tractors??0)
+    const actMachines=ops?ops.activeMachines:(tc?.assets?.machines??0)
+    const actRobots=ops?ops.activeRobots:(tc?.assets?.robots??0)
+    const agroMech=Math.min(1,(actTractors*0.2)+(actRobots*0.15))
+    const autoRate=Math.min(1,(actMachines*0.08)+(actRobots*0.18))
+    const taxRate=tc?.gov.taxRate??12
+    produceDay(map,s,i,season,monthly,host?.abyss?.towns[i]?.techEra,agroMech,autoRate,taxRate)
     // Offline/daily-only field survey catchup: when hourly attendance did not run (a.hour < 7),
     // allow staffed surveyors on fieldDay (or Era 4+ research labs with power) to conduct real paid surveys.
     const r=b.regions[i],c=s.counts[i],att=b.attendance
@@ -423,7 +432,7 @@ export function civilDay(map:Network,s:Society,events?:EventBook,weather?:Weathe
     }
     governance(map,s,i)
     if(monthly){
-      financeMonth(map,s,i)
+      financeMonth(map,s,i,taxRate)
       buildings(map,s,i,host)
       s.counts[i].vacant=s.civic!.regions[i].vacant
     }

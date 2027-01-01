@@ -1,5 +1,9 @@
 import type {World} from './companionWorld'
-import {changeResearch,computeTownDomains,researchStatus} from './worldTechnology'
+import {changeResearch,computeTownDomains,eraReadiness,researchStatus} from './worldTechnology'
+import {
+  ensureWorldEconomy,recordEconBondIssue,recordEconProjectPayment,recordEconProjectRefund,
+  stepTownEconomyMonth,yuanPerMicroCoin
+} from './worldEconomy'
 import {calendar} from './worldCalendar'
 import {basinAt} from './worldBiosphere'
 import {rules} from './worldClimate'
@@ -11,20 +15,20 @@ import type {Society} from './worldSociety'
 import type {AbyssState,MonsterMaterial,TechEra} from './worldAbyssData'
 import {clades,materialNames,techEras} from './worldAbyssData'
 import {cols,distance,elevation,noise,passable,regionOf,rows,terrain,wet,xOf,yOf} from './worldMap'
-import {abandon,adjust,firm,office,petPay,provisions,record,stock,transfer,updateOutages} from './worldLedger'
-import {censusByAge,relocateAdults} from './worldPopulation'
-import {service,conflictsWithSites,offsets,reservedSites,lotRemoved,lotHp,type SiteContext} from './worldTown'
+import {abandon,adjust,bank,contract,firm,office,petPay,provisions,record,stock,transfer,updateOutages} from './worldLedger'
+import {canRelocateAdults,censusByAge,relocateAdults} from './worldPopulation'
+import {bindSiteContext,boundSiteContext,service,conflictsWithSites,offsets,reservedSites,lotRemoved,lotHp,type SiteContext} from './worldTown'
 import {campSite,expandSuburb,foundRefugeeSettlement} from './worldDevelopment'
 import type {TectonicState} from './worldTectonics'
 import {isCleanMitigationBuilding,isDirtyBuilding,minSpacingFor,nearTectonicGeothermal,scoreBuildingSite} from './worldZoning'
 import {
   buildingEraOf,civGoods,energySpecMap,energySpecs,eraHousingDensity,eraTargetKind,
-  gangKindNames,personalGearSpecs,personalVehicleSpecs,regimeNames,renovationCostForEra,zoneBuildSpecs,
-  type AgroZone,type BattleKind,type ButterflyChain,type ButterflyStep,type ChaosDomain,type ChaosState,
+  gangKindNames,personalGearSpecs,personalVehicleSpecs,regimeNames,renovationCostForEra,zoneBuildSpecs,zoneNames,
+  type AgroZone,type BattleKind,type BuildProject,type ButterflyChain,type ButterflyStep,type ChaosDomain,type ChaosState,
   type CivLog,type CivState,type CivStock,type DamageType,type DemoStage,
   type EnergyFacility,type EnergyKind,type FieldUnit,
   type GangKind,type GovernanceState,type LiveBattle,type OrgForces,type PenaltyKind,
-  type PetCivState,type RailGauge,type TownAssets,type TownCivState,type ZoneKind
+  type PetCivState,type RailGauge,type TownAssetOps,type TownAssets,type TownCivState,type ZoneKind
 } from './worldCivData'
 
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v))
@@ -258,7 +262,7 @@ export function createCiv(map:Network,s:Society,abyss?:AbyssState):CivState{
   }
 }
 
-export function ensureCiv(w:Pick<World,'seed'|'society'|'abyss'|'civ'>):CivState{
+export function ensureCiv(w:Pick<World,'seed'|'society'|'abyss'|'civ'>&Partial<SiteContext>):CivState{
   if(!w.civ){
     w.civ=createCiv(civilization(w.seed),w.society,w.abyss)
   }
@@ -269,6 +273,8 @@ export function ensureCiv(w:Pick<World,'seed'|'society'|'abyss'|'civ'>):CivState
   }
   if(!c.chaos)c.chaos=makeChaos(w.seed,c.day)
   c.totalMacroPop=c.towns.reduce((n,t)=>n+t.demo.total,0)
+  ensureWorldEconomy(civilization(w.seed),w.society,w.abyss,c)
+  bindSiteContext(w.society,{...w,civ:c})
   return c
 }
 
@@ -318,7 +324,7 @@ function stepDemographics(map:Network,s:Society,abyss:AbyssState|undefined,civ:C
   const era=townEra(abyss,i),td=abyss?.towns[i],c=s.counts[i],r=s.civic?.regions[i],plan=map.layout.districts[i]
   const d=tc.demo
   d.capacity=townHousingCapacity(map,s,i,era)
-  const hospPower=tc.grid?.hospitalPowered!==false&&r?.upkeep?.power!==false
+  const hospPower=tc.grid!==undefined?tc.grid.hospitalPowered:(r?.upkeep?.power!==false)
   const clinics=service(plan,c,'诊所')
   const hospitals=service(plan,c,'医院')
   const care=clinics+(hospPower?2*hospitals:Math.min(1,hospitals))
@@ -359,6 +365,14 @@ function stepDemographics(map:Network,s:Society,abyss:AbyssState|undefined,civ:C
   if(extra){
     addStock(tc.stock,'水',-Math.ceil(extra/25))
     if(civ.day%7===i%7)addStock(tc.stock,'布匹成衣',-Math.ceil(extra/100))
+  }
+  // E08: Physically couple unrepresented macro urban population (macroPop - demo.total) to scaled grain & water demand!
+  const macroUrban=Math.max(0,(tc.econ?.macroPop??d.total)-d.total)
+  if(macroUrban>=400){
+    const urbanGrain=Math.min(Math.floor((tc.stock.粮食??0)*0.15),Math.floor(macroUrban/400))
+    if(urbanGrain>0)addStock(tc.stock,'粮食',-urbanGrain)
+    const urbanWater=Math.min(Math.floor((tc.stock.水??0)*0.15),Math.floor(macroUrban/500))
+    if(urbanWater>0)addStock(tc.stock,'水',-urbanWater)
   }
   const foodAvail=(tc.stock.粮食??0)+(tc.stock.肉类??0)*1.5+(tc.stock.蛋奶??0)+(tc.stock.耐储食品??0)*2+c.stores*2
   const foodRatio=clamp(foodAvail/Math.max(30,Math.sqrt(d.total)*8,meals*3),0.15,2.2)*(1-shortage)
@@ -448,7 +462,7 @@ function terrainSupports(map:Network,_seed:number,i:number,tType:string):boolean
 
 function stepTownPollution(
   map:Network,s:Society,civ:CivState,tc:TownCivState,i:number,
-  season:number,monthly:boolean,ashDays:number,pollutionAdd:number
+  season:number,monthly:boolean,ashDays:number,pollutionAdd:number,activeParks=0
 ){
   const t=map.towns[i],c=s.counts[i],r=s.civic?.regions[i],plan=map.layout.districts[i]
   const basin=basinAt(s,t.p)
@@ -467,32 +481,37 @@ function stepTownPollution(
       airIn+=2;soilIn+=1
     }
   }
+  const hasCrew=tc.demo.adult>0&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))
   for(const ex of c.city?.extra??[]){
-    if((ex.hp??100)<=0)continue
+    if((ex.hp??100)<=0||!hasCrew)continue
     if(isDirtyBuilding(ex.kind)){
       const nearCore=distance(ex.p,plan.square)<11?1.5:1
       airIn+=1.2*nearCore;soilIn+=1*nearCore;waterIn+=0.6*nearCore
     }
   }
-  for(const z of civ.zones){
-    if(z.town===i&&z.kind==='processing_park'&&z.hp>0){airIn+=1.2;waterIn+=1.4;soilIn+=1}
+  // Only count processing_park emissions when parks actually operated this day.
+  if(activeParks>0){
+    airIn+=1.2*activeParks;waterIn+=1.4*activeParks;soilIn+=1*activeParks
   }
   for(const b of civ.battles){
     if(b.status==='active'&&b.town===i&&(b.damageType==='explosive'||b.damageType==='energy')){airIn+=2.5;soilIn+=2}
   }
 
-  // Natural & built sinks: realistic persistence (soil lingers long), active treatment requires grid power & workers.
+  // Natural & built sinks: realistic persistence (soil lingers long), active treatment requires REAL grid power & workers.
   const trees=basin?basin.plants[0]+basin.plants[1]*0.5:30
-  const hasCrew=tc.demo.adult>0&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))
-  const hasGridPower=r?.upkeep?.power!==false
+  const hasRealPower=(tc.stock.电力??0)>=2&&!r?.upkeep?.blackout&&(tc.powerDemand===0||tc.powerDeficit<tc.powerDemand)
+  const hasGridPower=r?.upkeep?.power!==false&&(hasRealPower||tc.powerGen>0)
   const envBureau=hasCrew&&hasGridPower?service(plan,c,'环境监管局'):0
   const recycle=hasCrew&&hasGridPower?service(plan,c,'回收站'):0
   const drain=hasCrew&&hasGridPower?service(plan,c,'排水站'):0
   const parks=service(plan,c,'公园')
   const cleanSuburbs=(c.city?.extra??[]).filter(e=>(e.hp??100)>0&&isCleanMitigationBuilding(e.kind)).length
   const rainWash=c.event==='洪水'||season===1?1.2:0
-  // Add exhaust from motor vehicles and livestock/fertilizer runoff.
-  const vehExhaust=Math.min(4,(tc.assets?.trucks??0)*0.35+(tc.assets?.tractors??0)*0.35+tc.forces.vehicles*0.25)
+  // Vehicle exhaust strictly from ACTIVE staffed/fueled vehicles (never broken or parked equipment!).
+  const actTrucks=tc.assetOps?tc.assetOps.activeTrucks:(tc.assets?.trucks??0)
+  const actTractors=tc.assetOps?tc.assetOps.activeTractors:(tc.assets?.tractors??0)
+  const actMilVeh=tc.forces.fuelSupply>0?tc.forces.vehicles:0
+  const vehExhaust=Math.min(4,actTrucks*0.35+actTractors*0.35+actMilVeh*0.25)
   const herdRunoff=civ.zones.filter(z=>z.town===i&&z.kind==='pasture'&&z.hp>0).reduce((n,z)=>n+Math.floor((z.livestock??0)/45),0)
   airIn+=vehExhaust
   waterIn+=Math.min(5,herdRunoff*0.6)
@@ -506,14 +525,17 @@ function stepTownPollution(
   env.water=clamp(Math.round(env.water*0.975+waterIn-waterSink),0,100)
   env.soil=clamp(Math.round(env.soil*0.992+soilIn-soilSink),0,100)
 
-  // Municipal environmental remediation when pollution rises: consumes real cash, materials, power & labor.
-  if(monthly&&s.civic&&r&&hasCrew&&hasGridPower&&(env.air>=55||env.water>=55||env.soil>=55)){
+  // Municipal environmental remediation when pollution rises: strictly requires real cash, water, grid power & labor.
+  if(monthly&&s.civic&&r&&hasCrew&&hasRealPower&&(env.air>=55||env.water>=55||env.soil>=55)){
     const cost=14
-    if(s.civic.cash[office(i)]>=cost+20&&(tc.stock.水??0)>=4&&transfer(s.civic,office(i),firm(i,1),cost,'治污')){
-      addStock(tc.stock,'水',-4)
-      if((tc.stock.电力??0)>=2)addStock(tc.stock,'电力',-2)
-      env.air=Math.max(0,env.air-9);env.water=Math.max(0,env.water-9);env.soil=Math.max(0,env.soil-6)
-      addCivLog(civ,civ.day,`${t.name}投入人力水电开展市政治污，削减了空气与水土污染。`,'economy',t.p)
+    if(s.civic.cash[office(i)]<cost+6&&tc.gov.taxRate<28)tc.gov.taxRate=Math.min(28,tc.gov.taxRate+2)
+    if(s.civic.cash[office(i)]>=cost+6&&takeStock(tc.stock,{水:4,电力:2})){
+      if(transfer(s.civic,office(i),firm(i,1),cost,'治污')){
+        env.air=Math.max(0,env.air-9);env.water=Math.max(0,env.water-9);env.soil=Math.max(0,env.soil-6)
+        addCivLog(civ,civ.day,`${t.name}投入人力水电开展市政治污，削减了空气与水土污染。`,'economy',t.p)
+      }else{
+        addStock(tc.stock,'水',4);addStock(tc.stock,'电力',2)
+      }
     }
   }
 
@@ -532,71 +554,506 @@ function ensureAssets(tc:TownCivState):TownAssets{
   return tc.assets??={tractors:0,locomotives:0,trucks:0,machines:0,robots:0,spacecraft:0,orbitalCollectors:0}
 }
 
-function payBuildCost(s:Society,i:number,st:CivStock,cost:Partial<Record<string,number>>,cash:number):boolean{
+function ensureAssetOps(tc:TownCivState):TownAssetOps{
+  return tc.assetOps??={
+    brokenTractors:0,brokenLocomotives:0,brokenTrucks:0,brokenMachines:0,brokenRobots:0,brokenSpacecraft:0,
+    activeTractors:0,activeLocomotives:0,activeTrucks:0,activeMachines:0,activeRobots:0,activeSpacecraft:0,
+    drivers:0,agroCrew:0,techCrew:0
+  }
+}
+
+// 6-stage equipment lifecycle: dedicated crew quotas, operational wear, paid parts repair, and scrapping.
+function stepEquipmentLifecycle(map:Network,s:Society,civ:CivState,tc:TownCivState,i:number,era:TechEra,monthly:boolean):TownAssetOps{
+  const assets=ensureAssets(tc),ops=ensureAssetOps(tc),r=s.civic?.regions[i],st=tc.stock,t=map.towns[i]
+  // Clamp broken counts to total owned counts.
+  ops.brokenTractors=clamp(ops.brokenTractors,0,assets.tractors)
+  ops.brokenLocomotives=clamp(ops.brokenLocomotives,0,assets.locomotives)
+  ops.brokenTrucks=clamp(ops.brokenTrucks,0,assets.trucks)
+  ops.brokenMachines=clamp(ops.brokenMachines,0,assets.machines)
+  ops.brokenRobots=clamp(ops.brokenRobots,0,assets.robots)
+  ops.brokenSpacecraft=clamp(ops.brokenSpacecraft,0,assets.spacecraft)
+
+  // Dedicated personnel quotas (unmanned equipment stays parked idle in depot!).
+  const drivers=r&&!r.companies[5].closed?r.companies[5].staff:0
+  const agroCrew=r&&!r.companies[0].closed?r.companies[0].staff:Math.floor(tc.demo.adult/25)
+  const indCrew=r&&!r.companies[1].closed?r.companies[1].staff:Math.floor(tc.demo.adult/30)
+  const facultyCrew=r?.industry?.faculty?.members.length??0
+  const techCrew=indCrew+facultyCrew
+  ops.drivers=drivers;ops.agroCrew=agroCrew;ops.techCrew=techCrew
+
+  if(monthly&&tc.demo.adult>0){
+    const specs:[keyof TownAssets,keyof TownAssetOps,TechEra,Partial<Record<string,number>>,number,string][]=[
+      ['tractors','brokenTractors',3,{钢材:1,机械零件:1},6,'农机拖拉机'],
+      ['locomotives','brokenLocomotives',3,{钢材:2,机械零件:1},10,'铁路机车'],
+      ['trucks','brokenTrucks',3,{钢材:1,机械零件:1},8,'货运重卡'],
+      ['machines','brokenMachines',3,{钢材:2,机械零件:1},8,'工业机床'],
+      ['robots','brokenRobots',5,{特种合金:1,电子芯片:1},14,'工业机器人'],
+      ['spacecraft','brokenSpacecraft',6,{特种合金:2,电子芯片:2},20,'航天器']
+    ]
+    const canRepair=indCrew>0&&(!r||!r.companies[1].closed)
+    for(let idx=0;idx<specs.length;idx++){
+      const [aKey,bKey,minEra,parts,cash,label]=specs[idx]
+      const total=assets[aKey]
+      if(total<=0)continue
+      const healthy=total-ops[bKey]
+      // Operational wear + accelerated failure under tech regression (era < minEra).
+      const wearProb=era<minEra?0.45:0.14
+      if(healthy>0&&rng(map.seed+701+idx*31,i,civ.day)<wearProb){
+        ops[bKey]=Math.min(total,ops[bKey]+1)
+      }
+      // Mechanics repair broken units using real spare parts + workshop funds.
+      if(ops[bKey]>0&&canRepair){
+        const hasCash=!s.civic||(s.civic.cash[office(i)]??0)>=cash+6
+        if(hasCash&&takeStock(st,parts)){
+          if(s.civic)transfer(s.civic,office(i),firm(i,1),cash,'设备维修')
+          ops[bKey]=Math.max(0,ops[bKey]-1)
+        }else if(ops[bKey]>Math.max(2,Math.ceil(total*0.6))&&rng(map.seed+911+idx*17,i,civ.day)<0.35){
+          // Long-term unrepaired equipment is permanently scrapped into industrial scrap.
+          assets[aKey]=Math.max(0,assets[aKey]-1)
+          ops[bKey]=Math.max(0,ops[bKey]-1)
+          addStock(st,'工业废料',2)
+          addCivLog(civ,civ.day,`${t.name}一台长期失修的${label}报废拆解。`,'economy',t.p)
+        }
+      }
+    }
+  }
+
+  const hTractors=Math.max(0,assets.tractors-ops.brokenTractors)
+  const hLocos=Math.max(0,assets.locomotives-ops.brokenLocomotives)
+  const hTrucks=Math.max(0,assets.trucks-ops.brokenTrucks)
+  const hMachines=Math.max(0,assets.machines-ops.brokenMachines)
+  const hRobots=Math.max(0,assets.robots-ops.brokenRobots)
+  const hSpace=Math.max(0,assets.spacecraft-ops.brokenSpacecraft)
+
+  ops.activeTractors=Math.min(hTractors,agroCrew)
+  ops.activeLocomotives=Math.min(hLocos,drivers)
+  ops.activeTrucks=Math.min(hTrucks,Math.max(0,drivers*2-ops.activeLocomotives))
+  ops.activeMachines=Math.min(hMachines,techCrew*2)
+  ops.activeRobots=Math.min(hRobots,Math.floor(techCrew/2))
+  ops.activeSpacecraft=Math.min(hSpace,Math.max(facultyCrew,Math.floor(techCrew/4)))
+  return ops
+}
+
+function canIssueMunicipalBond(s:Society,i:number,shortfall:number):boolean{
   const b=s.civic
-  if(b&&cash>0&&(b.cash[office(i)]??0)<cash+12)return false
+  if(!b||shortfall<=0)return false
+  const r=b.regions[i]
+  // Bank MUST be open (not closed), solvent above reserve floor, and municipality MUST have zero unpaid defaulted bonds!
+  if(!r||r.companies[4]?.closed)return false
+  const bk=bank(i),of=office(i)
+  const hasDefault=b.contracts.some(c=>c.b===of&&c.kind==='债券'&&c.state==='违约')
+  if(hasDefault)return false
+  const activeBonds=b.contracts.filter(c=>c.b===of&&c.kind==='债券'&&c.state==='有效')
+  const unpaidPrincipal=activeBonds.reduce((n,c)=>n+c.sum,0)
+  return activeBonds.length<4&&unpaidPrincipal+shortfall<=300&&(b.cash[bk]??0)>=shortfall+60
+}
+
+function canFundBuild(s:Society,i:number,cash:number,civ?:CivState):boolean{
+  const b=s.civic
+  if(!b||cash<=0)return true
+  const resolvedCiv=civ??boundSiteContext(s)?.civ
+  const econ=resolvedCiv?.towns[i]?.econ
+  const yuanNeed=econ?cash*yuanPerMicroCoin(econ.currencyEra):0
+  if((b.cash[office(i)]??0)>=cash&&(!econ||econ.treasury>=yuanNeed))return true
+  const r=b.regions[i]
+  if([2,0,5].some(j=>!r?.companies[j]?.closed&&(b.cash[firm(i,j)]??0)>=cash+100&&(!econ||(!econ.firms[j]?.bankrupt&&(econ.firms[j]?.cash??0)>=yuanNeed))))return true
+  if(econ&&econ.treasury>=yuanNeed)return true
+  const shortfall=Math.max(1,cash-(b.cash[office(i)]??0))
+  return canIssueMunicipalBond(s,i,shortfall)
+}
+
+export function payBuildCost(
+  s:Society,i:number,st:CivStock,cost:Partial<Record<string,number>>,cash:number,
+  out?:{payer?:string;paidYuan?:number;paidCash?:number},civ?:CivState
+):boolean{
+  const b=s.civic
+  const hasMat=Object.entries(cost).every(([k,v])=>!v||(st[k]??0)>=v)
+  if(!hasMat)return false
+  const resolvedCiv=civ??boundSiteContext(s)?.civ
+  const econ=resolvedCiv?.towns[i]?.econ
+  const rate=econ?yuanPerMicroCoin(econ.currencyEra):0
+  const yuanNeed=econ&&cash>0?cash*rate:0
+  const day=resolvedCiv?.day??s.day
+
+  let payer=office(i)
+  let usePureTreasuryYuan=false
+  let microPay=cash
+
+  if(b&&cash>0){
+    const officeMicroOk=(b.cash[office(i)]??0)>=cash
+    const officeYuanOk=!econ||econ.treasury>=yuanNeed
+    if(officeMicroOk&&officeYuanOk){
+      payer=office(i)
+    }else{
+      // Try solvent sister enterprise co-funding first (preserves R03/enterprise co-funding).
+      const r=b.regions[i]
+      const coIdx=[2,0,5].find(j=>!r?.companies[j]?.closed&&(b.cash[firm(i,j)]??0)>=cash+100&&(!econ||!econ.firms[j]?.bankrupt))
+      if(coIdx!==undefined){
+        payer=firm(i,coIdx)
+      }else if(econ&&econ.treasury>=yuanNeed){
+        // E01: Authoritative RMB treasury directly funds the project even when legacy micro office cash is 0 (0 supply violation!).
+        payer=office(i)
+        usePureTreasuryYuan=true
+        microPay=0
+      }else{
+        // Try municipal bond issuance if bank is open & solvent (synchronized across both ledgers!).
+        const bk=bank(i)
+        const shortfall=Math.max(0,cash-(b.cash[office(i)]??0))
+        const bondNeed=shortfall>0?shortfall:cash
+        if(bondNeed>0&&canIssueMunicipalBond(s,i,bondNeed)){
+          const bond=contract(b,{town:i,kind:'债券',a:bk,b:office(i),sum:bondNeed,rate:4,due:b.day+180})
+          if(bond&&transfer(b,bk,office(i),bondNeed,'基建公债')){
+            record(b,i,'发行基建公债 '+bondNeed)
+            if(econ)recordEconBondIssue(econ,day,bondNeed*rate,'发行基建公债筹措工程资金')
+          }
+        }
+        const okNow=(b.cash[office(i)]??0)>=cash&&(!econ||econ.treasury>=yuanNeed)
+        if(!okNow)return false
+      }
+    }
+  }
+
   if(!takeStock(st,cost))return false
-  if(b&&cash>0&&!transfer(b,office(i),firm(i,1),cash,'工程')){
+  if(b&&microPay>0&&!transfer(b,payer,firm(i,1),microPay,payer===office(i)?'工程':'企业联建')){
     for(const [k,v] of Object.entries(cost))if(v)addStock(st,k,v)
     return false
+  }
+  let paidYuan=0
+  if(econ&&yuanNeed>0){
+    const isOffice=payer===office(i)
+    const sec=isOffice?3:Number(payer.split('_')[1]??2)
+    if(isOffice||usePureTreasuryYuan){
+      if(!recordEconProjectPayment(econ,day,'office',3,yuanNeed,'市政工程建设支出')){
+        if(b&&microPay>0)transfer(b,firm(i,1),payer,microPay,'工程退回')
+        for(const [k,v] of Object.entries(cost))if(v)addStock(st,k,v)
+        return false
+      }
+      paidYuan=yuanNeed
+    }else if(econ.firms[sec]){
+      const firmYuan=Math.min(econ.firms[sec].cash,yuanNeed)
+      if(firmYuan>0&&recordEconProjectPayment(econ,day,'firm',sec,firmYuan,'企业联建工程出资')){
+        paidYuan=firmYuan
+      }
+    }
+  }
+  if(out){
+    out.payer=payer
+    out.paidCash=microPay
+    out.paidYuan=paidYuan
   }
   return true
 }
 
-function stepConstructionQueue(map:Network,s:Society,civ:CivState,tc:TownCivState,i:number,tectonics?:TectonicState,host?:SiteContext){
+function payJointRailCost(
+  s:Society,a:number,b:number,civ:CivState,cost:Partial<Record<string,number>>,cash:number,
+  out?:{payer?:string;shares?:Record<string,number>;paidCash?:number;paidYuan?:number}
+):boolean{
+  const ta=civ.towns[a],tb=civ.towns[b]
+  if(!ta)return false
+  const single:{payer?:string;paidCash?:number;paidYuan?:number}={}
+  if(payBuildCost(s,a,ta.stock,cost,cash,single,civ)){
+    if(out){
+      out.payer=single.payer
+      out.paidCash=single.paidCash
+      out.paidYuan=single.paidYuan
+      if(single.payer&&(single.paidCash??0)>0)out.shares={[single.payer]:single.paidCash!}
+    }
+    return true
+  }
+  if(!tb||townRelation(civ,a,b).pact==='rivalry')return false
+  const bank=s.civic
+  const sources:[string,number][]=[
+    [office(a),Math.max(0,(bank?.cash[office(a)]??0)-6)],
+    [firm(a,5),Math.max(0,(bank?.cash[firm(a,5)]??0)-6)],
+    [office(b),Math.max(0,(bank?.cash[office(b)]??0)-6)]
+  ]
+  const totalAvail=sources.reduce((n,x)=>n+x[1],0)
+  if(bank&&cash>0&&totalAvail<cash)return false
+  const plan:[string,number,number][]=[]
+  for(const [k,need] of Object.entries(cost)){
+    if(!need)continue
+    const fromA=Math.min(need,ta.stock[k]??0)
+    const fromB=need-fromA
+    if(fromB>(tb.stock[k]??0))return false
+    plan.push([k,fromA,fromB])
+  }
+  const moved:[string,number][]=[]
+  if(bank&&cash>0){
+    let rem=cash
+    for(const [src,avail] of sources){
+      if(rem<=0)break
+      const take=Math.min(rem,avail)
+      if(take>0){
+        if(!transfer(bank,src,firm(a,1),take,'铁路联建')){
+          for(const [ms,mt] of moved)transfer(bank,firm(a,1),ms,mt,'退回')
+          return false
+        }
+        moved.push([src,take]);rem-=take
+      }
+    }
+  }
+  for(const [k,fromA,fromB] of plan){
+    if(fromA)addStock(ta.stock,k,-fromA)
+    if(fromB)addStock(tb.stock,k,-fromB)
+  }
+  if(out&&moved.length){
+    out.payer=moved[0][0]
+    out.shares={}
+    for(const [ms,mt] of moved)out.shares[ms]=(out.shares[ms]??0)+mt
+  }
+  return true
+}
+
+function facilitySlotPolicy(civ:CivState,tc:TownCivState,i:number,kind:EnergyKind,excludeProjId?:number){
+  const sp=energySpecMap.get(kind)
+  const isPower=(sp?.outputs.电力??0)>0
+  const maxAllowed=isPower?2:1
+  const liveCount=civ.facilities.filter(f=>f.town===i&&f.kind===kind&&f.hp>0).length
+  const ruin=civ.facilities.find(f=>f.town===i&&f.kind===kind&&f.hp===0)
+  const queuedCount=(tc.queue??[]).filter(q=>q.id!==excludeProjId&&q.category==='facility'&&q.kind===kind).length
+  return {sp,isPower,maxAllowed,liveCount,ruin,queuedCount}
+}
+
+function settlePendingRefunds(s:Society,_civ:CivState,tc:TownCivState,i:number){
+  const b=s.civic,list=tc.pendingRefunds
+  if(!b||!list?.length)return
+  for(let idx=list.length-1;idx>=0;idx--){
+    const pr=list[idx]
+    if(pr.amount<=0||pr.from===pr.payer||b.cash[pr.from]===undefined||b.cash[pr.payer]===undefined){
+      list.splice(idx,1);continue
+    }
+    const avail=Math.min(pr.amount,b.cash[pr.from]??0)
+    if(avail>0&&transfer(b,pr.from,pr.payer,avail,'工程退款')){
+      pr.amount-=avail
+    }
+    if(pr.amount<=0){
+      list.splice(idx,1);continue
+    }
+    const c=contract(b,{town:i,kind:'借贷',a:pr.payer,b:pr.from,sum:pr.amount,rate:0,due:b.day+90})
+    if(c){
+      list.splice(idx,1)
+      record(b,i,`待结退款 ${pr.amount} 已转为正式应收债权`)
+    }
+  }
+  if(!list.length)delete tc.pendingRefunds
+}
+
+function projectRefundBounds(proj:BuildProject):{cost:Partial<Record<string,number>>;cash:number}{
+  if(proj.category==='facility'){
+    const sp=energySpecMap.get(proj.kind as EnergyKind)
+    if(!sp)return {cost:{},cash:0}
+    const clean=['hydro_dam','wind_farm','tidal_plant','solar_farm'].includes(proj.kind)
+    const allowed:Partial<Record<string,number>>={...sp.buildCost}
+    if(clean){
+      allowed.原木=Math.max(allowed.原木??0,8)
+      allowed.石材=Math.max(allowed.石材??0,6)
+    }
+    return {cost:allowed,cash:Math.max(sp.buildCash,clean?12:0)}
+  }
+  if(proj.category==='zone'||proj.category==='zone_upgrade'){
+    const zs=zoneBuildSpecs[proj.kind as ZoneKind]
+    return zs?{cost:zs.cost,cash:zs.cash}:{cost:{},cash:0}
+  }
+  if(proj.category==='rail'){
+    const lim=proj.kind==='maglev'?{特种合金:16,电子芯片:8}:proj.kind==='electric'?{钢材:16,铜材线缆:12}:{钢材:24,原木:24,石材:16}
+    return {cost:lim,cash:120}
+  }
+  return {cost:{},cash:0}
+}
+
+function refundProject(s:Society,i:number,civ:CivState,tc:TownCivState,proj:BuildProject,reason:string){
+  // Strictly refund ONLY validated paid materials & cash ONCE, back to the EXACT original payer(s)!
+  const bounds=projectRefundBounds(proj)
+  const cost=proj.paidCost
+  const cash=Math.min(bounds.cash,Math.max(0,proj.paidCash??0))
+  const sharesEntries:[string,number][]=proj.paidShares&&Object.keys(proj.paidShares).length
+    ?Object.entries(proj.paidShares).filter(([acc,amt])=>s.civic?.cash[acc]!==undefined&&amt>0)
+    :[[proj.paidPayer&&s.civic?.cash[proj.paidPayer]!==undefined?proj.paidPayer:office(i),cash]]
+  const paidYuan=Math.max(0,proj.paidYuan??0)
+  const yuanPayer=proj.paidPayer??office(i)
+  proj.paidCost=undefined;proj.paidCash=0;proj.paidYuan=0;proj.paidShares=undefined
+  if(paidYuan>0&&tc.econ){
+    const isOff=yuanPayer===office(i)
+    const sec=isOff?3:Number(yuanPayer.split('_')[1]??2)
+    recordEconProjectRefund(tc.econ,civ.day,isOff?'office':'firm',sec,paidYuan,`${reason}退款`)
+  }
+  let matCount=0
+  if(cost){
+    for(const [k,v] of Object.entries(cost)){
+      const cap=bounds.cost[k]??0
+      const safeQty=Math.min(cap,Math.max(0,v??0))
+      if(safeQty>0){addStock(tc.stock,k,safeQty);matCount+=safeQty}
+    }
+  }
+  let cashReturned=0,receivable=0,pendingAmt=0,remBudget=cash
+  if(s.civic&&cash>0){
+    for(const [recipient,rawShare] of sharesEntries){
+      const due=Math.min(remBudget,Math.max(0,rawShare))
+      if(due<=0)continue
+      remBudget-=due
+      const back=Math.min(due,s.civic.cash[firm(i,1)]??0)
+      if(back>0&&transfer(s.civic,firm(i,1),recipient,back,'工程退款'))cashReturned+=back
+      const shortfall=due-back
+      if(shortfall>0&&recipient!==firm(i,1)){
+        // Check contract() return value: if 180-slot contract cap is full, persist in tc.pendingRefunds instead of silently dropping!
+        const created=contract(s.civic,{town:i,kind:'借贷',a:recipient,b:firm(i,1),sum:shortfall,rate:0,due:s.civic.day+90})
+        if(created)receivable+=shortfall
+        else{
+          tc.pendingRefunds??=[]
+          tc.pendingRefunds.push({payer:recipient,from:firm(i,1),amount:shortfall})
+          pendingAmt+=shortfall
+        }
+      }
+    }
+  }
+  const detail=matCount>0||cashReturned>0||receivable>0||pendingAmt>0
+    ?`已退还${matCount>0?'实付建材':''}${matCount>0&&cashReturned>0?'与':''}${cashReturned>0?`实付经费 ${cashReturned}`:''}${receivable>0?`（余款 ${receivable} 已立应收账款待偿）`:''}${pendingAmt>0?`（合同额满，余款 ${pendingAmt} 已挂入待结退款队列持续追偿）`:''}`
+    :'无实付凭证可退'
+  addCivLog(civ,civ.day,`${reason}，${detail}。`,'economy',proj.p)
+}
+
+function stepConstructionQueue(map:Network,s:Society,civ:CivState,tc:TownCivState,i:number,pool:{machines:number},tectonics?:TectonicState,host?:SiteContext){
   const q=tc.queue
   if(!q?.length||!tc.demo.adult||s.counts[i].event==='洪水')return
-  const r=s.civic?.regions[i],t=map.towns[i]
-  const staff=r&&!r.companies[1].closed?r.companies[1].staff:0
-  const powerBoost=(tc.assets?.machines??0)>0&&r?.upkeep?.power!==false?2:0
-  const dailyWork=Math.max(1,Math.min(8,Math.ceil(staff*0.6+tc.demo.adult/40)+powerBoost))
-  for(let idx=q.length-1;idx>=0;idx--){
+  const r=s.civic?.regions[i],t=map.towns[i],city=s.counts[i].city
+  let totalWorkPool=0
+  if(r&&(r.companies[1].closed||r.companies[1].staff<=0)){
+    // Explicitly closed/bankrupt factory or post-workshop town with 0 builders gets 0 progress.
+    // Only nascent pre-workshop villages (<8 core lots, open company) can mobilize paid temporary builders (grain+cash).
+    const nascent=!r.companies[1].closed&&!!city&&city.levels.length<8
+    if(!nascent)return
+    const hasCash=!s.civic||(s.civic.cash[office(i)]??0)>=6
+    if(!hasCash||!takeStock(tc.stock,{粮食:1}))return
+    if(s.civic&&!transfer(s.civic,office(i),firm(i,1),2,'临时施工')){
+      addStock(tc.stock,'粮食',1)
+      return
+    }
+    totalWorkPool=1
+  }else{
+    const staff=r?r.companies[1].staff:Math.max(1,Math.floor(tc.demo.adult/20))
+    // Allocate construction machinery strictly from the unified city daily pool (never double-used with mining/industry!).
+    let powerBoost=0
+    if(pool.machines>0&&r?.upkeep?.power!==false&&(tc.stock.燃油??0)>=1){
+      if(takeStock(tc.stock,{燃油:1})){pool.machines--;powerBoost=2}
+    }else if(pool.machines>0&&r?.upkeep?.power!==false&&(tc.stock.电力??0)>=2){
+      if(takeStock(tc.stock,{电力:2})){pool.machines--;powerBoost=2}
+    }
+    totalWorkPool=Math.max(1,Math.min(8,Math.ceil(staff*0.6+tc.demo.adult/40)+powerBoost))
+  }
+  // Split total daily builder capacity across all queued projects (never multiply capacity by queue length).
+  const baseShare=Math.floor(totalWorkPool/q.length)
+  let extraShare=totalWorkPool%q.length
+  for(let idx=0;idx<q.length;){
     const proj=q[idx]
-    proj.progress=Math.min(proj.totalWork,proj.progress+dailyWork)
-    if(proj.progress<proj.totalWork)continue
+    const share=baseShare+(extraShare>0?1:0)
+    if(extraShare>0)extraShare--
+    if(share<=0){idx++;continue}
+    proj.progress=Math.min(proj.totalWork,proj.progress+share)
+    if(proj.progress<proj.totalWork){idx++;continue}
     q.splice(idx,1)
     if(proj.category==='facility'){
       const kind=proj.kind as EnergyKind
-      const sp=energySpecMap.get(kind)
-      if(sp&&!civ.facilities.some(f=>f.town===i&&f.kind===kind)){
-        const used=reservedSites(s,{...host,civ})
-        const place=conflictsWithSites(proj.p,used,4)
-          ?findOutskirtsTile(map,map.seed+proj.id*19,i,used,kind,9,32,tectonics)
-          :proj.p
-        if(place>=0){
-          civ.facilities.push({id:civ.nextId++,town:i,kind,p:place,era:sp.era,hp:100,active:true})
-          addCivLog(civ,civ.day,`${t.name}竣工投产能源设施「${sp.name}」。`,'energy',place)
+      const {sp,maxAllowed,liveCount,ruin}=facilitySlotPolicy(civ,tc,i,kind,proj.id)
+      // Unified capacity rule with initiation: allow rebuilding an hp===0 ruin in place OR up to maxAllowed (2 for power plants, 1 otherwise).
+      if(!sp||(!ruin&&liveCount>=maxAllowed)){
+        refundProject(s,i,civ,tc,proj,`${t.name}工程「${sp?.name??proj.kind}」已达同类上限或无需重复建设`)
+        continue
+      }
+      if(ruin){
+        const otherUsed=reservedSites(s,{...host,civ,ignoreFacilityId:ruin.id})
+        if(!conflictsWithSites(ruin.p,otherUsed,4)){
+          ruin.hp=100;ruin.active=true;ruin.era=sp.era
+          addCivLog(civ,civ.day,`${t.name}原址重建投产能源设施「${sp.name}」。`,'energy',ruin.p)
+          continue
         }
+        const rIdx=civ.facilities.indexOf(ruin)
+        if(rIdx>=0)civ.facilities.splice(rIdx,1)
+      }
+      const used=reservedSites(s,{...host,civ})
+      let place=conflictsWithSites(proj.p,used,4)
+        ?findOutskirtsTile(map,map.seed+proj.id*19,i,used,kind,9,32,tectonics)
+        :proj.p
+      if(place<0)place=findOutskirtsTile(map,map.seed+proj.id*37,i,used,kind,6,40,tectonics)
+      if(place>=0){
+        civ.facilities.push({id:civ.nextId++,town:i,kind,p:place,era:sp.era,hp:100,active:true})
+        addCivLog(civ,civ.day,`${t.name}竣工投产能源设施「${sp.name}」。`,'energy',place)
+      }else{
+        refundProject(s,i,civ,tc,proj,`${t.name}周边空间饱和，无法落成「${sp.name}」`)
       }
     }else if(proj.category==='zone'){
+      if(!(proj.kind in zoneNames)){
+        refundProject(s,i,civ,tc,proj,`${t.name}无效园区工程取消`)
+        continue
+      }
       const kind=proj.kind as ZoneKind
       const used=reservedSites(s,{...host,civ})
-      const place=conflictsWithSites(proj.p,used,4)
+      let place=conflictsWithSites(proj.p,used,4)
         ?findOutskirtsTile(map,map.seed+proj.id*23,i,used,kind,9,32,tectonics)
         :proj.p
+      if(place<0)place=findOutskirtsTile(map,map.seed+proj.id*41,i,used,kind,6,40,tectonics)
       if(place>=0){
         civ.zones.push({id:civ.nextId++,town:i,kind,p:place,era:proj.era,scale:1+Math.floor(proj.era/2),hp:100,...(kind==='pasture'?{livestock:20+proj.era*8}:{})})
         addCivLog(civ,civ.day,`${t.name}城郊建成投用新园区。`,'economy',place)
+      }else{
+        refundProject(s,i,civ,tc,proj,`${t.name}周边无可用空地，园区工程取消`)
       }
     }else if(proj.category==='zone_upgrade'){
-      const z=civ.zones.find(x=>x.id===proj.targetId&&x.town===i)
-      if(z){
-        z.kind=proj.kind as ZoneKind
-        z.era=proj.era
-        addCivLog(civ,civ.day,`${t.name}完成农牧园区现代化改造。`,'economy',z.p)
+      if(!(proj.kind in zoneNames)){
+        refundProject(s,i,civ,tc,proj,`${t.name}无效园区改造工程取消`)
+        continue
       }
+      const z=civ.zones.find(x=>x.id===proj.targetId&&x.town===i)
+      if(!z){
+        refundProject(s,i,civ,tc,proj,`${t.name}待改造园区已不存在`)
+        continue
+      }
+      const nextKind=proj.kind as ZoneKind
+      // Final completion guard: always keep at least 1 intact traditional pasture if converting pasture -> protein_lab!
+      if(z.kind==='pasture'&&nextKind!=='pasture'){
+        const livePastures=civ.zones.filter(x=>x.town===i&&x.kind==='pasture'&&x.hp>0).length
+        if(livePastures<2){
+          refundProject(s,i,civ,tc,proj,`${t.name}需保留最后一座传统牧场，取消转型改造`)
+          continue
+        }
+        let rem=z.livestock??0
+        if(rem>0){
+          for(const other of civ.zones){
+            if(other.id===z.id||other.town!==i||other.kind!=='pasture'||other.hp<=0)continue
+            const maxHerd=Math.min(400,Math.max(16,120*other.scale))
+            const room=Math.max(0,maxHerd-(other.livestock??0))
+            const moved=Math.min(rem,room)
+            if(moved>0){other.livestock=(other.livestock??0)+moved;rem-=moved}
+            if(rem<=0)break
+          }
+          if(rem>0){
+            addStock(tc.stock,'肉类',rem*4)
+            addStock(tc.stock,'原皮羊毛',rem)
+            addStock(tc.stock,'有机肥',Math.ceil(rem/4))
+          }
+          addCivLog(civ,civ.day,`${t.name}牧场转型改造前已妥善转移/出栏原存栏牲畜 ${z.livestock} 头。`,'economy',z.p)
+        }
+        delete z.livestock
+      }
+      z.kind=nextKind
+      z.era=proj.era
+      addCivLog(civ,civ.day,`${t.name}完成农牧园区现代化改造。`,'economy',z.p)
     }else if(proj.category==='rail'&&proj.targetId!==undefined){
+      const link=map.links[proj.targetId]
+      if(!link)continue
       const rails=civ.railways??=[]
       const existing=rails.find(x=>x.link===proj.targetId)
       const gauge=(proj.kind as RailGauge)
+      const rank:Record<RailGauge,number>={steam:1,electric:2,maglev:3}
       if(existing){
-        existing.gauge=gauge;existing.builtPct=100;existing.hp=100
+        // Monotonic gauge upgrade: never downgrade an existing higher-tier railway!
+        if((rank[gauge]??0)>(rank[existing.gauge]??0))existing.gauge=gauge
+        existing.builtPct=100;existing.hp=100
       }else{
         rails.push({link:proj.targetId,gauge,hp:100,builtPct:100,freightTotal:0})
       }
       if(s.civic&&!s.civic.roads.includes(proj.targetId))s.civic.roads.push(proj.targetId)
-      const link=map.links[proj.targetId]
-      const gLabel=gauge==='maglev'?'磁悬浮干线':gauge==='electric'?'电气化铁路':'蒸汽铁路'
+      const finalGauge=existing?.gauge??gauge
+      const gLabel=finalGauge==='maglev'?'磁悬浮干线':finalGauge==='electric'?'电气化铁路':'蒸汽铁路'
       addCivLog(civ,civ.day,`${map.towns[link.a].name}↔${map.towns[link.b].name}${gLabel}正式通车！`,'economy',t.p)
     }
   }
@@ -606,7 +1063,13 @@ function stepConstructionQueue(map:Network,s:Society,civ:CivState,tc:TownCivStat
 function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,season:number,monthly:boolean,ashDays=0,tectonics?:TectonicState,host?:SiteContext){
   const era=townEra(abyss,i),c=s.counts[i],r=s.civic?.regions[i],st=tc.stock,t=map.towns[i],plan=map.layout.districts[i]
   const assets=ensureAssets(tc)
-  stepConstructionQueue(map,s,civ,tc,i,tectonics,host)
+  const ops=stepEquipmentLifecycle(map,s,civ,tc,i,era,monthly)
+  // Unified conserved city-wide daily equipment dispatch pool across construction -> mining -> agriculture -> industry!
+  const equipPool={machines:ops.activeMachines}
+  let freeTractors=ops.activeTractors
+  let freeRobots=ops.activeRobots
+  stepConstructionQueue(map,s,civ,tc,i,equipPool,tectonics,host)
+  let freeMachines=equipPool.machines
   const {cover,vein}=townEnvGeo(map,i)
   const scale=1+Math.log10(Math.max(10,tc.demo.total))*0.85
   const basin=basinAt(s,t.p)
@@ -635,21 +1098,13 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       addCapped('钢材',3);if(era>=4)addCapped('稀土矿',2)
     }
   }
-  if(monthly&&!abyss?.towns[i]?.underSiege&&tc.demo.adult>0){
-    const damaged=[tc.gov.prison,...civ.facilities.filter(f=>f.town===i),...civ.zones.filter(z=>z.town===i)]
-    for(const asset of damaged){
-      if(asset.hp>=100)continue
-      const highTech=asset.era>=4
-      const full=highTech?takeStock(st,{钢材:2,机械零件:1,电子芯片:1}):takeStock(st,{原木:2,石材:2,基础工具:1})
-      const manual=!full&&!highTech&&takeStock(st,{原木:4,石材:4})
-      if(!full&&!manual)continue
-      asset.hp=Math.min(100,asset.hp+(full?25:15))
-      if(asset.hp===100)addCivLog(civ,civ.day,t.name+'完成设施维修。','economy',asset.p)
-    }
-  }
+  // Cold-chain refrigeration MUST actively consume electricity (2 units/day) from live power generation or a real buffer (>=10),
+  // preventing tiny leftover electricity (e.g. 1 unit) from providing infinite free refrigeration!
+  const hasPerishables=['鲜鱼','果蔬','蛋奶','肉类'].some(g=>(st[g]??0)>=10)
+  const coldChain=hasPerishables&&era>=3&&((tc.powerGen>0&&tc.powerDeficit<tc.powerDemand*0.5)||(st.电力??0)>=10)&&takeStock(st,{电力:2})
   for(const good of ['鲜鱼','果蔬','蛋奶','肉类']){
     const qty=st[good]??0
-    if(qty>0)addStock(st,good,-Math.floor(qty/((st.电力??0)>0?30:10)))
+    if(qty>0)addStock(st,good,-Math.floor(qty/(coldChain?30:10)))
   }
   if(monthly){
     if((st.耐储食品??0)>0)addStock(st,'耐储食品',-Math.floor((st.耐储食品??0)/24))
@@ -657,11 +1112,14 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
   }
 
   const td=abyss?.towns[i]
+  const matBefore:Record<MonsterMaterial,number>={chitin:td?.materials.chitin??0,core:td?.materials.core??0,spore:td?.materials.spore??0,ectoplasm:td?.materials.ectoplasm??0}
+  const matVisible:Record<MonsterMaterial,number>={chitin:0,core:0,spore:0,ectoplasm:0}
   if(td){
-    st.甲壳=Math.min(capacity,td.materials.chitin)
-    st.晶核=Math.min(capacity,td.materials.core)
-    st.孢子=Math.min(capacity,td.materials.spore)
-    st.灵质=Math.min(capacity,td.materials.ectoplasm)
+    for(const k of Object.keys(materialNames) as MonsterMaterial[]){
+      const vis=Math.min(capacity,matBefore[k])
+      matVisible[k]=vis
+      st[materialNames[k]]=vis
+    }
   }
 
   if(tc.demo.adult>0){
@@ -675,23 +1133,76 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       if(fromGround&&basin)basin.water-=Math.ceil(fromGround/20)
       addStock(st,'水',fromSurface+fromGround)
     }
-    const mineMach=1+Math.min(1.5,assets.machines*0.2+assets.robots*0.25)
     gather(2,{原木:Math.round((2+cover*10)*scale)})
+    const needsOre=(st.石材??0)<capacity||(st.黏土砂石??0)<capacity||(st.铁矿??0)<capacity||(st.铜矿??0)<capacity||(era>=3&&(st.稀土矿??0)<capacity)
+    let mineMachBonus=1
+    if(needsOre&&basin&&basin.reserves[1]>0){
+      const useM=Math.min(freeMachines,2)
+      const useR=Math.min(freeRobots,1)
+      // Powered mining machinery consumes real electricity or fuel (zero free unpowered mining boost!).
+      if(useM+useR>0&&(takeStock(st,{电力:useM+useR})||takeStock(st,{燃油:Math.max(1,Math.ceil((useM+useR)/2))}))){
+        freeMachines-=useM;freeRobots-=useR
+        mineMachBonus=1+Math.min(1.5,useM*0.2+useR*0.25)
+      }
+    }
     gather(1,{石材:Math.round((2+vein*8)*scale),黏土砂石:Math.round((3+(1-vein)*6)*scale),
-      铁矿:Math.round((1+vein*10)*mineMach*scale),铜矿:Math.round((0.8+vein*7)*mineMach*scale),
-      ...(era>=3?{稀土矿:Math.round((0.5+vein*5)*mineMach*scale)}:{})})
-    if(t.harbor)gather(0,{鲜鱼:Math.round(8*scale)})
+      铁矿:Math.round((1+vein*10)*mineMachBonus*scale),铜矿:Math.round((0.8+vein*7)*mineMachBonus*scale),
+      ...(era>=3?{稀土矿:Math.round((0.5+vein*5)*mineMachBonus*scale)}:{})})
+    if(t.harbor)gather(0,{鲜鱼:Math.round((c.event==='干旱'?4:8)*scale)})
   }
 
-  // Paid queued energy facility construction (NO MORE FREE SPAWNS).
+  // Single unified, labor-gated, paid, footprint-verified repair pass (eliminating duplicate free unstaffed repair!).
+  // Never repairs hp===0 ruins on top of another structure; never repairs when factory is closed or has 0 staff!
+  if((monthly||civ.day%7===i%7)&&!abyss?.towns[i]?.underSiege&&tc.demo.adult>0&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))){
+    const repairTargets:[{hp:number;era:TechEra;p:number;id?:number},'fac'|'zone'|'prison'][]=[
+      ...civ.facilities.filter(f=>f.town===i&&f.hp>0&&f.hp<100&&f.era<=era).map(f=>[f,'fac'] as [typeof f,'fac']),
+      ...civ.zones.filter(z=>z.town===i&&z.hp>0&&z.hp<100&&z.era<=era).map(z=>[z,'zone'] as [typeof z,'zone']),
+      ...(tc.gov.prison.hp>0&&tc.gov.prison.hp<100&&tc.gov.prison.era<=era?[[tc.gov.prison,'prison'] as [typeof tc.gov.prison,'prison']]:[])
+    ]
+    for(const [asset,kindTag] of repairTargets){
+      if(kindTag!=='prison'){
+        const otherUsed=reservedSites(s,{...host,civ,ignoreFacilityId:kindTag==='fac'?asset.id:undefined,ignoreZoneId:kindTag==='zone'?asset.id:undefined})
+        if(otherUsed.has(asset.p))continue
+      }
+      const repCost:Partial<Record<string,number>>=asset.era>=4?{钢材:2,机械零件:1}:asset.era>=2?{砖瓦水泥:2,钢材:1}:{原木:3,石材:2}
+      const repCash=asset.era>=3?6:4
+      if(payBuildCost(s,i,st,repCost,repCash,undefined,civ)){
+        asset.hp=Math.min(100,asset.hp+25)
+        if(asset.hp===100)addCivLog(civ,civ.day,t.name+'完成设施维修。','economy',asset.p)
+        break
+      }
+    }
+  }
+
+  // Paid queued energy facility construction (NO MORE FREE SPAWNS) + coal-exhaustion clean transition rescue.
   const needPower=tc.powerDeficit>0||tc.powerGen<expectedDemand+10
-  if((monthly||(needPower&&civ.day%7===0))&&civ.facilities.filter(f=>f.town===i).length+(tc.queue?.filter(q=>q.category==='facility').length??0)<3+era*2&&(tc.queue?.length??0)<3){
-    const owned=new Set([...civ.facilities.filter(f=>f.town===i).map(f=>f.kind),...(tc.queue??[]).filter(q=>q.category==='facility').map(q=>q.kind)])
-    const preferClean=(tc.env?.aqi??0)>=55||((st.煤炭??0)<12&&era>=3)
+  const coalDepleted=era>=3&&(st.煤炭??0)<8&&(basin?.reserves[1]??0)<8
+  // If coal-depleted and in power crisis, try emergency inter-city procurement of coal/steel from non-rival neighbor.
+  if(monthly&&needPower&&coalDepleted&&s.civic){
+    for(const l of map.links){
+      if(l.a!==i&&l.b!==i)continue
+      const other=l.a===i?l.b:l.a,otc=civ.towns[other]
+      if(!otc||townRelation(civ,i,other).pact==='rivalry')continue
+      if((otc.stock.煤炭??0)>=24&&(s.civic.cash[office(i)]??0)>=18&&transfer(s.civic,office(i),office(other),12,'能源调拨')){
+        addStock(otc.stock,'煤炭',-12);addCapped('煤炭',12)
+        addCivLog(civ,civ.day,`${t.name}向${map.towns[other].name}紧急采购煤炭以缓解供电危机。`,'energy',t.p)
+        break
+      }
+    }
+  }
+  const liveFacs=civ.facilities.filter(f=>f.town===i&&f.hp>0)
+  if((monthly||(needPower&&civ.day%7===0))&&liveFacs.length+(tc.queue?.filter(q=>q.category==='facility').length??0)<4+era*2&&(tc.queue?.length??0)<3){
+    const ownedCount=new Map<EnergyKind,number>()
+    for(const f of liveFacs)ownedCount.set(f.kind,(ownedCount.get(f.kind)??0)+1)
+    for(const q of tc.queue??[])if(q.category==='facility')ownedCount.set(q.kind as EnergyKind,(ownedCount.get(q.kind as EnergyKind)??0)+1)
+    const preferClean=(tc.env?.aqi??0)>=55||coalDepleted
     const eligible=energySpecs.filter(sp=>{
-      if(sp.era>era||owned.has(sp.kind)||!terrainSupports(map,map.seed,i,sp.terrain))return false
+      const pol=facilitySlotPolicy(civ,tc,i,sp.kind)
+      const cap=needPower&&pol.isPower?pol.maxAllowed:1
+      if(sp.era>era||pol.liveCount+pol.queuedCount>=cap||!terrainSupports(map,map.seed,i,sp.terrain))return false
+      if(civ.facilities.some(f=>f.town===i&&f.kind===sp.kind&&f.hp>0&&f.hp<100))return false
       if(sp.kind==='orbital_receiver'&&assets.orbitalCollectors<1&&assets.spacecraft<1)return false
-      if(sp.kind==='thermal_plant'&&(st.煤炭??0)<8&&(basin?.reserves[1]??0)<8)return false
+      if(sp.kind==='thermal_plant'&&coalDepleted&&(st.燃油??0)<12&&(st.天然气??0)<12&&(st.木炭??0)<16)return false
       return true
     })
     const powerEligible=needPower?eligible.filter(sp=>(sp.outputs.电力??0)>0||sp.kind==='battery_station'):eligible
@@ -700,17 +1211,28 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       if(aClean!==bClean)return bClean-aClean
       return (b.outputs.电力??0)-(a.outputs.电力??0)
     })
-    const canAfford=(sp:typeof energySpecs[number])=>Object.entries(sp.buildCost).every(([k,v])=>!v||(st[k]??0)>=v)&&(!s.civic||sp.buildCash<=0||(s.civic.cash[office(i)]??0)>=sp.buildCash+12)
-    const candidate=pool.find(canAfford)
+    const canAfford=(sp:typeof energySpecs[number])=>Object.entries(sp.buildCost).every(([k,v])=>!v||(st[k]??0)>=v)&&canFundBuild(s,i,sp.buildCash,civ)
+    let candidate=pool.find(canAfford)
+    let useEmergencyCost=false
+    if(!candidate&&needPower&&coalDepleted){
+      const emergencyClean=pool.find(sp=>sp.pollution===0&&(sp.outputs.电力??0)>0&&(sp.kind==='hydro_dam'||sp.kind==='wind_farm'||sp.kind==='tidal_plant'||sp.kind==='solar_farm'))
+      const fbCost={原木:8,石材:6}
+      if(emergencyClean&&Object.entries(fbCost).every(([k,v])=>(st[k]??0)>=v)&&canFundBuild(s,i,12,civ)){
+        candidate=emergencyClean;useEmergencyCost=true
+      }
+    }
     if(candidate){
       const used=reservedSites(s,{...host,civ})
       for(const qp of tc.queue??[])used.add(qp.p)
       const minR=isDirtyBuilding(candidate.kind)||candidate.kind==='nuclear_plant'||candidate.kind==='antimatter_core'?13:9
       const p=findOutskirtsTile(map,map.seed+civ.nextId*17,i,used,candidate.kind,minR,30,tectonics)
-      if(p>=0&&payBuildCost(s,i,st,candidate.buildCost,candidate.buildCash)){
+      const costToPay=useEmergencyCost?{原木:8,石材:6}:candidate.buildCost
+      const cashToPay=useEmergencyCost?12:candidate.buildCash
+      const paid:{payer?:string;paidCash?:number;paidYuan?:number}={}
+      if(p>=0&&payBuildCost(s,i,st,costToPay,cashToPay,paid,civ)){
         tc.queue??=[]
-        tc.queue.push({id:civ.nextId++,category:'facility',kind:candidate.kind,p,era:candidate.era,progress:0,totalWork:candidate.buildDays})
-        addCivLog(civ,civ.day,`${t.name}立项开工建设「${candidate.name}」（预计工期 ${candidate.buildDays} 天）。`,'energy',p)
+        tc.queue.push({id:civ.nextId++,category:'facility',kind:candidate.kind,p,era:candidate.era,progress:0,totalWork:candidate.buildDays,paidCost:{...costToPay},paidCash:paid.paidCash??cashToPay,paidYuan:paid.paidYuan||undefined,paidPayer:paid.payer})
+        addCivLog(civ,civ.day,`${t.name}${useEmergencyCost?'启动应急清洁能源转型，':''}立项开工建设「${candidate.name}」（预计工期 ${candidate.buildDays} 天）。`,'energy',p)
       }
     }
   }
@@ -748,7 +1270,8 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
     if(fac.kind==='geothermal'&&nearTectonicGeothermal(tectonics,fac.p))mult*=1.35
     const source=fac.kind==='woodyard'?2:sp.terrain==='ore'||fac.kind==='oil_rig'?1:-1
     const demand=Object.keys(sp.outputs).some(g=>(st[g]??0)<capFor(g))
-    const ok=demand&&tc.demo.adult>0&&(source<0||(basin?.reserves[source]??0)>(source===2?6:0))&&takeStock(st,sp.inputs)
+    const takeFacInput=()=>takeStock(st,sp.inputs)||(fac.kind==='thermal_plant'&&(takeStock(st,{燃油:6})||takeStock(st,{天然气:6})||takeStock(st,{木炭:10})))
+    const ok=demand&&tc.demo.adult>0&&(source<0||(basin?.reserves[source]??0)>(source===2?6:0))&&takeFacInput()
     if(ok&&basin&&source>=0)basin.reserves[source]--
     fac.active=ok
     if(!ok)continue
@@ -798,17 +1321,16 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       :era>=5?'vertical_farm':era>=4?'greenhouse':existingKinds.length%2?'pasture':'farm_belt'
     const zSpec=zoneBuildSpecs[wantKind]
     const zp=findOutskirtsTile(map,map.seed+civ.nextId*23,i,used,wantKind,wantKind==='processing_park'?12:9,28,tectonics)
-    if(zp>=0&&payBuildCost(s,i,st,zSpec.cost,zSpec.cash)){
+    const zPaid:{payer?:string;paidCash?:number;paidYuan?:number}={}
+    if(zp>=0&&payBuildCost(s,i,st,zSpec.cost,zSpec.cash,zPaid,civ)){
       tc.queue??=[]
-      tc.queue.push({id:civ.nextId++,category:'zone',kind:wantKind,p:zp,era,progress:0,totalWork:zSpec.days})
+      tc.queue.push({id:civ.nextId++,category:'zone',kind:wantKind,p:zp,era,progress:0,totalWork:zSpec.days,paidCost:{...zSpec.cost},paidCash:zPaid.paidCash??zSpec.cash,paidYuan:zPaid.paidYuan||undefined,paidPayer:zPaid.payer})
       addCivLog(civ,civ.day,`${t.name}城郊开工建设新农牧加工园区。`,'economy',zp)
     }
   }
 
-  // Mechanized agriculture: real tractor/robot efficiency & fuel/parts maintenance, realistic drought penalty, fertilizer runoff.
-  let foodOut=0,liveOut=0
-  const mechFuelOk=assets.tractors>0&&(takeStock(st,{燃油:1})||takeStock(st,{电力:2}))
-  const mechBonus=1+(mechFuelOk?Math.min(1.4,assets.tractors*0.28):0)+Math.min(0.8,assets.robots*0.2)
+  // Mechanized agriculture: allocate strictly from remaining city-wide pool ONLY on active crop days.
+  let foodOut=0,liveOut=0,activeParks=0
   for(const z of civ.zones){
     if(z.town!==i||z.hp<=0||!tc.demo.adult||c.event==='洪水'&&z.kind==='processing_park')continue
     // Tech regression maintenance constraint for high-era agro zones (greenhouse, vertical_farm, protein_lab).
@@ -820,12 +1342,29 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       }
       if(z.hp<=40)continue
     }
-    const eff=(z.hp/100)*z.scale*mechBonus*scale
+    const baseEff=(z.hp/100)*z.scale*scale
     if(z.kind==='farm_belt'||z.kind==='greenhouse'||z.kind==='vertical_farm'){
       const cycle=z.kind==='vertical_farm'?3:z.kind==='greenhouse'?5:7
       if((civ.day+z.id)%cycle!==0||(st.粮食??0)>=capacity*2)continue
       if((st.种子??0)<1&&takeStock(st,{粮食:2}))addCapped('种子',2)
       if(!takeStock(st,{种子:1,水:z.kind==='farm_belt'?4:2,...(z.kind==='vertical_farm'?{电力:4}:z.kind==='greenhouse'?{电力:2}:{})}))continue
+      let zoneMechBonus=1
+      if(freeTractors>0){
+        const useT=Math.min(freeTractors,Math.max(1,z.scale))
+        const fuelNeed=Math.max(1,Math.ceil(useT/2))
+        if(takeStock(st,{燃油:fuelNeed})||takeStock(st,{电力:useT})){
+          freeTractors-=useT
+          zoneMechBonus+=Math.min(1.4,useT*0.28)
+        }
+      }
+      if(freeRobots>0){
+        const useR=Math.min(freeRobots,2)
+        if(takeStock(st,{电力:useR})){
+          freeRobots-=useR
+          zoneMechBonus+=Math.min(0.8,useR*0.2)
+        }
+      }
+      const eff=baseEff*zoneMechBonus
       const usedChemFert=takeStock(st,{化肥:2})
       const fert=usedChemFert?1.65:takeStock(st,{有机肥:2})?1.35:1
       if(usedChemFert){
@@ -846,7 +1385,9 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
     }else if(z.kind==='pasture'||z.kind==='protein_lab'){
       if(z.kind==='protein_lab'){
         if(!takeStock(st,{电力:4,水:4}))continue
-        const meat=Math.round(6*eff),dairy=Math.round(4*eff)
+        let labBonus=1
+        if(freeRobots>0&&takeStock(st,{电力:1})){freeRobots--;labBonus=1.25}
+        const meat=Math.round(6*baseEff*labBonus),dairy=Math.round(4*baseEff*labBonus)
         addCapped('肉类',meat);addCapped('蛋奶',dairy)
         liveOut+=meat+dairy
         continue
@@ -885,80 +1426,105 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
       liveOut+=slaughter*4+dairy
     }else if(z.kind==='processing_park'){
       if(era>=3&&!takeStock(st,{电力:2}))continue
-      if((st.耐储食品??0)<capacity&&takeStock(st,{粮食:4,肉类:2}))addCapped('耐储食品',Math.round(7*scale))
-      if((st.布匹成衣??0)<capacity&&takeStock(st,{纤维:3}))addCapped('布匹成衣',Math.round(4*scale))
-      if((st.皮革制品??0)<capacity&&takeStock(st,{原皮羊毛:3}))addCapped('皮革制品',Math.round(4*scale))
-      if(era>=3&&(st.化肥??0)<capacity&&takeStock(st,{天然气:3,电力:2}))addCapped('化肥',Math.round(8*scale))
-      if(era>=3&&(st.现代医药??0)<capacity&&takeStock(st,{草药:2,化工火药:1}))addCapped('现代医药',Math.round(5*scale))
+      let produced=false
+      if((st.耐储食品??0)<capacity&&takeStock(st,{粮食:4,肉类:2})){addCapped('耐储食品',Math.round(7*scale));produced=true}
+      if((st.布匹成衣??0)<capacity&&takeStock(st,{纤维:3})){addCapped('布匹成衣',Math.round(4*scale));produced=true}
+      if((st.皮革制品??0)<capacity&&takeStock(st,{原皮羊毛:3})){addCapped('皮革制品',Math.round(4*scale));produced=true}
+      if(era>=3&&(st.化肥??0)<capacity&&takeStock(st,{天然气:3,电力:2})){addCapped('化肥',Math.round(8*scale));produced=true}
+      if(era>=3&&(st.现代医药??0)<capacity&&takeStock(st,{草药:2,化工火药:1})){addCapped('现代医药',Math.round(5*scale));produced=true}
+      if(produced)activeParks++
     }
   }
 
-  // Real multi-line industry bound to actual built factories (suburban factories are no longer empty shells!).
+  // Real facility-gated multi-line industry with ATOMIC base+recipe power deduction (0 underpowered output, 0 idle burn!).
   const extraActive=(c.city?.extra??[]).filter(e=>(e.hp??100)>0)
-  const hasMechPlant=service(plan,c,'机械厂')>0||extraActive.some(e=>/机械厂|自动化工厂|机甲工坊|自主机械工厂/.test(e.kind))
-  const hasChemPlant=service(plan,c,'化工')>0||extraActive.some(e=>/化肥厂|炼油厂|火药工坊/.test(e.kind))
-  const hasElecPlant=service(plan,c,'电子')>0||extraActive.some(e=>e.kind==='电子晶圆厂')
+  const hasWorkshop=service(plan,c,plan.parcels[7]?.kind)>0||extraActive.some(e=>/作坊|工坊|磨坊|冶炼|机械|工厂|厂/.test(e.kind))
+  const hasMechPlant=service(plan,c,'机械厂')>0||extraActive.some(e=>/机械厂|装配厂|自动化工厂|机甲工坊|自主机械工厂/.test(e.kind))
+  const hasChemPlant=service(plan,c,'化工')>0||extraActive.some(e=>/化肥厂|炼油厂|火药工坊/.test(e.kind))||civ.facilities.some(f=>f.town===i&&f.hp>0&&f.kind==='refinery')
+  // Data centers are NOT semiconductor wafer fabs!
+  const hasElecPlant=service(plan,c,'电子')>0||extraActive.some(e=>/电子晶圆厂|芯片厂/.test(e.kind))
+  const hasAutoPlant=extraActive.some(e=>/自动化工厂|自主机械工厂|机甲工坊/.test(e.kind))||(hasMechPlant&&hasElecPlant)
   const hasFoodPlant=service(plan,c,'食品加工')>0||extraActive.some(e=>e.kind==='食品加工厂')
   const hasAeroPlant=service(plan,c,'航天设施')>0||extraActive.some(e=>/轨道发射港|轨道船坞/.test(e.kind))
-  const autoMult=1+Math.min(0.8,assets.machines*0.1+assets.robots*0.15)
-  const indPower=tc.demo.adult>0&&c.event!=='洪水'&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))&&(era<=2||takeStock(st,{电力:2}))
-  if(indPower){
-    if((st.砖瓦水泥??0)<capacity&&takeStock(st,{石材:3,黏土砂石:3}))addCapped('砖瓦水泥',Math.round(6*scale*autoMult))
+  // Era 3+ steel smelting requires an actual metallurgy/foundry facility, not a generic wooden workshop!
+  const hasSmelter=service(plan,c,'冶炼厂')>0||hasMechPlant||extraActive.some(e=>/冶炼|铁匠|兵工厂|炼钢/.test(e.kind))||(era<=2&&hasWorkshop)
+  const autoMult=1+Math.min(0.8,freeMachines*0.1+freeRobots*0.15)
+  const smogIndCut=(tc.env?.aqi??0)>=82?0.7:1
+  const canRunInd=tc.demo.adult>0&&c.event!=='洪水'&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))&&(era<=2||(st.电力??0)>=2)
+  let basePowerPaid=era<=2
+  const takeInd=(req:Partial<Record<string,number>>)=>{
+    if(basePowerPaid)return takeStock(st,req)
+    const combined:Partial<Record<string,number>>={...req,电力:(req.电力??0)+2}
+    if(!takeStock(st,combined))return false
+    basePowerPaid=true
+    return true
+  }
+  // Emergency coal/charcoal blast-furnace steel smelting during Era 3+ blackouts (escapes Steel <-> Power Catch-22!):
+  if(!canRunInd&&era>=3&&tc.demo.adult>0&&c.event!=='洪水'&&(!r||(!r.companies[1].closed&&r.companies[1].staff>0))&&
+    (hasSmelter||hasWorkshop)&&(st.钢材??0)<8){
+    if(takeStock(st,{铁矿:4,煤炭:3})||takeStock(st,{铁矿:4,木炭:4})){
+      addCapped('钢材',Math.max(1,Math.round(3*scale)))
+      addCapped('工业废料',1);pollutionAdd+=2
+    }
+  }
+  if(canRunInd){
+    if((st.砖瓦水泥??0)<capacity&&takeInd({石材:3,黏土砂石:3}))addCapped('砖瓦水泥',Math.round(6*scale*autoMult))
     const smelt=era<=1?{铁矿:4,木炭:2}:era===2?{铁矿:4,煤炭:2}:{铁矿:4,煤炭:2,电力:2}
-    if((st.钢材??0)<capacity&&takeStock(st,smelt)){addCapped('钢材',Math.round(5*scale*autoMult));addCapped('工业废料',1);pollutionAdd+=1}
-    if(era>=2&&(st.铜材线缆??0)<capacity&&takeStock(st,{铜矿:3}))addCapped('铜材线缆',Math.round(4*scale*autoMult))
-    if(era>=2&&(st.化工火药??0)<capacity&&takeStock(st,{煤炭:2,石材:1})){addCapped('化工火药',Math.round((hasChemPlant?6:4)*scale));pollutionAdd+=1}
-    if(hasChemPlant&&era>=3&&(st.化肥??0)<capacity&&takeStock(st,{天然气:2,电力:1}))addCapped('化肥',Math.round(8*scale))
-    if(hasFoodPlant&&(st.耐储食品??0)<capacity&&takeStock(st,{粮食:4,水:2}))addCapped('耐储食品',Math.round(8*scale))
-    if((st.基础工具??0)<capacity&&takeStock(st,{原木:2,钢材:1}))addCapped('基础工具',Math.round(4*scale))
-    if(era>=3&&(st.机械零件??0)<capacity&&takeStock(st,{钢材:3,铜材线缆:2,电力:2}))addCapped('机械零件',Math.round((hasMechPlant?7:5)*scale*autoMult))
-    if(era>=4&&(st.电子芯片??0)<capacity&&takeStock(st,{稀土矿:2,铜材线缆:2,电力:4}))addCapped('电子芯片',Math.round((hasElecPlant?6:4)*scale*autoMult))
-    if((st.冷兵器甲胄??0)<capacity&&takeStock(st,{钢材:2,原木:2,皮革制品:1}))addCapped('冷兵器甲胄',Math.round(4*scale))
-    if(era>=2&&(st.热兵器弹药??0)<capacity&&takeStock(st,{钢材:2,铜材线缆:1,化工火药:2}))addCapped('热兵器弹药',Math.round(5*scale))
-    if(era>=4&&(st.高能军备??0)<capacity&&takeStock(st,{特种合金:2,电子芯片:2,高能晶胞:1}))addCapped('高能军备',Math.round(3*scale))
-    if((st.甲壳??0)>=1&&(st.特种合金??0)<capacity&&takeStock(st,{钢材:2})){
+    if(hasSmelter&&(st.钢材??0)<capacity&&takeInd(smelt)){addCapped('钢材',Math.max(1,Math.round(5*scale*autoMult*smogIndCut)));addCapped('工业废料',1);pollutionAdd+=1}
+    if(era>=2&&(hasSmelter||hasWorkshop)&&(st.铜材线缆??0)<capacity&&takeInd({铜矿:3}))addCapped('铜材线缆',Math.round(4*scale*autoMult))
+    if(era>=2&&(hasChemPlant||(era===2&&hasWorkshop))&&(st.化工火药??0)<capacity&&takeInd({煤炭:2,石材:1})){addCapped('化工火药',Math.round((hasChemPlant?6:3)*scale));pollutionAdd+=1}
+    if(hasChemPlant&&era>=3&&(st.化肥??0)<capacity&&takeInd({天然气:2,电力:1}))addCapped('化肥',Math.round(8*scale))
+    if(hasFoodPlant&&(st.耐储食品??0)<capacity&&takeInd({粮食:4,水:2}))addCapped('耐储食品',Math.round(8*scale))
+    if((st.基础工具??0)<capacity&&takeInd({原木:2,钢材:1}))addCapped('基础工具',Math.round(4*scale))
+    // Specialized industrial lines STRICTLY require their real built factories & full atomic base+recipe power!
+    if(era>=3&&hasMechPlant&&(st.机械零件??0)<capacity&&takeInd({钢材:3,铜材线缆:2,电力:2}))addCapped('机械零件',Math.round(7*scale*autoMult))
+    if(era>=4&&hasElecPlant&&(st.电子芯片??0)<capacity&&takeInd({稀土矿:2,铜材线缆:2,水:1,电力:4}))addCapped('电子芯片',Math.round(6*scale*autoMult))
+    if((st.冷兵器甲胄??0)<capacity&&takeInd({钢材:2,原木:2,皮革制品:1}))addCapped('冷兵器甲胄',Math.round(4*scale))
+    if(era>=2&&(st.热兵器弹药??0)<capacity&&takeInd({钢材:2,铜材线缆:1,化工火药:2}))addCapped('热兵器弹药',Math.round(5*scale))
+    if(era>=4&&hasMechPlant&&(st.高能军备??0)<capacity&&takeInd({特种合金:2,电子芯片:2,高能晶胞:1}))addCapped('高能军备',Math.round(3*scale))
+    if((st.甲壳??0)>=1&&(st.特种合金??0)<capacity&&takeInd({钢材:2})){
       addStock(st,'甲壳',-1);addCapped('特种合金',Math.round(4*scale))
-    }else if(era>=4&&(st.特种合金??0)<capacity&&takeStock(st,{钢材:3,稀土矿:2,电力:3})){
+    }else if(era>=4&&hasSmelter&&(st.特种合金??0)<capacity&&takeInd({钢材:3,稀土矿:2,电力:3})){
       addCapped('特种合金',Math.round(3*scale))
     }
-    if((st.孢子??0)>=1&&((st.现代医药??0)<capacity||(st.有机肥??0)<capacity)&&takeStock(st,{草药:1})){
+    if((st.孢子??0)>=1&&((st.现代医药??0)<capacity||(st.有机肥??0)<capacity)&&takeInd({草药:1})){
       addStock(st,'孢子',-1);addCapped('现代医药',Math.round(6*scale));addCapped('有机肥',Math.round(6*scale))
     }
-    if((st.晶核??0)>=1&&(st.高能晶胞??0)<capacity&&era>=4){
+    if((st.晶核??0)>=1&&(st.高能晶胞??0)<capacity&&era>=4&&takeInd({})){
       addStock(st,'晶核',-1);addCapped('高能晶胞',Math.round(5*scale))
     }
-    if((st.灵质??0)>=1&&(st.高能军备??0)<capacity&&era>=5&&takeStock(st,{电子芯片:1})){
+    if((st.灵质??0)>=1&&(st.高能军备??0)<capacity&&era>=5&&takeInd({电子芯片:1})){
       addStock(st,'灵质',-1);addCapped('高能军备',Math.round(4*scale))
     }
-    // Manufacture real capital equipment assets (machines, tractors, locomotives, trucks, robots, spacecraft).
-    if(era>=3&&civ.day%7===i%7){
+    // Manufacture real capital equipment assets (strictly gated by mech/auto/aero factories!).
+    if(era>=3&&hasMechPlant&&civ.day%7===i%7){
       const targetMachines=Math.min(12,2+era*2)
-      if(assets.machines<targetMachines&&takeStock(st,{钢材:4,机械零件:3,电力:2})){
+      if(assets.machines<targetMachines&&takeInd({钢材:4,机械零件:3,电力:2})){
         assets.machines++;addCapped('工业机械',1)
       }
       const targetTractors=Math.min(10,1+civ.zones.filter(z=>z.town===i&&z.kind==='farm_belt').length*2)
-      if(assets.tractors<targetTractors&&takeStock(st,{钢材:4,机械零件:2,铜材线缆:1})){
+      if(assets.tractors<targetTractors&&takeInd({钢材:4,机械零件:2,铜材线缆:1})){
         assets.tractors++;addCapped('农业机械',1)
       }
       const targetTrucks=Math.min(8,1+Math.floor(era))
-      if(assets.trucks<targetTrucks&&takeStock(st,{钢材:4,机械零件:2})){
+      if(assets.trucks<targetTrucks&&takeInd({钢材:4,机械零件:2})){
         assets.trucks++;addCapped('运输载具',1)
       }
       const targetLocos=Math.min(6,1+era-2)
-      if(assets.locomotives<targetLocos&&takeStock(st,{钢材:6,机械零件:3,铜材线缆:2})){
+      if(assets.locomotives<targetLocos&&takeInd({钢材:6,机械零件:3,铜材线缆:2})){
         assets.locomotives++;addCapped('运输载具',1)
       }
     }
-    if(era>=5&&monthly&&assets.robots<10&&takeStock(st,{特种合金:4,电子芯片:3,机械零件:2,电力:4})){
+    if(era>=5&&hasAutoPlant&&monthly&&assets.robots<10&&takeInd({特种合金:4,电子芯片:3,机械零件:2,电力:4})){
       assets.robots++
     }
-    // Era 6 Aerospace: assemble spacecraft & run orbital mining / solar collector missions.
-    if(era>=6&&monthly&&(hasAeroPlant||service(plan,c,'科研站')>0)){
-      if(assets.spacecraft<4&&takeStock(st,{特种合金:8,电子芯片:6,高能晶胞:4})){
+    // Era 6 Aerospace: strictly requires built aerospace facility (`轨道发射港`/`轨道船坞`) to assemble spacecraft!
+    if(era>=6&&monthly&&hasAeroPlant){
+      if(assets.spacecraft<4&&takeInd({特种合金:8,电子芯片:6,高能晶胞:4})){
         assets.spacecraft++;addCapped('航天器',1)
         addCivLog(civ,civ.day,`${t.name}航天产线总装完成一艘轨道穿梭航天器。`,'economy',t.p)
       }
-      if(assets.spacecraft>0&&takeStock(st,{高能晶胞:2,电子芯片:1})){
+      if(ops.activeSpacecraft>0&&takeInd({高能晶胞:2,电子芯片:1})){
         assets.orbitalCollectors=Math.min(6,assets.orbitalCollectors+1)
         addCapped('稀土矿',12);addCapped('铁矿',14);addCapped('特种合金',6)
         addCivLog(civ,civ.day,`${t.name}航天器完成轨道采矿与太阳能阵部署，带回特种矿产。`,'energy',t.p)
@@ -966,12 +1532,20 @@ function stepEnergyAndMaterials(map:Network,s:Society,abyss:AbyssState|undefined
     }
   }
 
-  if(td)for(const k of Object.keys(materialNames) as MonsterMaterial[])td.materials[k]=st[materialNames[k]]??0
+  if(td){
+    // Apply only the net industrial consumption/production delta back to authoritative td.materials
+    // so warehouse cap (capacity) NEVER truncates/destroys stored abyss materials!
+    for(const k of Object.keys(materialNames) as MonsterMaterial[]){
+      const delta=(st[materialNames[k]]??0)-matVisible[k]
+      td.materials[k]=clamp(matBefore[k]+delta,0,400)
+      st[materialNames[k]]=Math.min(capacity,td.materials[k])
+    }
+  }
   tc.powerGen=Math.round(powerGen)
   tc.powerDemand=era<=2?0:Math.round((6+era*9)*scale+(tc.gov.drones*2))
   tc.foodOutput=foodOut
   tc.livestockOutput=liveOut
-  stepTownPollution(map,s,civ,tc,i,season,monthly,ashDays,pollutionAdd)
+  stepTownPollution(map,s,civ,tc,i,season,monthly,ashDays,pollutionAdd,activeParks)
   if(r){
     // Conserved dual-economy bridge: macro stock <-> classic civic ledger (including modern medicine & surplus power!).
     const bridge:[string,keyof typeof r.stock,number,number][]=[
@@ -1022,6 +1596,10 @@ function fundEnergyWork(s:Society,civ:CivState,a:number,b:number,kind:'power'|'p
       for(const [g,q] of Object.entries(fallback))addStock(tc.stock,g,q)
       continue
     }
+    if(tc.econ&&cost>0){
+      const yuan=cost*yuanPerMicroCoin(tc.econ.currencyEra)
+      if(tc.econ.treasury>=yuan)recordEconProjectPayment(tc.econ,civ.day,'office',3,yuan,repair?`抢修跨城${kind==='power'?'电网':'油管'}`:`建设跨城${kind==='power'?'电网':'油管'}`)
+    }
     return true
   }
   return false
@@ -1068,16 +1646,88 @@ function stepEnergyLinks(map:Network,s:Society,abyss:AbyssState|undefined,civ:Ci
     const move=clamp(diff,-Math.min(effCap,Math.max(0,b)),Math.min(effCap,Math.max(0,a)))
     e.flow=Math.abs(move)
     if(!move)continue
-    addStock(ta.stock,good,-move);addStock(tb.stock,good,move)
+    if(e.kind==='power'){
+      const sender=move>0?ta:tb,recv=move>0?tb:ta,sent=Math.abs(move)
+      const loss=Math.max(0,Math.round(sent*(sender.grid?.lossPct??8)/100))
+      addStock(sender.stock,good,-sent);addStock(recv.stock,good,Math.max(0,sent-loss))
+    }else{
+      addStock(ta.stock,good,-move);addStock(tb.stock,good,move)
+    }
   }
+  // Monthly railway track inspection & paid maintenance crew repairs (consumes steel/wood/cable/alloy + cash).
+  if(monthly&&civ.railways?.length){
+    for(const rl of civ.railways){
+      if(rl.builtPct<100||rl.hp>=100)continue
+      const edge=map.links[rl.link]
+      if(!edge)continue
+      const wasDown=rl.hp<=20
+      const rCost:Partial<Record<string,number>>=rl.gauge==='maglev'?{特种合金:2,电子芯片:1}:rl.gauge==='electric'?{钢材:2,铜材线缆:1}:{钢材:2,原木:2}
+      for(const ti of [edge.a,edge.b]){
+        const tc=civ.towns[ti],reg=s.civic?.regions[ti]
+        if(!tc||!s.counts[ti]?.people||(reg&&(reg.companies[1].closed||reg.companies[1].staff<=0)))continue
+        if(payBuildCost(s,ti,tc.stock,rCost,8,undefined,civ)){
+          rl.hp=Math.min(100,rl.hp+25)
+          if(wasDown&&rl.hp>20)addCivLog(civ,civ.day,`养路工程队抢通了${map.towns[edge.a].name}↔${map.towns[edge.b].name}铁路干线。`,'economy',map.towns[ti].p)
+          break
+        }
+      }
+    }
+  }
+}
+
+function payRenovation(s:Society,i:number,st:CivStock,cost:{primary:Partial<Record<string,number>>;fallback:Partial<Record<string,number>>;cash:number},civ?:CivState):boolean{
+  const b=s.civic
+  const hasStock=(req:Partial<Record<string,number>>)=>Object.entries(req).every(([k,v])=>!v||(st[k]??0)>=v)
+  if(!hasStock(cost.primary)&&!hasStock(cost.fallback))return false
+  const resolvedCiv=civ??boundSiteContext(s)?.civ
+  const econ=resolvedCiv?.towns[i]?.econ
+  const rate=econ?yuanPerMicroCoin(econ.currencyEra):0
+  const yuanNeed=econ&&cost.cash>0?cost.cash*rate:0
+  const day=resolvedCiv?.day??s.day
+  let payer=office(i)
+  let microPay=cost.cash
+  if(b&&cost.cash>0&&(b.cash[payer]??0)<cost.cash){
+    const bk=bank(i)
+    const shortfall=cost.cash-(b.cash[payer]??0)
+    if(canIssueMunicipalBond(s,i,shortfall)){
+      const bond=contract(b,{town:i,kind:'债券',a:bk,b:office(i),sum:shortfall,rate:4,due:b.day+180})
+      if(bond&&transfer(b,bk,office(i),shortfall,'市政债')){
+        record(b,i,'发行市政更新专债 '+shortfall)
+        if(econ)recordEconBondIssue(econ,day,shortfall*rate,'发行市政更新专债')
+      }
+    }
+    if((b.cash[payer]??0)<cost.cash){
+      const r=b.regions[i]
+      const flushIdx=[2,0,5].find(j=>!r?.companies[j]?.closed&&(b.cash[firm(i,j)]??0)>=cost.cash+80)
+      if(flushIdx!==undefined){
+        payer=firm(i,flushIdx)
+      }else if(econ&&econ.treasury>=yuanNeed){
+        microPay=0
+      }else return false
+    }
+  }
+  const used=takeStock(st,cost.primary)?cost.primary:takeStock(st,cost.fallback)?cost.fallback:undefined
+  if(!used)return false
+  if(b&&microPay>0&&!transfer(b,payer,firm(i,1),microPay,payer===office(i)?'翻新':'联建翻新')){
+    for(const [k,v] of Object.entries(used))if(v)addStock(st,k,v)
+    return false
+  }
+  if(econ&&yuanNeed>0){
+    const isOff=payer===office(i)
+    const sec=isOff?3:Number(payer.split('_')[1]??2)
+    if(isOff&&econ.treasury>=yuanNeed)recordEconProjectPayment(econ,day,'office',3,yuanNeed,'城市建筑更新翻新支出')
+    else if(!isOff&&econ.firms[sec]&&econ.firms[sec].cash>=yuanNeed)recordEconProjectPayment(econ,day,'firm',sec,yuanNeed,'企业联建翻新支出')
+  }
+  return true
 }
 
 function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,tc:TownCivState,i:number,monthly:boolean){
   const era=townEra(abyss,i),city=s.counts[i].city,plan=map.layout.districts[i],r=s.civic?.regions[i]
   if(!city||era===0)return
   // Builder capacity scales with active industrial staff & machinery (weekly renovation, step-by-step per era).
-  const staff=r&&!r.companies[1].closed?r.companies[1].staff:1
-  const maxStep=Math.min(4,Math.max(1,1+Math.floor(staff/3)+((tc.assets?.machines??0)>=2?1:0)))
+  const canBuild=!r||(!r.companies[1].closed&&r.companies[1].staff>0)
+  const staff=r?r.companies[1].staff:1
+  const maxStep=canBuild?Math.min(4,Math.max(1,1+Math.floor(staff/3)+((tc.assetOps?.activeMachines??0)>=2?1:0))):0
   let upgraded=0
   // Prioritize workshop (parcel 7) & lowest-era housing/critical lots instead of fixed index 0.
   const order=city.levels.map((_,idx)=>idx).filter(k=>!lotRemoved(city,k)&&lotHp(city,k)>0)
@@ -1094,18 +1744,19 @@ function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,
     const next=eraTargetKind(cur,era)
     if(!next||next===cur)continue
     const cost=renovationCostForEra(buildingEraOf(next))
-    if(!takeStock(tc.stock,cost.primary)&&!takeStock(tc.stock,cost.fallback))break
+    // Use continue (not break) so an expensive high-era lot doesn't block cheaper lower-era lots!
+    if(!payRenovation(s,i,tc.stock,cost,civ))continue
     city.kinds=city.kinds??{}
     city.kinds[String(k)]=next
     upgraded++
   }
   for(const ex of city.extra??[]){
-    if(upgraded>=maxStep+1)break
+    if(upgraded>=maxStep+1||!canBuild)break
     if(ex.hp===0)continue
     const next=eraTargetKind(ex.kind,era)
     if(!next||next===ex.kind)continue
     const cost=renovationCostForEra(buildingEraOf(next))
-    if(!takeStock(tc.stock,cost.primary)&&!takeStock(tc.stock,cost.fallback))break
+    if(!payRenovation(s,i,tc.stock,cost,civ))continue
     ex.kind=next
     ex.level=Math.min(5,ex.level+1)
     upgraded++
@@ -1113,27 +1764,30 @@ function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,
   if(upgraded>0){
     addCivLog(civ,civ.day,`${map.towns[i].name}按「${techEras[era].name}」标准循序翻新了 ${upgraded} 处城区建筑。`,'economy',map.towns[i].p)
   }
-  // Prison upgrades step-by-step with real materials.
-  if(tc.gov.prison.era<era){
+  // Prison upgrades step-by-step with real materials + cash.
+  if(canBuild&&tc.gov.prison.era<era){
     const nextPEra=(tc.gov.prison.era+1) as TechEra
     const pCost=renovationCostForEra(nextPEra)
-    if(takeStock(tc.stock,pCost.primary)||takeStock(tc.stock,pCost.fallback)){
+    if(payRenovation(s,i,tc.stock,pCost,civ)){
       tc.gov.prison.era=nextPEra
     }
   }
-  // AgroZone era upgrades MUST go through paid construction queue (no free instant morphing!).
+  // AgroZone era upgrades MUST go through paid construction queue; subtract pending upgrades so the last pasture is ALWAYS reserved!
   if(monthly&&(tc.queue?.length??0)<3){
+    const pastureCount=civ.zones.filter(z=>z.town===i&&z.kind==='pasture'&&z.hp>0).length
+    const pendingPastureUpgrades=(tc.queue??[]).filter(q=>q.category==='zone_upgrade'&&q.kind!=='pasture'&&civ.zones.some(z=>z.id===q.targetId&&z.town===i&&z.kind==='pasture')).length
     for(const z of civ.zones){
       if(z.town!==i||z.era>=era||z.hp<=0)continue
       if(tc.queue?.some(q=>q.category==='zone_upgrade'&&q.targetId===z.id))continue
       const targetKind:ZoneKind|undefined=z.kind==='farm_belt'&&era>=4?'greenhouse'
         :z.kind==='greenhouse'&&era>=5?'vertical_farm'
-        :z.kind==='pasture'&&era>=5?'protein_lab':undefined
+        :z.kind==='pasture'&&era>=5&&(pastureCount-pendingPastureUpgrades)>=2?'protein_lab':undefined
       if(!targetKind)continue
       const zSpec=zoneBuildSpecs[targetKind]
-      if(payBuildCost(s,i,tc.stock,zSpec.cost,zSpec.cash)){
+      const zuPaid:{payer?:string;paidCash?:number;paidYuan?:number}={}
+      if(payBuildCost(s,i,tc.stock,zSpec.cost,zSpec.cash,zuPaid,civ)){
         tc.queue??=[]
-        tc.queue.push({id:civ.nextId++,category:'zone_upgrade',kind:targetKind,p:z.p,era,progress:0,totalWork:zSpec.days,targetId:z.id})
+        tc.queue.push({id:civ.nextId++,category:'zone_upgrade',kind:targetKind,p:z.p,era,progress:0,totalWork:zSpec.days,targetId:z.id,paidCost:{...zSpec.cost},paidCash:zuPaid.paidCash??zSpec.cash,paidYuan:zuPaid.paidYuan||undefined,paidPayer:zuPaid.payer})
         break
       }
     }
@@ -1151,12 +1805,14 @@ function renovateTownBuildings(map:Network,s:Society,abyss:AbyssState|undefined,
 
 const vehicleFuel=(era:TechEra)=>era<=2?'饲料':era===3?'燃油':era===4?'电力':'高能晶胞'
 
-function syncPower(map:Network,s:Society,tc:TownCivState,era:TechEra,civ?:CivState){
+function syncPower(map:Network,s:Society,tc:TownCivState,era:TechEra,civ:CivState){
   const i=tc.town,grid=s.civic?.regions[i].upkeep
-  const batteries=civ?civ.facilities.filter(f=>f.town===i&&f.kind==='battery_station'&&f.hp>0).length:0
+  const batteries=civ.facilities.filter(f=>f.town===i&&f.kind==='battery_station'&&f.hp>0).length
   const storageCap=batteries*180
   const gState=tc.grid??={storage:0,storageCap,hospitalPowered:true,priorityCut:0,lossPct:era>=5?3:era===4?6:10}
   gState.storageCap=storageCap
+  // Always clamp stored energy to current surviving battery capacity (preventing storage > storageCap after facility loss).
+  gState.storage=Math.min(gState.storage,storageCap)
   gState.lossPct=era>=5?3:era===4?6:10
   // Charge battery storage from post-demand surplus power or discharge to buffer deficits.
   if(storageCap>0){
@@ -1193,7 +1849,9 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
 
   const foodStress=s.civic?.regions[i]?.food?.pressure??0
   syncPower(map,s,tc,era,civ)
-  gov.police=Math.max(2,Math.floor(popScale*(gov.regime==='martial_law'?0.9:0.55)))
+  const availAdults=Math.max(0,tc.demo.adult)
+  const maxForces=availAdults<=0?0:Math.min(availAdults,Math.floor(availAdults*(warActive?0.5:0.25)))
+  gov.police=availAdults<=0?0:Math.min(Math.max(0,availAdults-maxForces),Math.max(1,Math.floor(popScale*(gov.regime==='martial_law'?0.9:0.55))))
 
   const blackout=!!s.civic?.regions[i]?.upkeep?.blackout
   const crimePush=Math.round(foodStress*0.45+(blackout?22:tc.powerDeficit>15?10:0)+(td?.refugees??0)*0.25+gangPower*0.7+gov.corruption*0.5-gov.police*1.2-gov.drones*2.2)
@@ -1201,7 +1859,17 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   gov.order=clamp(100-gov.crimeRate+Math.min(18,gov.police+gov.drones)-Math.round(gov.corruption*0.4),5,100)
   const pollDislike=(tc.env?.aqi??0)>=60?1:0
   const powerPenalty=blackout?3:tc.powerDeficit>15?1:0
-  gov.approval=clamp(gov.approval+(gov.order>60&&foodStress<10&&!pollDislike&&!powerPenalty?1:gov.order<35||foodStress>25||pollDislike?-2:0)-powerPenalty-(gov.regime==='martial_law'?1:0),5,100)
+  // High taxes weigh on citizen approval (preventing AI from blindly maxing taxRate); fiscal AI balances treasury & taxRate.
+  const taxPenalty=monthly&&gov.taxRate>=22?1:0
+  gov.approval=clamp(gov.approval+(gov.order>60&&foodStress<10&&!pollDislike&&!powerPenalty?1:gov.order<35||foodStress>25||pollDislike?-2:0)-powerPenalty-taxPenalty-(gov.regime==='martial_law'?1:0),5,100)
+  if(monthly&&s.civic){
+    const treasury=s.civic.cash[office(i)]??0
+    if(treasury<32&&(tc.renovationDue>0||(tc.env?.aqi??0)>=55)&&gov.approval>=42&&gov.taxRate<24){
+      gov.taxRate=Math.min(24,gov.taxRate+2)
+    }else if(treasury>=100&&gov.taxRate>12){
+      gov.taxRate=Math.max(12,gov.taxRate-1)
+    }
+  }
 
   if(td?.underSiege||td?.curfew){
     gov.regime='martial_law';gov.rationing=true;gov.gunControl=false;gov.deathPenalty=true
@@ -1219,13 +1887,28 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
 
   tc.citizenArmedPct=gov.gunControl?clamp(8+Math.floor(era*2),5,25):clamp(38+Math.floor(f.militia/2),25,75)
 
-  f.militia=Math.max(2,Math.round(popScale*(warActive?1.5:0.7)))
-  const targetArmy=Math.max(2,Math.round(popScale*(warActive?1.3:0.65)*(gov.regime==='gang_rule'?0.3:1)))
-  const recruitPace=f.rationSupply>50&&f.morale>50?2:1
+  // Real manpower & fiscal payroll constraints on standing army and militia (hard ceiling <= adult pool, zero when adult===0!).
+  f.militia=maxForces<=0?0:Math.min(Math.floor(maxForces*0.55),Math.max(1,Math.round(popScale*(warActive?1.5:0.7))))
+  const maxArmy=Math.max(0,maxForces-f.militia)
+  const targetArmy=maxArmy<=0?0:Math.min(maxArmy,Math.max(1,Math.round(popScale*(warActive?1.3:0.65)*(gov.regime==='gang_rule'?0.3:1))))
+  // Immediate hard manpower clamp when population collapses (never keep 29 soldiers with only 12 living adults!).
+  if(f.army>maxArmy)f.army=maxArmy
+  let payrollPaid=true
+  if(monthly&&s.civic&&f.army>0){
+    const milPay=Math.max(1,Math.floor(f.army/3))
+    // Pay military payroll to a local garrison/adult resident when available, else local military logistics supplier (firm 2).
+    const garrisonRow=s.registry?.rows.find(row=>row[3]===i&&row[5]>=0&&row[5]<=s.day&&s.day-row[1]>=18*365&&s.civic?.cash['r'+row[0]]!==undefined)
+    const milPayee=garrisonRow?'r'+garrisonRow[0]:firm(i,2)
+    payrollPaid=transfer(s.civic,office(i),milPayee,milPay,'军饷')
+    if(!payrollPaid&&f.army>0)f.army=Math.max(0,f.army-1)
+  }
+  const recruitPace=!payrollPaid||f.rationSupply<=0?0:f.rationSupply>50&&f.morale>50?2:1
   f.army=f.army<targetArmy?Math.min(targetArmy,f.army+recruitPace):Math.max(targetArmy,f.army-1)
-  f.adventurer=Math.max(1,Math.round(popScale*0.45))
-  f.coalition=warActive&&era>=2?Math.round(popScale*0.5):0
-  f.vigilante=gov.order<45||warActive?Math.round(popScale*0.4):0
+  f.army=Math.min(f.army,maxArmy)
+  const spareCiv=Math.max(0,availAdults-f.army-f.militia-gov.police)
+  f.adventurer=availAdults<=0?0:Math.min(spareCiv,Math.max(1,Math.round(popScale*0.45)))
+  f.coalition=warActive&&era>=2&&availAdults>0?Math.min(spareCiv,Math.round(popScale*0.5)):0
+  f.vigilante=(gov.order<45||warActive)&&availAdults>0?Math.min(spareCiv,Math.round(popScale*0.4)):0
 
   const vehNeed=era>=2?Math.max(1,Math.floor(f.army/6)):0
   const vehGood=era>=5?'高能军备':era>=3?'机械零件':'钢材'
@@ -1241,8 +1924,11 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   f.ammoSupply=replenish(f.ammoSupply,{[ammoGood]:2},6)
   f.rationSupply=replenish(f.rationSupply,{耐储食品:2},7,{粮食:3})
   if(f.vehicles)f.fuelSupply=replenish(f.fuelSupply,{[vehicleFuel(era)]:2},6)
-  f.morale=clamp(Math.round(50+gov.approval*0.3+(f.rationSupply>40?10:-15)),15,100)
+  f.morale=clamp(Math.round(50+gov.approval*0.3+(f.rationSupply>40?10:-15)-(payrollPaid?0:10)),15,100)
 
+  const prisonCap=Math.max(4,Math.round((8+gov.prison.era*10)*(gov.prison.hp/100)))
+  const maxPrisoners=Math.min(prisonCap*2,Math.max(4,Math.floor(tc.demo.adult*0.25)))
+  const curInmates=gov.prison.inmates+gov.prison.lifeInmates+gov.prison.laborInmates
   if(rng(map.seed+91,i,civ.day)<gov.crimeRate/220){
     const severity=rng(map.seed+131,i,civ.day)
     let penalty:PenaltyKind='warn'
@@ -1255,6 +1941,8 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
     else if(severity<0.97)penalty='exile'
     else penalty=gov.deathPenalty?'death':'life'
 
+    // Respect prison capacity & population ceiling (overflow minor sentences convert to fine/warning instead of infinite inmates).
+    if((penalty==='prison'||penalty==='labor')&&curInmates>=maxPrisoners)penalty='fine'
     if(penalty==='fine'){
       // Fines must only be levied against actual offenders (e.g. discovered criminal gangs with illicit funds),
       // never by randomly deducting coins from an innocent micro-resident.
@@ -1268,7 +1956,7 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
     gov.penalties[penalty]++
     if(penalty==='labor'){gov.prison.laborInmates++;if(td)td.wall=Math.min(200,td.wall+1)}
     if(penalty==='prison')gov.prison.inmates++
-    if(penalty==='life')gov.prison.lifeInmates++
+    if(penalty==='life'&&curInmates<maxPrisoners)gov.prison.lifeInmates++
     if(penalty==='exile'){
       civ.exiles++
       if(tc.demo.total>s.counts[i].people&&tc.demo.adult>0){tc.demo.total--;tc.demo.adult--}
@@ -1288,7 +1976,14 @@ function stepForcesAndGovernance(map:Network,s:Society,abyss:AbyssState|undefine
   if(totalInmates>0){
     const rations=Math.ceil(totalInmates/6)
     const fed=takeStock(st,{粮食:rations,水:rations})||takeStock(st,{耐储食品:rations,水:rations})
-    gov.prison.security=clamp(gov.prison.security+(fed?1:-4),20,95)
+    const crowdedPenalty=totalInmates>prisonCap?3:0
+    let upkeepPenalty=0
+    if(monthly&&s.civic){
+      const guardCost=Math.max(1,Math.ceil(totalInmates/4))
+      // Pay prison ration/operating upkeep to local supply merchant firm (firm 2), NEVER self-transferring office(i)===firm(i,3)!
+      if(!transfer(s.civic,office(i),firm(i,2),guardCost,'狱政经费'))upkeepPenalty=5
+    }
+    gov.prison.security=clamp(gov.prison.security+(fed?1:-4)-crowdedPenalty-upkeepPenalty,20,95)
   }
 
   if(monthly&&(gov.prison.inmates>0||gov.prison.laborInmates>0)){
@@ -1381,7 +2076,8 @@ function provisionTeam(civ:CivState,i:number,era:TechEra,goods?:{good:string;qty
 
 function dispatchGoods(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,order:{from:number;to:number;good:string;qty:number;now:number}){
   const {from,to,good,now}=order,era=townEra(abyss,from)
-  if(order.qty<=0||[from,to].some(i=>!s.counts[i].people||abyss?.towns[i]?.fallen)||civ.units.some(u=>u.kind==='caravan'&&u.town===from))return
+  if(order.qty<=0||[from,to].some(i=>!s.counts[i].people||abyss?.towns[i]?.fallen||s.counts[i].event==='洪水')||civ.units.some(u=>u.kind==='caravan'&&u.town===from))return
+  if(townRelation(civ,from,to).pact==='rivalry')return
   if(!map.links.some(l=>!l.sea&&(l.a===from&&l.b===to||l.a===to&&l.b===from)))return
   const team=provisionTeam(civ,from,era,order)
   if(!team)return
@@ -1395,17 +2091,20 @@ function dispatchGoods(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivS
   return qty
 }
 
-function dispatchSettlers(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,{i,now}:{i:number;now:number}){
+function dispatchSettlers(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,{i,now,host}:{i:number;now:number;host?:SiteContext}){
   const tc=civ.towns[i],d=tc.demo,t=map.towns[i],era=townEra(abyss,i)
   const macroAvail=Math.min(10,d.adult,Math.max(0,d.total-s.counts[i].people))
   const canRelocate=macroAvail<4&&s.counts[i].people>=36
   if(!s.civic||!s.counts[i].people||(macroAvail<4&&!canRelocate)||civ.units.length>=36||civ.units.some(u=>u.town===i&&u.mission==='migrate'))return
+  // Atomic pre-check: verify destination AND >=4 eligible settlers BEFORE consuming food/water or mutating registry!
+  if(macroAvail<4&&!canRelocateAdults(s,i,4))return
   const hazards=abyss?.sites.filter(st=>st.surface).map(st=>st.p)??[]
-  const dest=campSite(map,s,i,civ.day,hazards)
+  const siteCtx:SiteContext=host?{...host,civ}:{civ}
+  const dest=campSite(map,s,i,civ.day,hazards,siteCtx)
   if(dest===undefined)return
   const team=provisionTeam(civ,i,era)
   if(!team)return
-  const settlers=macroAvail>=4?macroAvail:relocateAdults(s,i,4)
+  const settlers=macroAvail>=4?macroAvail:relocateAdults(s,i,4,4)
   if(settlers<4)return
   const group=spawnUnit(civ,{
     kind:'refugee',name:t.name+'迁徙队',faction:'civil',town:i,mission:'migrate',era,settlers,
@@ -1438,7 +2137,10 @@ function spawnDailyFieldUnits(map:Network,s:Society,abyss:AbyssState|undefined,c
           if(rel.pact==='rivalry')continue
           for(let k=0;k<goods.length;k++){
             const candidate=goods[(offset+k)%goods.length]
-            const diff=(tc.stock[candidate]??0)-(dest[candidate]??0)
+            // Unify in-transit reservations across BOTH armed caravans (u.cargo) and regular transit (line.bulk)!
+            const inTransit=(s.civic?.lines.reduce((n,l)=>n+(l.to===to&&!l.withdrawing?(l.bulk?.[candidate]??0):0),0)??0)
+              +civ.units.reduce((n,u)=>n+(u.mission==='trade'&&u.state==='moving'&&u.targetTown===to?(u.cargo?.[candidate]??0):0),0)
+            const diff=(tc.stock[candidate]??0)-((dest[candidate]??0)+inTransit)
             if(diff<=5)continue
             const priority=(essentials.has(candidate)&&(dest[candidate]??0)<15?20:0)+(rel.pact==='trade'||rel.pact==='alliance'?12:0)
             const score=diff+priority
@@ -1596,13 +2298,13 @@ function applyChaosHop(
       if(link.hp<=20){link.broken=true;link.flow=0}
       if(link.kind==='pipeline')return {day:civ.day,town:ti,domain,p:t.p,title:'跨城输油管受损',effect:t.name+'附近的输油管受损，工程队需要检修管道。'}
       tc.powerDeficit=Math.min(tc.powerDemand,tc.powerDeficit+14*intensity)
-      syncPower(map,s,tc,era)
+      syncPower(map,s,tc,era,civ)
       return {day:civ.day,town:ti,domain,p:t.p,title:'跨城电网连锁跳闸',effect:`扰动顺着线路波及${t.name}，跨城高压电网受损跳闸，局部断电停摆。`}
     }
     const backup=lucky&&s.civic?Math.min(18*intensity,tc.powerDeficit,Math.max(0,stock(s,ti,'电力')-1)):0
     if(backup&&adjust(s,ti,{电力:-backup}))tc.powerDeficit-=backup
     if(!lucky)tc.powerDeficit=Math.min(tc.powerDemand,tc.powerDeficit+10*intensity)
-    syncPower(map,s,tc,era)
+    syncPower(map,s,tc,era,civ)
     return {day:civ.day,town:ti,domain,p:t.p,title:lucky?'城区配电抢修':'城区配电波动停机',effect:lucky?
       (backup?t.name+'接入 '+backup+' 单位本地备用电力。':t.name+'检修了线路，未动用备用电力。'):t.name+'的配电线路出现故障。'}
   }
@@ -1624,8 +2326,10 @@ function applyChaosHop(
   }
   if(domain==='tech'){
     if(td){
-      const delta=lucky||nx>0.38?(22+intensity*12):-(10+intensity*5)
-      const change=td.fallen||!s.counts[ti].people?0:changeResearch(td,delta)
+      const nextNeed=techEras[td.techEra+1]?.needPoints??0
+      const step=nextNeed?Math.max(1,Math.min(12,Math.round(nextNeed*(0.02+intensity*0.01)))):0
+      const delta=lucky||nx>0.38?step:-Math.max(1,Math.round(step*0.6))
+      const change=td.fallen||!s.counts[ti].people||!step?0:changeResearch(td,delta)
       if(!change)return {day:civ.day,town:ti,domain,p:t.p,title:'试验线索留待复核',effect:`${t.name}本次未改变研发进度。`}
       return {day:civ.day,town:ti,domain,p:t.p,title:delta>0?'工坊偶得意外工艺突破':'试验失误拖慢科研步伐',effect:delta>0?`${t.name}从那次小意外里摸出新工艺，科研积累大幅跃进。`:`${t.name}盲目跟风改动产线导致返工，本轮研发进度小幅受挫。`}
     }
@@ -1792,6 +2496,7 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
 
   for(let i=0;i<civ.towns.length;i++){
     const tc=civ.towns[i]
+    settlePendingRefunds(s,civ,tc,i)
     const people=s.counts[i].people,d=tc.demo
     if(census){
       const change=people-census[i].people
@@ -1826,7 +2531,10 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
       if(td?.truceWith&&!td.fallen&&!td.underSiege){
         const ally=abyss.groups.find(g=>g.faction===td.truceWith&&g.pop>=10&&g.dormantUntil<=abyss.day&&
           abyss.sites.find(st=>st.id===g.siteId)?.discovered)
-        if(ally&&takeStock(tc.stock,{粮食:6,基础工具:1})){
+        const allySite=ally?abyss.sites.find(st=>st.id===ally.siteId):undefined
+        // Conserved underground trade: monster cave must possess real site resources to export materials!
+        if(ally&&allySite&&allySite.resources>=6&&takeStock(tc.stock,{粮食:6,基础工具:1})){
+          allySite.resources-=6
           const drop=clades[ally.clade].drop as MonsterMaterial
           td.materials[drop]+=2
           tc.stock[materialNames[drop]]=td.materials[drop]
@@ -1854,45 +2562,75 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
       const era=td?.techEra??0
       const smogProject=(tc.env?.aqi??0)>=55&&!service(plan,s.counts[i],'回收站')?'回收站'
         :(tc.env?.aqi??0)>=62&&!service(plan,s.counts[i],'排水站')?'排水站':undefined
-      // Smart dependency-solving Town AI: proactively build missing research/trial/infra sites even BEFORE canInvest is true!
+      // Smart dependency-solving Town AI: switches on structured eraReadiness().code + trial/infra/smog bottlenecks!
+      const readiness=td?eraReadiness(map,s,td,civ):{ok:true,missing:''}
+      const readinessBuild=!readiness.ok?(
+        readiness.code==='electronics'&&!service(plan,s.counts[i],'电子')?'电子晶圆厂'
+        :readiness.code==='aerospace'&&!service(plan,s.counts[i],'航天设施')?'轨道发射港'
+        :(readiness.code==='power'||readiness.code==='grid')&&!service(plan,s.counts[i],'电力站')?'发电站'
+        :undefined
+      ):undefined
       const trialBuild=state&&!state.hold?state.projects.find(p=>p.build)?.build:undefined
+      // Proactively construct missing specialized industrial plants & rescue stalled workshop-less towns!
+      const extraActiveNow=(city?.extra??[]).filter(e=>(e.hp??100)>0)
+      const stalledNoInd=(tc.queue?.some(q=>q.progress===0)??false)&&!service(plan,s.counts[i],plan.parcels[7]?.kind)&&!extraActiveNow.some(e=>/作坊|工坊|磨坊|厂/.test(e.kind))
+      const workshopNeed=stalledNoInd?'木工坊':undefined
+      const mechNeed=era>=3&&!service(plan,s.counts[i],'机械厂')&&!extraActiveNow.some(e=>/机械厂|装配厂|自动化工厂/.test(e.kind))?'机械厂':undefined
+      const chemNeed=era>=3&&!service(plan,s.counts[i],'化工')&&!extraActiveNow.some(e=>/化肥厂|炼油厂|火药工坊/.test(e.kind))?'化肥厂':undefined
+      const elecNeed=era>=4&&!service(plan,s.counts[i],'电子')&&!extraActiveNow.some(e=>/电子晶圆厂|芯片厂/.test(e.kind))?'电子晶圆厂':undefined
+      const autoNeed=era>=5&&!extraActiveNow.some(e=>/自动化工厂|自主机械工厂|机甲工坊/.test(e.kind))?'自动化工厂':undefined
       const eduNeed=era>=1&&!service(plan,s.counts[i],'学校')?(era>=3?'学校':'书院'):undefined
       const labNeed=era>=3&&!service(plan,s.counts[i],'科研站')?'科研站':undefined
       const stationNeed=era>=2&&!service(plan,s.counts[i],'车站')?'车站':undefined
       const aeroNeed=era>=5&&!service(plan,s.counts[i],'航天设施')?'轨道发射港':undefined
-      const project=trialBuild??smogProject??labNeed??stationNeed??eduNeed??aeroNeed
+      const project=workshopNeed??readinessBuild??trialBuild??smogProject??mechNeed??elecNeed??chemNeed??autoNeed??labNeed??stationNeed??eduNeed??aeroNeed
       const extraLen=city?.extra?.length??0
       const needCemetery=(s.registry?.memorials.filter(m=>m[3]===i).length??0)>=4&&!city?.extra?.some(e=>e.kind==='城镇陵园')
-      const wantSprawl=!!city&&(tc.demo.total>tc.demo.capacity*0.72||s.counts[i].people>=(city.levels.length+extraLen)*3.8||needCemetery||(s.counts[i].stores>=75&&extraLen<2+era*2))
-      if(project){
+      // When blocked by building renovations (readiness.code==='build') and treasury is tight, pause non-essential sprawl
+      // so municipal funds concentrate on upgrading existing buildings to unlock the next era!
+      const savingForRenovation=readiness.code==='build'&&(s.civic.cash[office(i)]??0)<48
+      const wantSprawl=!!city&&!savingForRenovation&&(tc.demo.total>tc.demo.capacity*0.72||s.counts[i].people>=(city.levels.length+extraLen)*3.8||needCemetery||(s.counts[i].stores>=75&&extraLen<2+era*2))
+      if(project&&(!savingForRenovation||project===workshopNeed||project===readinessBuild||project===trialBuild)){
         if(!expandSuburb(map,s,i,td?.techEra,project,w?.tectonics,w)&&wantSprawl){
           expandSuburb(map,s,i,td?.techEra,undefined,w?.tectonics,w)
         }
       }else if(wantSprawl){
         expandSuburb(map,s,i,td?.techEra,undefined,w?.tectonics,w)
       }
-      // Autonomous Railway Construction & Electrification/Maglev Upgrade AI!
-      if(era>=3&&(tc.queue?.length??0)<3&&(tc.assets?.locomotives??0)>=1){
+      // Autonomous Railway Construction & Electrification/Maglev Upgrade AI (global link lock + joint endpoint funding!).
+      const healthyLocos=Math.max(0,(tc.assets?.locomotives??0)-(tc.assetOps?.brokenLocomotives??0))
+      if(era>=3&&(tc.queue?.length??0)<3&&healthyLocos>=1){
         const wantGauge:RailGauge=era>=5?'maglev':era>=4?'electric':'steam'
-        const targetLink=map.links.findIndex((l,idx)=>{
+        const railCands=map.links.map((l,idx)=>({l,idx})).filter(({l,idx})=>{
           if(l.sea||(l.a!==i&&l.b!==i)||!s.counts[l.a]?.people||!s.counts[l.b]?.people)return false
-          if(tc.queue?.some(q=>q.category==='rail'&&q.targetId===idx))return false
+          // Global lock across ALL towns so endpoints A and B never duplicate-queue the same railway link!
+          if(civ.towns.some(ot=>ot.queue?.some(q=>q.category==='rail'&&q.targetId===idx)))return false
           const cur=civ.railways?.find(rl=>rl.link===idx)
           if(!cur)return true
           return (cur.gauge==='steam'&&wantGauge!=='steam')||(cur.gauge==='electric'&&wantGauge==='maglev')
+        }).sort((x,y)=>{
+          const ox=x.l.a===i?x.l.b:x.l.a,oy=y.l.a===i?y.l.b:y.l.a
+          const sx=s.counts[ox].people+map.towns[ox].ore*80+((civ.towns[ox]?.stock.煤炭??0)>20?40:0)
+          const sy=s.counts[oy].people+map.towns[oy].ore*80+((civ.towns[oy]?.stock.煤炭??0)>20?40:0)
+          return sy-sx
         })
-        if(targetLink>=0){
-          const lenScale=Math.max(1,Math.min(4,Math.ceil(map.links[targetLink].route.length/45)))
+        // Try candidates in priority order (skipping rivalry links) so an unaffordable top-1 link never blocks shorter affordable links!
+        for(const cand of railCands){
+          const targetLink=cand.idx,edge=cand.l,otherTown=edge.a===i?edge.b:edge.a
+          if(townRelation(civ,i,otherTown).pact==='rivalry')continue
+          const lenScale=Math.max(1,Math.min(4,Math.ceil(edge.route.length/45)))
           const railCost:Partial<Record<string,number>>=wantGauge==='maglev'
             ?{特种合金:4*lenScale,电子芯片:2*lenScale}
             :wantGauge==='electric'
             ?{钢材:4*lenScale,铜材线缆:3*lenScale}
             :{钢材:4*lenScale,原木:4*lenScale}
           const railCash=16+lenScale*6
-          if(payBuildCost(s,i,tc.stock,railCost,railCash)){
+          const rPaid:{payer?:string;shares?:Record<string,number>;paidCash?:number;paidYuan?:number}={}
+          if(payJointRailCost(s,i,otherTown,civ,railCost,railCash,rPaid)){
             tc.queue??=[]
-            tc.queue.push({id:civ.nextId++,category:'rail',kind:wantGauge,p:map.towns[i].p,era,progress:0,totalWork:12+lenScale*6,targetId:targetLink})
+            tc.queue.push({id:civ.nextId++,category:'rail',kind:wantGauge,p:map.towns[i].p,era,progress:0,totalWork:12+lenScale*6,targetId:targetLink,paidCost:{...railCost},paidCash:rPaid.paidCash??railCash,paidYuan:rPaid.paidYuan||undefined,paidPayer:rPaid.payer,paidShares:rPaid.shares})
             addCivLog(civ,civ.day,`${map.towns[i].name}立项修建${wantGauge==='maglev'?'磁悬浮干线':wantGauge==='electric'?'电气化铁路':'蒸汽铁路'}。`,'economy',map.towns[i].p)
+            break
           }
         }
       }
@@ -1954,6 +2692,10 @@ export function stepCivDay(map:Network,s:Society,abyss?:AbyssState,w?:Pick<World
   if(monthly&&abyss){
     const liveIds=new Set(abyss.groups.map(g=>String(g.id)))
     for(const gid of Object.keys(civ.groupAdapt))if(!liveIds.has(gid))delete civ.groupAdapt[gid]
+  }
+  ensureWorldEconomy(map,s,abyss,civ)
+  if(monthly){
+    for(let i=0;i<civ.towns.length;i++)stepTownEconomyMonth(map,s,abyss,civ,civ.towns[i],i)
   }
   civ.gangs=civ.gangs.filter(g=>g.members>0||civ.day-g.raidedDay<45)
   civ.totalMacroPop=civ.towns.reduce((n,t)=>n+t.demo.total,0)
@@ -2177,12 +2919,22 @@ export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.ti
       reverseUnit(u)
     }else if(u.mission==='migrate'){
       const year=new Date(w.society.day*86400000).getUTCFullYear()
-      const safe=!w.abyss?.sites.some(st=>st.surface&&distance(st.p,u.p)<44)
-      if(u.settlers&&safe&&foundRefugeeSettlement(map,w.society,u.town,year,u.settlers,u.p)){
+      const hazards=w.abyss?.sites.filter(st=>st.surface).map(st=>st.p)??[]
+      const safe=!hazards.some(hp=>distance(hp,u.p)<44)
+      // Owner-aware reservation: ignore THIS unit's own toP reservation so it lands cleanly on its reserved tile!
+      const arrivalCtx={...w,ignoreUnitId:u.id}
+      const created=u.settlers&&safe?foundRefugeeSettlement(map,w.society,u.town,year,u.settlers,u.p,arrivalCtx):undefined
+      if(created){
         const td=w.abyss?.towns[u.town]
-        if(td)td.refugees=Math.max(0,td.refugees-u.settlers)
+        if(td)td.refugees=Math.max(0,td.refugees-(u.settlers??0))
         civ.units.splice(idx,1)
-      }else reverseUnit(u)
+      }else{
+        // If target tile became genuinely blocked mid-journey, pick a new clean destination and ACTUALLY move there (no teleport!).
+        const alt=campSite(map,w.society,u.town,year+u.id,hazards,arrivalCtx)
+        if(alt!==undefined&&alt!==u.p){
+          u.fromP=u.p;u.toP=alt;u.progress=0
+        }else reverseUnit(u)
+      }
     }else if(u.mission==='raid_gang'){
       const gang=civ.gangs.find(g=>g.id===u.targetId&&g.members>0)
       if(gang){
@@ -2236,6 +2988,8 @@ export function stepCivRealtime(w:FieldWorld,map:Network,dtMs:number,tickAt=w.ti
 
   for(const b of civ.battles){
     if(b.status!=='active')continue
+    // Let a brand-new battle initiated at the end of movement show as active for at least one tick before firing.
+    if(b.startedAt===nowMs&&b.rounds===0)continue
     const roundsToRun=Math.max(1,Math.min(4,Math.floor((nowMs-b.lastAt)/240000)+Number(clampedMs>=120000)))
     if(nowMs-b.lastAt<90000&&b.rounds>0)continue
     b.lastAt=nowMs
@@ -2419,5 +3173,56 @@ function resolveBattleOutcome(w:Pick<World,'society'|'abyss'>,map:Network,civ:Ci
       u.strength=Math.max(6,Math.round(u.strength*0.65))
       reverseUnit(u)
     }
+  }
+}
+
+export interface TownDiagnostics {
+  town:number
+  era:TechEra
+  civEra:TechEra
+  treasury:number
+  coFundingAvail:number
+  bankOpen:boolean
+  hasBondDefault:boolean
+  powerGen:number
+  powerDemand:number
+  powerDeficit:number
+  scarcestGoods:string[]
+  inboundGoods:Record<string,number>
+  idleFactoryReason:string
+  eraBlocker:string
+  researchHold:string
+  queueCount:number
+}
+
+export function diagnoseTownBottlenecks(map:Network,s:Society,abyss:AbyssState|undefined,civ:CivState,i:number):TownDiagnostics{
+  const tc=civ.towns[i],td=abyss?.towns[i],b=s.civic,r=b?.regions[i],era=townEra(abyss,i)
+  const treasury=b?(b.cash[office(i)]??0):0
+  const coFundingAvail=b?[2,0,5].reduce((m,j)=>!r?.companies[j]?.closed?Math.max(m,Math.max(0,(b.cash[firm(i,j)]??0)-100)):m,0):0
+  const bankOpen=!!(r&&!r.companies[4]?.closed)
+  const hasBondDefault=!!b?.contracts.some(c=>c.b===office(i)&&c.kind==='债券'&&c.state==='违约')
+  const keyGoods=['粮食','水','原木','石材','煤炭','铁矿','钢材','砖瓦水泥','机械零件','电子芯片']
+  const scarcestGoods=keyGoods.filter(g=>(tc.stock[g]??0)<6).slice(0,4)
+  const inboundGoods:Record<string,number>={}
+  for(const l of b?.lines??[]){
+    if(l.to!==i||l.withdrawing)continue
+    for(const [g,q] of Object.entries(l.bulk??{}))if(q)inboundGoods[g]=(inboundGoods[g]??0)+q
+  }
+  for(const u of civ.units){
+    if(u.mission!=='trade'||u.state!=='moving'||u.targetTown!==i)continue
+    for(const [g,q] of Object.entries(u.cargo??{}))if(q)inboundGoods[g]=(inboundGoods[g]??0)+q
+  }
+  const idleFactoryReason=r?.companies[1]?.closed?'工厂停业'
+    :r&&r.companies[1].staff<=0?'缺少在岗工人'
+    :era>=3&&tc.powerDeficit>tc.powerDemand*0.5?'缺电停工'
+    :s.counts[i].event==='洪水'?'洪水停工':''
+  const rd=td?eraReadiness(map,s,td,civ):{ok:true,missing:''}
+  const rs=td?researchStatus(map,s,td):undefined
+  return {
+    town:i,era,civEra:tc.domains?.civEra??0,treasury,coFundingAvail,bankOpen,hasBondDefault,
+    powerGen:tc.powerGen,powerDemand:tc.powerDemand,powerDeficit:tc.powerDeficit,
+    scarcestGoods,inboundGoods,idleFactoryReason,
+    eraBlocker:rd.ok?'':rd.missing,researchHold:rs?.hold??'',
+    queueCount:tc.queue?.length??0
   }
 }

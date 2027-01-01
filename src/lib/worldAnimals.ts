@@ -488,7 +488,18 @@ export function stepRanchDay(w:Pick<World,'animals'|'built'|'civ'>,simNow:number
     }
   }
   if(book.meat&&book.meat>0){
-    const cold=season===3||w.built.includes('glasshouse')||(w.civ?.towns[0]?.stock.电力??0)>0
+    // Natural winter frost preserves meat without power; non-winter refrigeration requires active town 0 grid power
+    // or a real power buffer (>=10) and ACTUALLY consumes 1 unit of electricity (no infinite free 1-unit cold chain!).
+    const t0=w.civ?.towns[0]
+    let cold=season===3
+    if(!cold&&t0){
+      const avail=t0.stock.电力??0
+      const powered=(t0.powerGen>0&&t0.powerDeficit<t0.powerDemand*0.5&&avail>=1)||avail>=10
+      if(powered){
+        t0.stock.电力=avail-1
+        cold=true
+      }
+    }
     const rate=cold?30:12
     const day=Math.floor(simNow/dayLength)
     const loss=book.meat>=rate?Math.floor(book.meat/rate):(day%rate===0?1:0)

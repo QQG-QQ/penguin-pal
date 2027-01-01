@@ -650,10 +650,114 @@ function company({r,night,level}:Front){
     r(x,-9,18,9,'#34614a');r(x+2,-13,14,9,'#88ae53')
   }
 }
-function institution(ctx:CanvasRenderingContext2D|undefined,f:Front,p:number,wide:boolean){
+function institution(ctx:CanvasRenderingContext2D|undefined,f:Front,p:number,wide:boolean,era=1){
   const campus=f.kind==='学校',scale=wide?1:campus?.415:.58
   const draw:Brush=(x,y,w,h,c)=>f.r(x*scale,y*scale,Math.max(w*scale,1),Math.max(h*scale,1),c)
-  if(campus)school({...f,r:draw})
+  const label=campus?(era===0?'部族学堂':era<=2?'书 院':era>=5?'未来学园':'学 校')
+    :f.kind==='航运公司'?(era===0?'木筏渡棚':era<=2?'船帮货栈':era===3?'蒸汽港务':era>=5?'星港枢纽':'航运公司')
+    :(era===0?'易货木棚':era<=2?'古镇商行':era===3?'红砖商行':era>=5?'智联商厦':f.kind)
+  if(era===0){
+    // Era 0 Primitive: warm timber & straw tribal longhouse / palisade academy (consistent campus yard footprint for wide school!)
+    if(campus){
+      draw(-82,-114,164,118,ink);draw(-80,-111,160,111,'#84a658')
+      draw(-12,-88,24,88,'#c9a675')
+      draw(-72,-96,144,44,'#59422f');draw(-68,-92,136,38,'#9e7850')
+      for(let x=-60;x<=60;x+=20)draw(x,-92,4,38,'#6d492c')
+      for(let j=0;j<6;j++){
+        const w=78-j*6
+        draw(-w,-98-j*4,w*2,6,ink);draw(-w+2,-98-j*4,w*2-4,4,j%2?'#c79a4c':'#e3bd68')
+      }
+      draw(-14,-74,28,24,ink);draw(-12,-72,24,22,'#4c3322')
+      for(const x of [-66,56]){draw(x,-42,3,36,'#6b4429');draw(x-3,-44,9,6,'#df6838')}
+      for(const x of [-80,18]){draw(x,-8,62,8,ink);draw(x,-7,62,4,'#b08252')}
+    }else{
+      const hw=46,hh=38
+      draw(-hw-4,-hh,hw*2+8,hh+4,'#59422f')
+      draw(-hw,-hh+4,hw*2,hh-4,'#9e7850')
+      for(let x=-hw+6;x<=hw-8;x+=18)draw(x,-hh+4,4,hh-4,'#6d492c')
+      for(let j=0;j<6;j++){
+        const w=hw+8-j*7
+        draw(-w,-hh-j*4,w*2,6,ink);draw(-w+2,-hh-j*4,w*2-4,4,j%2?'#c79a4c':'#e3bd68')
+      }
+      draw(-12,-24,24,24,ink);draw(-10,-22,20,22,'#4c3322')
+      draw(-hw-10,-32,3,34,'#6b4429');draw(-hw-13,-34,9,6,'#df6838')
+      draw(hw+7,-32,3,34,'#6b4429');draw(hw+4,-34,9,6,'#f0b34a')
+    }
+  }else if(era<=2){
+    // Era 1-2 Historic: timber-and-stone courtyard academy / merchant hall with dark-tile eaves
+    if(campus){
+      draw(-82,-114,164,118,ink);draw(-80,-111,160,111,'#8aa862')
+      draw(-12,-90,24,90,'#d9c59e')
+      draw(-74,-100,148,48,'#857869');draw(-70,-96,140,42,'#e6cea0')
+      for(let x=-64;x<=64;x+=18)draw(x,-96,5,42,'#8a4734')
+      for(let i=-3;i<=3;i++)if(i)draw(i*18-6,-84,12,14,f.night?'#ffd77a':'#5b737c')
+      for(let j=0;j<5;j++){
+        const w=80-j*5
+        draw(-w,-102-j*4,w*2,5,ink);draw(-w+2,-102-j*4,w*2-4,3,j%2?'#445361':'#5d7182')
+      }
+      draw(-14,-74,28,24,ink);draw(-12,-72,24,22,'#7d3e2d')
+      draw(-2,-130,3,16,ink);draw(1,-129,14,8,'#c74132')
+      for(const x of [-80,18]){draw(x,-8,62,8,ink);draw(x,-7,62,4,'#c2b299')}
+    }else{
+      const hw=48,hh=44
+      draw(-hw-4,-hh-4,hw*2+8,hh+8,'#857869');draw(-hw,-hh,hw*2,hh,'#e6cea0')
+      for(let x=-hw+4;x<=hw-8;x+=18)draw(x,-hh,5,hh,'#8a4734')
+      for(let i=-2;i<=2;i++)if(i)draw(i*20-6,-hh+14,12,14,f.night?'#ffd77a':'#5b737c')
+      for(let j=0;j<5;j++){
+        const w=hw+10-j*6
+        draw(-w,-hh-4-j*4,w*2,5,ink);draw(-w+2,-hh-4-j*4,w*2-4,3,j%2?'#445361':'#5d7182')
+      }
+      draw(-14,-28,28,28,ink);draw(-12,-26,24,26,'#7d3e2d')
+      draw(-2,-hh-36,3,16,ink);draw(1,-hh-35,14,8,'#38728a')
+    }
+  }else if(era===3){
+    // Era 3 Industrial: red-brick & stone steam-era academy or port office with brick chimney
+    if(campus){
+      draw(-82,-114,164,118,ink);draw(-80,-111,160,111,'#7d9666')
+      draw(-76,-104,152,52,ink);draw(-73,-101,146,47,'#b5563e')
+      for(let y=-94;y<-60;y+=16)for(let x=-64;x<62;x+=16){
+        draw(x,y,10,11,ink);draw(x+1,y+1,8,9,f.night?'#ffde85':'#79a7b8')
+      }
+      draw(-80,-108,160,7,slate);draw(-78,-107,156,3,stone)
+      draw(58,-128,10,22,ink);draw(60,-126,6,20,'#6e3d32')
+      draw(-14,-74,28,24,ink);draw(-12,-72,24,22,'#4d3830')
+    }else{
+      const hw=52,hh=56+f.level*8
+      draw(-hw,-hh,hw*2,hh+2,ink);draw(-hw+3,-hh+3,hw*2-6,hh-3,'#8f4a3c')
+      for(let y=-hh+12;y<-16;y+=16)for(let x=-hw+10;x<hw-14;x+=16){
+        draw(x,y,10,11,ink);draw(x+1,y+1,8,9,f.night?'#ffde85':'#79a7b8')
+      }
+      draw(-hw-4,-hh-4,hw*2+8,7,slate);draw(-hw-2,-hh-3,hw*2+4,3,stone)
+      draw(hw-18,-hh-24,10,22,ink);draw(hw-16,-hh-22,6,20,'#6e3d32')
+      draw(-14,-28,28,28,ink);draw(-12,-26,24,26,'#4d3830')
+    }
+  }else if(era>=5){
+    // Era 5-6 Future/Interstellar: sleek metallic eco-spire / academy with glowing cyan/gold energy rim
+    const accent=era===6?'#ffe078':'#68ffe2'
+    if(campus){
+      draw(-82,-114,164,118,ink);draw(-80,-111,160,111,'#4d8078')
+      draw(-76,-108,152,58,'#1e2e40');draw(-73,-105,146,52,era===6?'#223c58':'#2c4e66')
+      for(let y=-98;y<-62;y+=14){
+        draw(-66,y,132,8,f.night?'#90f2ff':'#5cd2e8')
+        draw(-66,y,132,2,'#d9fbff')
+      }
+      draw(-80,-111,160,5,accent)
+      draw(-18,-124,36,14,'#1c2d42');draw(-15,-122,30,10,accent)
+      draw(-2,-142,4,18,'#d0e6f5');draw(-4,-146,8,6,accent)
+      draw(-16,-74,32,24,'#182738');draw(-13,-72,26,22,'#7df0ff')
+    }else{
+      const hw=54,hh=76+f.level*12+(era===6?14:0)
+      draw(-hw-2,-hh,hw*2+4,hh+2,'#1e2e40');draw(-hw+1,-hh+3,hw*2-2,hh-3,era===6?'#223c58':'#2c4e66')
+      for(let y=-hh+10;y<-20;y+=14){
+        draw(-hw+6,y,hw*2-12,8,f.night?'#90f2ff':'#5cd2e8')
+        draw(-hw+6,y,hw*2-12,2,'#d9fbff')
+      }
+      draw(-hw-4,-hh-3,hw*2+8,5,accent)
+      draw(-16,-hh-16,32,14,'#1c2d42');draw(-13,-hh-14,26,10,accent)
+      draw(-2,-hh-34,4,20,'#d0e6f5');draw(-4,-hh-38,8,6,accent)
+      draw(-16,-26,32,26,'#182738');draw(-13,-24,26,24,'#7df0ff')
+    }
+  }else if(campus)school({...f,r:draw})
   else if(f.kind==='航运公司')company({...f,r:draw})
   else{
     const h=52+12*f.level
@@ -666,17 +770,52 @@ function institution(ctx:CanvasRenderingContext2D|undefined,f:Front,p:number,wid
     for(const x of [-46,-24,18,40])draw(x,-29,6,28,cream)
     draw(-53,-30,106,6,slate)
   }
-  const y=(campus?-22:-39)*scale,width=campus?44:62
-  f.r(-width/2-2,y-9,width+4,19,ink);f.r(-width/2,y-7,width,15,campus?'#973e32':'#174f69')
+  const y=(campus?-22:-39)*scale,width=campus?52:64
+  f.r(-width/2-2,y-9,width+4,19,ink);f.r(-width/2,y-7,width,15,era>=5?'#195e78':era===0?'#6e472b':campus?'#973e32':'#174f69')
   if(!ctx)return
   ctx.save()
   ctx.font='bold 12px "Microsoft YaHei", sans-serif';ctx.fillStyle=cream;ctx.textAlign='center'
-  ctx.fillText(campus?'学 校':f.kind,X(p),Y(p)-11+y+5)
+  ctx.fillText(label,X(p),Y(p)-11+y+5)
   ctx.restore()
+}
+function primitiveCivicFront(f:Front){
+  const {r,kind,level,t}=f
+  const h=18+level*4
+  r(-20,-h,40,h+2,ink);r(-18,-h+1,36,h,'#a17b54')
+  for(const x of [-16,13])r(x,-h+1,3,h,'#6d472b')
+  for(let j=0;j<5;j++){const w=23-j*3;r(-w,-h-j*3,w*2,4,ink);r(-w+2,-h-j*3,w*2-4,2,j%2?'#c89c4e':'#e2be6c')}
+  r(-5,-12,10,13,ink);r(-4,-11,8,11,'#4d3323')
+  // Subtle kind-specific primitive prop (banner/hearth/awning)
+  if(kind==='公所'||kind==='邮局'||kind==='银行'){
+    r(18,-h-12,2,h+14,'#6d472b');r(20,-h-11,9,5,'#d95838')
+  }else if(kind==='菜市场'||kind==='鱼市'||kind==='杂货铺'){
+    r(-22,-13,44,5,ink);for(let j=0;j<7;j++)r(-20+j*6,-12,6,3,j%2?'#e7d3a3':'#6d9150')
+  }else if(kind==='客栈'||kind==='面包店'||kind==='餐厅'){
+    const puff=(t/130)%12
+    r(8,-h-10-puff,4,4,'#fff4dc88')
+  }
 }
 function townFront(f:Front,era:number,running:boolean){
   const {r,kind,night,t}=f
-  if(era<3||!['船坞','磨坊','装配厂','木工坊','机械厂','重工冶炼厂','冶炼厂'].includes(kind))return building(f)
+  const isEraSpecific=buildingEraOf(kind)!==1||['民居','茅草屋','木棚','石器棚','篝火作坊','土窖','巫医草棚','木栅哨岗','木笼拘留营'].includes(kind)
+  // Era 0 Primitive: non-ladder civic buildings render as timber-and-thatch tribal halls instead of modern offices!
+  if(era===0&&!isEraSpecific&&kind!=='水井'&&kind!=='公园'&&kind!=='水塔'&&kind!=='城镇陵园'){
+    return primitiveCivicFront(f)
+  }
+  if(era<3||!['船坞','磨坊','装配厂','木工坊','机械厂','重工冶炼厂','冶炼厂'].includes(kind)){
+    building(f)
+    // Era 5-6 sleek rooftop energy trim & holographic beacon for non-ladder core civic buildings
+    if(era>=5&&!isEraSpecific&&kind!=='公园'&&kind!=='城镇陵园'){
+      const topY=-(24+f.level*13)
+      const glow=era===6?'#ffe17a':'#68ffe2'
+      r(-24,topY-4,48,3,glow)
+      r(-2,topY-14,4,10,'#9ec0d4');r(-3,topY-16,6,3,glow)
+    }else if(era===3&&!isEraSpecific&&kind!=='公园'&&kind!=='水井'&&kind!=='城镇陵园'){
+      const topY=-(24+f.level*13)
+      r(14,topY-12,5,12,'#6e4135');r(13,topY-14,7,3,'#414952')
+    }
+    return
+  }
   if(kind==='磨坊'){
     // A powered grain mill has silos, an elevator and a sawtooth roof instead of a waterwheel.
     r(-30,-60,11,44,ink);r(-28,-58,7,42,'#894936')
@@ -713,7 +852,7 @@ export function hitsBuilding(site:{p:number;level:number;kind:string},wide:boole
   let hit=false
   const r:Brush=(u,v,w,h)=>{if(x>=u&&x<u+w&&y>=v&&y<v+h)hit=true}
   const front={r,kind,level,t:0,night:false,variant:Math.floor(noise(p,19)*16)}
-  if(kind==='学校'||kind.endsWith('公司'))institution(undefined,front,p,wide)
+  if(kind==='学校'||kind.endsWith('公司'))institution(undefined,front,p,wide,era)
   else townFront(front,era,false)
   return hit
 }
@@ -759,7 +898,7 @@ export function buildings(r:Brush,plan:District,city:City,view:{ctx:CanvasRender
     const industrial=(view.era??0)>=3
     const running=powered&&!!region?.companies[1]?.staff&&!region.companies[1].closed
     const front={r:draw,kind,level,variant,night,t}
-    if(level&&(kind==='学校'||kind.endsWith('公司')))institution(ctx,front,p,!!wide)
+    if(level&&(kind==='学校'||kind.endsWith('公司')))institution(ctx,front,p,!!wide,view.era??0)
     else if(level)townFront(front,view.era??0,running)
     if(hp<100&&level>0)drawTownRuin(r,x,y+11,hp,view.t)
     if(closed){overgrown(r,p,region!.green);continue}

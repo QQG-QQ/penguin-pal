@@ -42,7 +42,8 @@ function mature(b:Civic,c:Contract){
   }
   const co=account(b,c.b)
   const principal=c.kind==='股权'?co?.value??0:c.sum
-  const interest=Math.floor(c.sum*c.rate/100)
+  // Positive-rate small bonds/loans must carry at least 1 coin interest instead of rounding down to 0% free credit.
+  const interest=c.rate>0&&c.sum>0?Math.max(1,Math.floor(c.sum*c.rate/100)):0
   if(c.kind==='股权'&&b.cash[c.b]<principal){c.due+=30;return}
   if(b.cash[c.b]>=principal+interest){
     transfer(b,c.b,c.a,principal,'偿还本金')
@@ -116,7 +117,12 @@ function equityMarket(s:Society,i:number){
     if(stake.kind!=='股权'||stake.town!==i||stake.state!=='有效')continue
     const co=account(b,stake.b)
     if(!co||co.closed)continue
-    if(co.profit>0)transfer(b,stake.b,stake.a,Math.min(5,Math.ceil(co.profit/50)),'分红')
+    if(co.profit>0){
+      const debt=b.contracts.filter(t=>t.b===stake.b&&t.state==='有效'&&t.kind==='借贷').reduce((n,t)=>n+t.sum,0)
+      const div=Math.min(5,Math.ceil(co.profit/50))
+      // Corporate solvency covenant: never pay dividends from borrowed bank loans or below payroll floor (40).
+      if((b.cash[stake.b]??0)-debt>=40+div)transfer(b,stake.b,stake.a,div,'分红')
+    }
     if(co.value<=stake.sum)continue
     const buyer=s.registry!.rows.find(([key,born,,home,,ill])=>home===i&&ill>=0&&s.day-born>=6575&&
       person(key)!==stake.a&&b.workers[key][2]>=2&&b.cash[person(key)]>co.value*3)
@@ -132,16 +138,28 @@ function reopen(s:Society,i:number,j:number){
   if(s.counts[i].event==='洪水'||b.contracts.some(c=>c.b===key&&c.state==='违约'))return
   const eligible=(k:number,born:number,town:number,ill:number,minCredit:number)=>
     town===i&&ill>=0&&ill<=s.day&&s.day-born>=6575&&b.workers[k]?.[4]>=minCredit&&!b.visitors?.[k]&&!b.lines.some(l=>l.riders.includes(k))
-  const backer=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,50)&&b.cash[person(k)]>=110)
+  const backer=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,45)&&b.cash[person(k)]>=75)
   let manager=-1
-  if(backer&&sign(b,{town:i,kind:'股权',a:person(backer[0]),b:key,sum:60,rate:0,due:b.day+365},'出资')){
+  if(backer&&sign(b,{town:i,kind:'股权',a:person(backer[0]),b:key,sum:b.cash[person(backer[0])]>=110?60:45,rate:0,due:b.day+365},'出资')){
     manager=backer[0]
   }else if(b.cash[key]>=100||b.cash[office(i)]>=180){
     const candidate=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,40))
     if(!candidate)return
     if(b.cash[key]<100&&!transfer(b,office(i),key,60,'工程'))return
     manager=candidate[0]
-  }else return
+  }else{
+    // E07: Market-driven sister-enterprise takeover or bank restructuring loan when office(i) is low (unblocks logistics j===5!).
+    const candidate=s.registry!.rows.find(([k,born,,town,,ill])=>eligible(k,born,town,ill,40))
+    if(!candidate)return
+    const sister=[2,1,0].find(sec=>sec!==j&&!b.regions[i].companies[sec].closed&&(b.cash[firm(i,sec)]??0)>=160)
+    if(sister!==undefined&&sign(b,{town:i,kind:'股权',a:firm(i,sister),b:key,sum:60,rate:0,due:b.day+365},'企业重组出资')){
+      manager=candidate[0]
+    }else if(!b.regions[i].companies[4].closed&&(b.cash[bank(i)]??0)>=200&&
+      sign(b,{town:i,kind:'借贷',a:bank(i),b:key,sum:60,rate:4,due:b.day+180},'重整贷款')){
+      b.issued+=60
+      manager=candidate[0]
+    }else return
+  }
   if(owner===bank(i)||owner===office(i)){
     if(!transfer(b,key,owner,20,'回购设备'))return
     b.titles[asset]=title(key)
@@ -149,9 +167,10 @@ function reopen(s:Society,i:number,j:number){
   co.closed=false;co.owner=manager
   record(b,i,'居民 '+co.owner+' 恢复 '+key+' 运营，等待重新招聘')
 }
-export function financeMonth(map:Network,s:Society,i:number){
+export function financeMonth(map:Network,s:Society,i:number,taxRate?:number){
   const b=s.civic!,r=b.regions[i],c=s.counts[i],plan=map.layout.districts[i]
   const licensed=service(plan,c,'银行')&&r.companies[4].staff
+  const rate=Math.max(0.05,Math.min(0.35,(taxRate??10)/100))
   for(const [j,co] of r.companies.entries()){
     const key=firm(i,j),old=co.profit
     co.profit=co.revenue-co.expense
@@ -161,7 +180,7 @@ export function financeMonth(map:Network,s:Society,i:number){
     co.value=Math.max(1,Math.round(net/Math.max(10,co.staff*5)))
     if(j===3||j===4)continue
     if(co.closed){reopen(s,i,j);continue}
-    const tax=Math.floor(co.profit*.1)
+    const tax=Math.floor(co.profit*rate)
     if(tax>0&&!transfer(b,key,office(i),tax,'纳税')&&c.event!=='洪水')
       file(b,{town:i,law:9,actor:key,claimant:office(i),amount:tax,proof:['月度纳税申报']})
     if(licensed&&co.owner>=0)offer(s,i,j)
@@ -171,7 +190,8 @@ export function financeMonth(map:Network,s:Society,i:number){
   const holder=s.registry!.rows.find(a=>a[3]===i&&a[5]>=0&&b.cash[person(a[0])]>55)
   if(holder){
     const a=person(holder[0])
-    const bond=b.cash[office(i)]<160
+    const defaulted=b.contracts.some(c=>c.b===office(i)&&c.kind==='债券'&&c.state==='违约')
+    const bond=!defaulted&&b.cash[office(i)]<160
     sign(b,{town:i,kind:bond?'债券':'存款',a,b:bond?office(i):bank(i),sum:30,rate:4,due:b.day+90},bond?'认购公债':'存入')
   }
 }

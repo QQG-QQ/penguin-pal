@@ -43,18 +43,28 @@ export function plotsConflict(a:number,b:number){
   const dx=Math.abs(xOf(a)-xOf(b)),dy=Math.abs(yOf(a)-yOf(b))
   return dx<=2&&dy<=2||dx<=1&&dy===3
 }
-export type SiteContext=Partial<Pick<import('./companionWorld').World,'civ'|'customBuilds'|'customPlots'|'home'|'tectonics'|'abyss'>>
+export type SiteContext=Partial<Pick<import('./companionWorld').World,'civ'|'customBuilds'|'customPlots'|'home'|'tectonics'|'abyss'>>&{ignoreUnitId?:number;ignoreFacilityId?:number;ignoreZoneId?:number}
+const siteContexts=new WeakMap<import('./worldSociety').Society,SiteContext>()
+export function bindSiteContext(s:import('./worldSociety').Society,host:SiteContext){
+  const prev=siteContexts.get(s)
+  siteContexts.set(s,prev?{...prev,...host}:host)
+}
+export function boundSiteContext(s:import('./worldSociety').Society){return siteContexts.get(s)}
 export function reservedSites(s:import('./worldSociety').Society,host?:SiteContext,includeExtra=true){
+  const ctx=host?{...siteContexts.get(s),...host}:siteContexts.get(s)
   const positions=new Set<number>()
   if(includeExtra)for(const c of s.counts)for(const e of c.city?.extra??[])positions.add(e.p)
   for(const st of s.civic?.settlements??[])for(const p of st.yards??[st.p])positions.add(p)
-  for(const b of host?.customBuilds??[])positions.add(b.p)
-  for(const b of host?.customPlots??[])positions.add(b.p)
-  if(host?.home!==undefined)positions.add(host.home)
-  for(const b of host?.civ?.facilities??[])positions.add(b.p)
-  for(const g of host?.civ?.gangs??[])positions.add(g.p)
-  for(const b of host?.civ?.zones??[])positions.add(b.p)
-  for(const b of host?.civ?.towns??[]){
+  for(const b of ctx?.customBuilds??[])positions.add(b.p)
+  for(const b of ctx?.customPlots??[])positions.add(b.p)
+  if(ctx?.home!==undefined)positions.add(ctx.home)
+  // Reserve ALL facilities & zones (including hp===0 ruins until formally demolished) so nothing can be built on top of a ruin!
+  for(const b of ctx?.civ?.facilities??[])if(b.id!==ctx?.ignoreFacilityId)positions.add(b.p)
+  for(const g of ctx?.civ?.gangs??[])if(g.members>0)positions.add(g.p)
+  for(const b of ctx?.civ?.zones??[])if(b.id!==ctx?.ignoreZoneId)positions.add(b.p)
+  // Reserve moving settler destinations while ignoring the arriving unit's own reservation (owner-aware!).
+  for(const u of ctx?.civ?.units??[])if(u.mission==='migrate'&&u.state==='moving'&&u.id!==ctx?.ignoreUnitId)positions.add(u.toP)
+  for(const b of ctx?.civ?.towns??[]){
     positions.add(b.gov.prison.p)
     for(const q of b.queue??[])positions.add(q.p)
   }

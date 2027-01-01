@@ -9,7 +9,12 @@ import {
 } from '../lib/worldCivData'
 import {cityLots} from '../lib/worldTown'
 import {eraTargetKind,buildingEraOf} from '../lib/worldCivData'
-import {totalWorldPopulation} from '../lib/worldCivSim'
+import {diagnoseTownBottlenecks,totalWorldPopulation} from '../lib/worldCivSim'
+import {
+  currencyByEra,formatMoney,formatResourceQty,previewTownInfraBudgets,resourceUnits,
+  sampleResidentEconomics,sectorNames,trackedMarketGoods,yuanPerMicroCoin
+} from '../lib/worldEconomy'
+import {eraReadiness} from '../lib/worldTechnology'
 import {fieldPose} from '../lib/worldField'
 import {boundaryKindNames,tectonicEventNames,tectonicSummary} from '../lib/worldTectonics'
 
@@ -33,6 +38,35 @@ function unitStatus(u:FieldUnit){
 }
 const selectedTown=ref(0)
 const activeTown=computed(()=>civ.value?.towns[selectedTown.value]??civ.value?.towns[0])
+const readiness=computed(()=>{
+  const w=props.world,i=activeTown.value?.town,td=i!==undefined?w.abyss?.towns[i]:undefined
+  if(!td||!civ.value||td.techEra>=6)return undefined
+  return eraReadiness(net.value,w.society,td,civ.value)
+})
+const activeEcon=computed(()=>activeTown.value?.econ)
+const activeEra=computed(()=>(props.world.abyss?.towns[activeTown.value?.town??0]?.techEra??0) as 0|1|2|3|4|5|6)
+const activeCurrency=computed(()=>currencyByEra[activeEcon.value?.currencyEra??activeEra.value]??currencyByEra[4])
+const infraBudgets=computed(()=>activeEcon.value?previewTownInfraBudgets(activeEcon.value,activeEra.value):undefined)
+const residentSamples=computed(()=>{
+  const i=activeTown.value?.town
+  if(i===undefined||!civ.value)return []
+  return sampleResidentEconomics(props.world.society,civ.value,i,6)
+})
+const townDiag=computed(()=>{
+  const i=activeTown.value?.town
+  if(i===undefined||!civ.value)return undefined
+  return diagnoseTownBottlenecks(net.value,props.world.society,props.world.abyss,civ.value,i)
+})
+const cpiChartPoints=computed(()=>{
+  const hist=activeEcon.value?.cpiHistory
+  if(!hist||hist.length<2)return ''
+  const lo=Math.min(...hist)-200,hi=Math.max(...hist)+200,span=Math.max(1,hi-lo)
+  return hist.map((v,idx)=>{
+    const x=Math.round((idx/(hist.length-1))*220)
+    const y=Math.round(38-((v-lo)/span)*32)
+    return `${x},${y}`
+  }).join(' ')
+})
 const industry=computed(()=>{
   const w=props.world,i=activeTown.value?.town
   if(i===undefined)return
@@ -100,7 +134,7 @@ function fmtPop(n:number){
         <template v-if="petVehicle">（油电 {{civ.pet.vehicleFuel}}% · 运力 {{petVehicle.cargo}}）</template>
       </small>
       <small>
-        目击实景战役 {{civ.pet.battlesSeen}} 场 · 悬赏 {{civ.pet.bounties}} 次
+        目击实景战役 {{civ.pet.battlesSeen}} 场 · 悬赏 {{civ.pet.bounties}} 次 · 个人钱包 {{world.bag.coin}} 币（折合 {{formatMoney(world.bag.coin*yuanPerMicroCoin(civ.pet.knownEra),civ.pet.knownEra)}}）
         <template v-if="civ.pet.wanted>0"> · <b style="color:#b8382c">通缉度 {{civ.pet.wanted}}{{civ.pet.wanted>=30?'（商行拒售）':''}}</b></template>
       </small>
     </details>
@@ -233,16 +267,25 @@ function fmtPop(n:number){
       <div v-if="activeTown.domains" class="box">
         <div class="row">
           <b>十二维文明实绩 · 综合时代「{{techEras[activeTown.domains.civEra].name}}」</b>
+          <span v-if="readiness" class="tag" :class="{danger:!readiness.ok}">{{readiness.ok?'晋升条件就绪':'晋升待补齐'}}</span>
         </div>
+        <small v-if="readiness&&!readiness.ok">下一时代瓶颈：{{readiness.missing}}</small>
         <small>
           {{domainKeys.map(k=>`${domainNames[k]} ${activeTown!.domains![k]}`).join(' · ')}}
         </small>
       </div>
       <div v-if="activeTown.assets" class="box">
-        <b>实体装备资产与施工队列</b>
+        <b>实体装备资产与施工队列（在用/闲置/待修）</b>
+        <small v-if="activeTown.assetOps">
+          专职配员：司机 {{activeTown.assetOps.drivers}} 人 · 农机劳力 {{activeTown.assetOps.agroCrew}} 人 · 技师 {{activeTown.assetOps.techCrew}} 人
+        </small>
         <small>
-          农机 {{activeTown.assets.tractors}} · 机车 {{activeTown.assets.locomotives}} · 货车 {{activeTown.assets.trucks}}
-          · 机床 {{activeTown.assets.machines}} · 机器人 {{activeTown.assets.robots}} · 航天器 {{activeTown.assets.spacecraft}}
+          机车 {{activeTown.assetOps?`${activeTown.assetOps.activeLocomotives}/${Math.max(0,activeTown.assets.locomotives-activeTown.assetOps.activeLocomotives-activeTown.assetOps.brokenLocomotives)}/${activeTown.assetOps.brokenLocomotives}`:activeTown.assets.locomotives}}
+          · 货车 {{activeTown.assetOps?`${activeTown.assetOps.activeTrucks}/${Math.max(0,activeTown.assets.trucks-activeTown.assetOps.activeTrucks-activeTown.assetOps.brokenTrucks)}/${activeTown.assetOps.brokenTrucks}`:activeTown.assets.trucks}}
+          · 农机 {{activeTown.assetOps?`${activeTown.assetOps.activeTractors}/${Math.max(0,activeTown.assets.tractors-activeTown.assetOps.activeTractors-activeTown.assetOps.brokenTractors)}/${activeTown.assetOps.brokenTractors}`:activeTown.assets.tractors}}
+          · 机床 {{activeTown.assetOps?`${activeTown.assetOps.activeMachines}/${Math.max(0,activeTown.assets.machines-activeTown.assetOps.activeMachines-activeTown.assetOps.brokenMachines)}/${activeTown.assetOps.brokenMachines}`:activeTown.assets.machines}}
+          · 机器人 {{activeTown.assetOps?`${activeTown.assetOps.activeRobots}/${Math.max(0,activeTown.assets.robots-activeTown.assetOps.activeRobots-activeTown.assetOps.brokenRobots)}/${activeTown.assetOps.brokenRobots}`:activeTown.assets.robots}}
+          · 航天器 {{activeTown.assetOps?`${activeTown.assetOps.activeSpacecraft}/${Math.max(0,activeTown.assets.spacecraft-activeTown.assetOps.activeSpacecraft-activeTown.assetOps.brokenSpacecraft)}/${activeTown.assetOps.brokenSpacecraft}`:activeTown.assets.spacecraft}}
           <template v-if="activeTown.assets.orbitalCollectors"> · 轨道阵列 {{activeTown.assets.orbitalCollectors}}</template>
         </small>
         <small v-if="activeTown.queue?.length">
@@ -260,10 +303,93 @@ function fmtPop(n:number){
           </button>
         </div>
       </div>
+      <div v-if="activeEcon" class="box">
+        <div class="row">
+          <b>现实经济体量 · {{activeCurrency.regimeName}}</b>
+          <span class="tag" :class="{danger:activeEcon.inflationBps>=800||activeEcon.unemploymentBps>=1500}">
+            CPI {{(activeEcon.cpi/100).toFixed(1)}} · {{activeEcon.cpiHistory.length>=13?'同比':'累计'}}通胀 {{(activeEcon.inflationBps/100).toFixed(1)}}%
+          </span>
+        </div>
+        <small>
+          宏观人口 <b>{{fmtPop(activeEcon.macroPop)}}</b>（含可见具名居民 {{world.society.counts[activeTown.town]?.people??0}} 人 · 1微观币={{formatMoney(yuanPerMicroCoin(activeEcon.currencyEra),activeEcon.currencyEra)}}）
+          · 基准利率 {{(activeEcon.policyRateBps/100).toFixed(2)}}% · 失业率 {{(activeEcon.unemploymentBps/100).toFixed(1)}}% · 基尼 {{(activeEcon.giniBps/10000).toFixed(2)}}
+        </small>
+        <small>
+          年 GDP <b>{{formatMoney(activeEcon.gdpAnnual,activeEcon.currencyEra)}}</b>
+          · 人均 GDP <b>{{formatMoney(activeEcon.gdpPerCapita,activeEcon.currencyEra)}}</b>
+          · 月均薪 <b>{{formatMoney(activeEcon.avgWageMonthly,activeEcon.currencyEra)}}</b>
+          · 人均月消费 {{formatMoney(activeEcon.householdConsumption,activeEcon.currencyEra)}}
+          · 地价 {{formatMoney(activeEcon.landPrice,activeEcon.currencyEra)}}/㎡
+        </small>
+        <small>
+          权威国库 <b>{{formatMoney(activeEcon.treasury,activeEcon.currencyEra)}}</b>（微观公署余额 {{world.society.civic?.cash['f'+activeTown.town+'_3']??0}} 币，分账列示不叠加）
+          · 财政收入 {{formatMoney(activeEcon.fiscalRevenue,activeEcon.currencyEra)}}
+          · 支出 {{formatMoney(activeEcon.fiscalExpense,activeEcon.currencyEra)}}
+          · {{activeEcon.fiscalDeficit>0?'赤字':'盈余'}} {{formatMoney(Math.abs(activeEcon.fiscalDeficit),activeEcon.currencyEra)}}
+          · 政府债务 {{formatMoney(activeEcon.govDebt,activeEcon.currencyEra)}}
+        </small>
+        <small>
+          军事预算 {{formatMoney(activeEcon.militaryBudget,activeEcon.currencyEra)}}
+          · 公共服务 {{formatMoney(activeEcon.publicServiceCost,activeEcon.currencyEra)}}
+          · M2 {{formatMoney(activeEcon.m2,activeEcon.currencyEra)}}
+          · 银行贷款 {{formatMoney(activeEcon.bankLoans,activeEcon.currencyEra)}}
+          <template v-if="activeEcon.monthExports||activeEcon.monthImports"> · 本月实交出口 {{formatMoney(activeEcon.monthExports??0,activeEcon.currencyEra)}} / 进口 {{formatMoney(activeEcon.monthImports??0,activeEcon.currencyEra)}}</template>
+          <template v-if="activeEcon.writeOffs"> · 累计坏账核销 {{formatMoney(activeEcon.writeOffs,activeEcon.currencyEra)}}</template>
+        </small>
+        <div v-if="cpiChartPoints" class="chart-wrap">
+          <small>近 {{activeEcon.cpiHistory.length}} 月物价走势（CPI 基准 100）</small>
+          <svg viewBox="0 0 220 42" class="cpi-svg" preserveAspectRatio="none">
+            <polyline fill="none" stroke="#2c5673" stroke-width="2" :points="cpiChartPoints" />
+          </svg>
+        </div>
+        <details class="sub">
+          <summary>市场大宗商品实时物价与物理库存（{{trackedMarketGoods.length}} 类）</summary>
+          <small>
+            {{trackedMarketGoods.map(g=>`${g} ${formatMoney(activeEcon!.prices[g]??resourceUnits[g].packBaseYuan,activeEcon!.currencyEra)}/${resourceUnits[g].packQty}${resourceUnits[g].unit}（库存 ${formatResourceQty(g,activeTown!.stock[g]??0)}）`).join(' · ')}}
+          </small>
+        </details>
+        <details v-if="infraBudgets" class="sub">
+          <summary>动态基建工程造价估算（材料/人工/土地/设备/运距）</summary>
+          <small>
+            {{infraBudgets.powerPlant.name}}：总造价 <b>{{formatMoney(infraBudgets.powerPlant.totalCost,activeEcon.currencyEra)}}</b>（材 {{formatMoney(infraBudgets.powerPlant.materialCost,activeEcon.currencyEra)}} / 工 {{formatMoney(infraBudgets.powerPlant.laborCost,activeEcon.currencyEra)}} / 地 {{formatMoney(infraBudgets.powerPlant.landCost,activeEcon.currencyEra)}} / 备 {{formatMoney(infraBudgets.powerPlant.equipmentCost,activeEcon.currencyEra)}} · {{infraBudgets.powerPlant.areaSqm.toLocaleString()}}㎡ · {{infraBudgets.powerPlant.days}}天）
+          </small>
+          <small>
+            {{infraBudgets.railway.name}}（{{infraBudgets.railway.distanceKm}}公里）：总造价 <b>{{formatMoney(infraBudgets.railway.totalCost,activeEcon.currencyEra)}}</b>（材 {{formatMoney(infraBudgets.railway.materialCost,activeEcon.currencyEra)}} / 工 {{formatMoney(infraBudgets.railway.laborCost,activeEcon.currencyEra)}} / 地 {{formatMoney(infraBudgets.railway.landCost,activeEcon.currencyEra)}} / 运 {{formatMoney(infraBudgets.railway.logisticsCost,activeEcon.currencyEra)}}）
+          </small>
+          <small>
+            {{infraBudgets.agroZone.name}}：总造价 <b>{{formatMoney(infraBudgets.agroZone.totalCost,activeEcon.currencyEra)}}</b>（{{infraBudgets.agroZone.areaSqm.toLocaleString()}}㎡ · {{infraBudgets.agroZone.days}}天）
+          </small>
+        </details>
+        <details class="sub">
+          <summary>六大行业企业资产负债表与月度财报</summary>
+          <small v-for="f in activeEcon.firms" :key="'firm'+f.sector">
+            <b>{{sectorNames[f.sector]}}</b>{{f.bankrupt?' [破产重整]':world.society.civic?.regions[activeTown.town]?.companies[f.sector]?.closed?' [停业待复工]':(world.society.civic?.regions[activeTown.town]?.companies[f.sector]?.staff??1)<=0?' [无工人]':''}} · 现金 {{formatMoney(f.cash,activeEcon.currencyEra)}} · 固资 {{formatMoney(f.fixedAssets,activeEcon.currencyEra)}} · 负债 {{formatMoney(f.debt,activeEcon.currencyEra)}} · 净资产 {{formatMoney(f.equity,activeEcon.currencyEra)}} · 月营收 {{formatMoney(f.revenue,activeEcon.currencyEra)}} · 月利润 {{formatMoney(f.profit,activeEcon.currencyEra)}}
+          </small>
+        </details>
+        <details v-if="residentSamples.length" class="sub">
+          <summary>具名居民月薪与个人资产抽样（{{residentSamples.length}} 人）</summary>
+          <small v-for="res in residentSamples" :key="'res'+res.id">
+            <b>{{res.name}}</b>（{{res.role}}）· 月薪 {{formatMoney(res.monthlyWage,activeEcon.currencyEra)}} · 月消费 {{formatMoney(res.monthlyExpense,activeEcon.currencyEra)}} · 个人资产 {{formatMoney(res.personalAssets,activeEcon.currencyEra)}}
+          </small>
+        </details>
+        <details v-if="activeEcon.ledger.length" class="sub">
+          <summary>复式会计总账流水（最近 {{Math.min(8,activeEcon.ledger.length)}} 笔）</summary>
+          <small v-for="(le,li) in activeEcon.ledger.slice(-8).reverse()" :key="'le'+li">
+            第{{le[0]}}天 · 借 {{le[2]}} / 贷 {{le[3]}} · {{formatMoney(le[4],activeEcon.currencyEra)}}（{{le[5]}}）
+          </small>
+        </details>
+      </div>
+      <div v-if="townDiag&&(townDiag.eraBlocker||townDiag.idleFactoryReason||townDiag.scarcestGoods.length||townDiag.hasBondDefault)" class="box">
+        <b>AI 城市瓶颈诊断</b>
+        <small v-if="townDiag.idleFactoryReason">工业状态：{{townDiag.idleFactoryReason}} · 银行{{townDiag.bankOpen?'正常':'停业'}}{{townDiag.hasBondDefault?' · 存在债券违约':''}}</small>
+        <small v-if="townDiag.scarcestGoods.length">紧缺物资：{{townDiag.scarcestGoods.join('、')}}</small>
+        <small v-if="townDiag.eraBlocker">时代瓶颈：{{townDiag.eraBlocker}}</small>
+        <small v-if="townDiag.researchHold">科研制约：{{townDiag.researchHold}}</small>
+      </div>
       <details v-for="grp in civGoodGroups" :key="grp.id" class="sub">
         <summary>{{grp.name}}（{{grp.goods.filter(g=>(activeTown!.stock[g]??0)>0).length}}/{{grp.goods.length}}）</summary>
         <small>
-          {{grp.goods.map(g=>`${g} ${activeTown!.stock[g]??0}`).join(' · ')}}
+          {{grp.goods.map(g=>`${g} ${formatResourceQty(g,activeTown!.stock[g]??0)}`).join(' · ')}}
         </small>
       </details>
     </details>
@@ -274,7 +400,7 @@ function fmtPop(n:number){
         <button class="link" @click="emit('look',net.towns[net.links[rl.link]?.a??0].p)">
           {{net.towns[net.links[rl.link]?.a??0]?.name}} ↔ {{net.towns[net.links[rl.link]?.b??0]?.name}} · {{railGaugeNames[rl.gauge]??rl.gauge}} ↗
         </button>
-        <span class="tag">完好 {{rl.hp}}% · 货运 {{rl.freightTotal}}</span>
+        <span class="tag" :class="{danger:rl.hp<=20}">{{rl.hp<=20?'损毁停运':'完好'}} {{rl.hp}}% · 货运 {{rl.freightTotal}}</span>
       </div>
       <div v-for="e in civ.energyLinks" :key="'el'+e.id" class="row item">
         <button class="link" @click="emit('look',net.towns[e.from].p)">
@@ -362,5 +488,7 @@ button{border:0;font:inherit;color:inherit;cursor:pointer;background:transparent
 .chip.on{background:#3e6782;color:#fff}
 .link{padding:2px 0;color:#2c5673;text-align:left;font-size:12px;font-weight:600;line-height:1.4}
 .link:hover{text-decoration:underline}
+.chart-wrap{display:grid;gap:2px;margin:3px 0}
+.cpi-svg{width:100%;height:42px;background:#f7f1e3;border:1px solid #e2cca2;border-radius:4px}
 small{font-size:11px;color:#6f583c;line-height:1.45}
 </style>

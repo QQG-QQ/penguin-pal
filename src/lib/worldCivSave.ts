@@ -1,22 +1,66 @@
 import type {World} from './companionWorld'
+import {civilization} from './worldCivilization'
 import {materialNames} from './worldAbyssData'
 import {cols,distance,rows} from './worldMap'
 import {
   battleKindNames,chaosDomainNames,civGoods,damageTypes,energySpecMap,fieldUnitNames,gangKindNames,
-  penaltyOrder,regimeNames,zoneNames,type ButterflyChain,type CivState
+  penaltyOrder,regimeNames,zoneBuildSpecs,zoneNames,type ButterflyChain,type CivState
 } from './worldCivData'
+import {MAX_ECON_MONEY,validTownEconomy} from './worldEconomy'
+
+const emergencyCleanKinds=new Set(['hydro_dam','wind_farm','tidal_plant','solar_farm'])
+const emergencyCleanCost:Record<string,number>={原木:8,石材:6}
+const railCostLimits:Record<string,Record<string,number>>={
+  steam:{钢材:24,原木:24,石材:16},
+  electric:{钢材:16,铜材线缆:12},
+  maglev:{特种合金:16,电子芯片:8}
+}
+function validPaidCostFor(cat:string,kind:string,pc:Record<string,number|undefined>):boolean{
+  const entries=Object.entries(pc)
+  if(entries.length>8)return false
+  const fits=(allowed:Partial<Record<string,number>>)=>entries.every(([k,v])=>{
+    const cap=allowed[k]
+    return cap!==undefined&&v!==undefined&&int(v,1,cap)
+  })
+  if(cat==='facility'){
+    const sp=energySpecMap.get(kind as never)
+    if(!sp)return false
+    return fits(sp.buildCost)||(emergencyCleanKinds.has(kind)&&fits(emergencyCleanCost))
+  }
+  if(cat==='zone'||cat==='zone_upgrade'){
+    const zs=zoneBuildSpecs[kind as keyof typeof zoneBuildSpecs]
+    return !!zs&&fits(zs.cost)
+  }
+  if(cat==='rail'){
+    const lim=railCostLimits[kind]
+    return !!lim&&fits(lim)
+  }
+  return false
+}
+function maxPaidCashFor(cat:string,kind:string):number{
+  if(cat==='facility'){
+    const sp=energySpecMap.get(kind as never)
+    return sp?Math.max(sp.buildCash,emergencyCleanKinds.has(kind)?12:0):0
+  }
+  if(cat==='zone'||cat==='zone_upgrade'){
+    return zoneBuildSpecs[kind as keyof typeof zoneBuildSpecs]?.cash??0
+  }
+  if(cat==='rail')return 120
+  return 0
+}
 
 const MAX=Number.MAX_SAFE_INTEGER
 const int=(v:unknown,lo=0,hi=MAX)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=lo&&v<=hi
 const num=(v:unknown,lo=0,hi=MAX)=>typeof v==='number'&&Number.isFinite(v)&&v>=lo&&v<=hi
 const short=(v:unknown,max=256)=>typeof v==='string'&&v.length>0&&v.length<=max
 
-export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
+export function validCiv(w:Pick<World,'civ'|'society'>&Partial<Pick<World,'seed'>>):boolean{
   const c=w.civ
   if(c===undefined)return true
   if(!c||typeof c!=='object'||Array.isArray(c))return false
   const s=c as CivState
   const maxTile=cols*rows-1
+  const maxLinks=w.seed!==undefined?civilization(w.seed).links.length:32
   if(s.version!==1||!int(s.day)||!int(s.nextId,1)||!int(s.exiles)||!int(s.totalMacroPop))return false
   if(!Array.isArray(s.towns)||s.towns.length!==w.society.counts.length)return false
 
@@ -51,17 +95,62 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
       if(!a||typeof a!=='object'||Array.isArray(a)||
         ![a.tractors,a.locomotives,a.trucks,a.machines,a.robots,a.spacecraft,a.orbitalCollectors].every(v=>int(v)))return false
     }
+    if(t.assetOps!==undefined){
+      const o=t.assetOps
+      if(!o||typeof o!=='object'||Array.isArray(o)||
+        ![o.brokenTractors,o.brokenLocomotives,o.brokenTrucks,o.brokenMachines,o.brokenRobots,o.brokenSpacecraft,
+          o.activeTractors,o.activeLocomotives,o.activeTrucks,o.activeMachines,o.activeRobots,o.activeSpacecraft,
+          o.drivers,o.agroCrew,o.techCrew].every(v=>int(v)))return false
+    }
     if(t.queue!==undefined){
-      if(!Array.isArray(t.queue)||t.queue.length>16||!t.queue.every(q=>!!q&&int(q.id,1)&&
-        ['facility','zone','zone_upgrade','rail'].includes(q.category)&&short(q.kind,32)&&
-        int(q.p,0,maxTile)&&int(q.era,0,6)&&int(q.progress)&&int(q.totalWork,1)&&
-        (q.targetId===undefined||int(q.targetId))))return false
+      const qIds=new Set<number>()
+      if(!Array.isArray(t.queue)||t.queue.length>16||!t.queue.every(q=>{
+        if(!q||!int(q.id,1)||qIds.has(q.id)||!['facility','zone','zone_upgrade','rail'].includes(q.category)||!short(q.kind,32)||
+          !int(q.p,0,maxTile)||!int(q.era,0,6)||!int(q.progress)||!int(q.totalWork,1)||q.progress>q.totalWork||
+          (q.targetId!==undefined&&!int(q.targetId)))return false
+        qIds.add(q.id)
+        if(q.paidPayer!==undefined){
+          const okLocal=typeof q.paidPayer==='string'&&(q.category==='rail'?/^f\d+_[0-5]$/.test(q.paidPayer):new RegExp(`^f${idx}_[0-5]$`).test(q.paidPayer))
+          if(!okLocal)return false
+        }
+        if(q.paidShares!==undefined){
+          if(!q.paidShares||typeof q.paidShares!=='object'||Array.isArray(q.paidShares))return false
+          const entries=Object.entries(q.paidShares)
+          if(entries.length>4)return false
+          let sum=0
+          for(const [acc,amt] of entries){
+            const okAcc=q.category==='rail'?/^f\d+_[0-5]$/.test(acc):new RegExp(`^f${idx}_[0-5]$`).test(acc)
+            if(!okAcc||!int(amt,1,maxPaidCashFor(q.category,q.kind)))return false
+            sum+=amt
+          }
+          if(sum>maxPaidCashFor(q.category,q.kind))return false
+        }
+        const kindValid=q.category==='facility'?energySpecMap.has(q.kind as never)
+          :q.category==='zone'?(q.kind in zoneNames)
+          :q.category==='zone_upgrade'?((q.kind in zoneNames)&&q.targetId!==undefined&&int(q.targetId,1)&&
+            Array.isArray(s.zones)&&s.zones.some(z=>!!z&&z.id===q.targetId&&z.town===idx))
+          :(q.targetId!==undefined&&int(q.targetId,0,maxLinks-1)&&['steam','electric','maglev'].includes(q.kind))
+        if(!kindValid)return false
+        if(q.paidCash!==undefined&&!int(q.paidCash,0,maxPaidCashFor(q.category,q.kind)))return false
+        if(q.paidYuan!==undefined&&!int(q.paidYuan,0,MAX_ECON_MONEY))return false
+        if(q.paidCost!==undefined){
+          if(!q.paidCost||typeof q.paidCost!=='object'||Array.isArray(q.paidCost)||!validPaidCostFor(q.category,q.kind,q.paidCost))return false
+        }
+        return true
+      }))return false
+    }
+    if(t.pendingRefunds!==undefined){
+      if(!Array.isArray(t.pendingRefunds)||t.pendingRefunds.length>16||!t.pendingRefunds.every(pr=>
+        !!pr&&typeof pr.payer==='string'&&/^f\d+_[0-5]$/.test(pr.payer)&&
+        typeof pr.from==='string'&&new RegExp(`^f${idx}_[0-5]$`).test(pr.from)&&int(pr.amount,1,10000)
+      ))return false
     }
     if(t.grid!==undefined){
       const gr=t.grid
-      if(!gr||typeof gr!=='object'||Array.isArray(gr)||!int(gr.storage)||!int(gr.storageCap)||
+      if(!gr||typeof gr!=='object'||Array.isArray(gr)||!int(gr.storage)||!int(gr.storageCap)||gr.storage>gr.storageCap||
         typeof gr.hospitalPowered!=='boolean'||!int(gr.priorityCut)||!int(gr.lossPct,0,100))return false
     }
+    if(t.econ!==undefined&&!validTownEconomy(t.econ))return false
     if(![t.renovationDue,t.powerGen,t.powerDemand,t.powerDeficit,t.foodOutput,t.livestockOutput,t.deepBreaches].every(v=>int(v))||
       !int(t.citizenArmedPct,0,100))return false
   }
@@ -70,7 +159,7 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
     energySpecMap.has(f.kind)&&int(f.p,0,maxTile)&&int(f.era,0,6)&&int(f.hp,0,100)&&typeof f.active==='boolean'))return false
 
   if(!Array.isArray(s.energyLinks)||!s.energyLinks.every(e=>e&&int(e.id,1)&&(e.kind==='power'||e.kind==='pipeline')&&
-    int(e.from,0,s.towns.length-1)&&int(e.to,0,s.towns.length-1)&&int(e.link)&&int(e.capacity)&&int(e.flow)&&
+    int(e.from,0,s.towns.length-1)&&int(e.to,0,s.towns.length-1)&&int(e.link,0,maxLinks-1)&&int(e.capacity)&&int(e.flow)&&
     int(e.hp,0,100)&&typeof e.broken==='boolean'))return false
 
   if(!Array.isArray(s.zones)||!s.zones.every(z=>z&&int(z.id,1)&&int(z.town,0,s.towns.length-1)&&(z.kind in zoneNames)&&
@@ -140,9 +229,10 @@ export function validCiv(w:Pick<World,'civ'|'society'>):boolean{
   }
 
   if(s.railways!==undefined){
-    if(!Array.isArray(s.railways)||s.railways.length>32||!s.railways.every(rl=>!!rl&&int(rl.link)&&
+    if(!Array.isArray(s.railways)||s.railways.length>32||!s.railways.every(rl=>!!rl&&int(rl.link,0,maxLinks-1)&&
       ['steam','electric','maglev'].includes(rl.gauge)&&int(rl.hp,0,100)&&int(rl.builtPct,0,100)&&int(rl.freightTotal)))return false
   }
+  if(s.econVersion!==undefined&&s.econVersion!==1)return false
 
   return true
 }

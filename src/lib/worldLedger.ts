@@ -41,6 +41,7 @@ export type Run={id:number;link:number;from:number;to:number;mode:number;depart:
   supplies?:[meals:number,water:number];metres?:number;track?:number[]
   foot?:true
   fresh?:[age:number,origin:number]
+  bulk?:Partial<Record<string,number>>
   seats:number;capacity:number;cargo:Lot;contract?:number;mail:Report[];riders:number[];letters:number;delay:number;held:boolean}
 export type Knowledge={cells:number[];roads:number[];people:number[];learned:string[];layers:string[];locals:Record<number,number[]>}
 export type Settlement={
@@ -155,7 +156,7 @@ export function transfer(b:Civic,from:string,to:string,n:number,why:string){
   b.entries.push([b.day,from,to,n,why])
   if(b.entries.length>96)b.entries.shift()
   b.turnover+=n
-  if(['工资','采购','零售','运费','纳税','加工','服务','维修','货款','工程','售票','保险费','赔付','利息','科研投入','培训'].includes(why)){
+  if(['工资','采购','零售','运费','纳税','加工','服务','维修','货款','工程','售票','保险费','赔付','利息','科研投入','培训','翻新','联建翻新','企业联建','设备维修','铁路联建','抢修','战后重建','医疗','医疗救助','狱政经费'].includes(why)){
     const a=account(b,from),c=account(b,to)
     if(a)a.expense+=n
     if(c)c.revenue+=n

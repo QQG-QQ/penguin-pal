@@ -342,6 +342,34 @@ fn valid_escrow(book: &Value) -> bool {
     let mut total = 0_u64;
     for line in lines {
         let Some(cargo) = line["cargo"].as_object() else { return false };
+        let cargo_sum: u64 = cargo.values().filter_map(Value::as_u64).sum();
+        let mut bulk_sum = 0_u64;
+        if let Some(bulk) = line.get("bulk") {
+            let Some(bm) = bulk.as_object() else { return false };
+            if line.get("foot").is_some()
+                || line.get("withdrawing").is_some()
+                || !matches!(line["mode"].as_u64(), Some(0 | 2))
+                || bm.is_empty()
+                || bm.len() > 8
+            {
+                return false;
+            }
+            for (k, v) in bm {
+                let Some(n) = v.as_u64() else { return false };
+                if !matches!(
+                    k.as_str(),
+                    "煤炭" | "铁矿" | "原油" | "钢材" | "砖瓦水泥" | "化肥" | "机械零件" | "电子芯片"
+                ) || !(1..=64).contains(&n)
+                {
+                    return false;
+                }
+                bulk_sum = bulk_sum.saturating_add(n);
+            }
+            let max_cap = line["capacity"].as_u64().unwrap_or(if line["mode"].as_u64() == Some(2) { 40 } else { 12 });
+            if bulk_sum == 0 || bulk_sum > 32 || cargo_sum.saturating_add(bulk_sum) > max_cap {
+                return false;
+            }
+        }
         if let Some(aid) = line.get("aid") {
             if aid.as_u64().is_none_or(|n| n > 10) || line.get("contract").is_some() || line.get("foot").is_some()
                 || cargo.len() != 1 || cargo.get("粮食").and_then(Value::as_u64) != Some(6)
@@ -924,33 +952,209 @@ fn valid_civ(data: &Value) -> bool {
                 return false;
             }
         }
+        if let Some(o) = t.get("assetOps") {
+            if !o.is_object()
+                || ![
+                    "brokenTractors", "brokenLocomotives", "brokenTrucks", "brokenMachines", "brokenRobots", "brokenSpacecraft",
+                    "activeTractors", "activeLocomotives", "activeTrucks", "activeMachines", "activeRobots", "activeSpacecraft",
+                    "drivers", "agroCrew", "techCrew",
+                ]
+                .iter()
+                .all(|k| o[*k].is_u64())
+            {
+                return false;
+            }
+        }
         if let Some(q) = t.get("queue") {
+            let zones = c["zones"].as_array();
+            let mut seen_q_ids = std::collections::HashSet::new();
             if q.as_array().is_none_or(|arr| {
                 arr.len() > 16
                     || !arr.iter().all(|item| {
+                        let Some(qid) = item["id"].as_u64().filter(|&n| n >= 1) else {
+                            return false;
+                        };
+                        if !seen_q_ids.insert(qid) {
+                            return false;
+                        }
+                        let kind_ok = match (item["category"].as_str(), item["kind"].as_str()) {
+                            (Some("facility"), Some(k)) => matches!(
+                                k,
+                                "woodyard" | "charcoal_kiln" | "waterwheel" | "windmill"
+                                    | "coal_shallow" | "coal_deep" | "oil_rig" | "refinery"
+                                    | "hydro_dam" | "thermal_plant" | "solar_farm" | "wind_farm"
+                                    | "tidal_plant" | "geothermal" | "uranium_mine" | "nuclear_plant"
+                                    | "battery_station" | "fusion_plant" | "crystal_reactor"
+                                    | "orbital_receiver" | "antimatter_core"
+                            ),
+                            (Some("zone"), Some(k)) => matches!(
+                                k,
+                                "farm_belt" | "pasture" | "greenhouse" | "vertical_farm"
+                                    | "processing_park" | "protein_lab"
+                            ),
+                            (Some("zone_upgrade"), Some(k)) => {
+                                matches!(
+                                    k,
+                                    "farm_belt" | "pasture" | "greenhouse" | "vertical_farm"
+                                        | "processing_park" | "protein_lab"
+                                ) && item["targetId"].as_u64().is_some_and(|tid| {
+                                    tid >= 1
+                                        && zones.is_some_and(|zs| {
+                                            zs.iter().any(|z| {
+                                                z["id"].as_u64() == Some(tid)
+                                                    && z["town"].as_u64() == Some(idx as u64)
+                                            })
+                                        })
+                                })
+                            }
+                            (Some("rail"), Some(k)) => {
+                                matches!(k, "steam" | "electric" | "maglev")
+                                    && item["targetId"].as_u64().is_some_and(|n| n < 32)
+                            }
+                            _ => false,
+                        };
+                        let (max_cash, allowed_primary, allowed_fallback): (
+                            u64,
+                            &[(&str, u64)],
+                            &[(&str, u64)],
+                        ) = match (item["category"].as_str(), item["kind"].as_str()) {
+                            (Some("facility"), Some("woodyard")) => (4, &[("原木", 6)], &[]),
+                            (Some("facility"), Some("charcoal_kiln")) => (6, &[("石材", 6), ("黏土砂石", 4)], &[]),
+                            (Some("facility"), Some("waterwheel")) => (8, &[("原木", 8), ("石材", 4)], &[]),
+                            (Some("facility"), Some("windmill")) => (8, &[("原木", 8), ("石材", 4)], &[]),
+                            (Some("facility"), Some("coal_shallow")) => (12, &[("原木", 8), ("石材", 6), ("基础工具", 2)], &[]),
+                            (Some("facility"), Some("coal_deep")) => (20, &[("砖瓦水泥", 10), ("钢材", 6), ("机械零件", 2)], &[]),
+                            (Some("facility"), Some("oil_rig")) => (24, &[("钢材", 10), ("机械零件", 3)], &[]),
+                            (Some("facility"), Some("refinery")) => (26, &[("砖瓦水泥", 10), ("钢材", 8), ("机械零件", 3)], &[]),
+                            (Some("facility"), Some("hydro_dam")) => (28, &[("砖瓦水泥", 12), ("钢材", 8)], &[("原木", 8), ("石材", 6)]),
+                            (Some("facility"), Some("thermal_plant")) => (22, &[("砖瓦水泥", 10), ("钢材", 8)], &[]),
+                            (Some("facility"), Some("solar_farm")) => (28, &[("钢材", 6), ("铜材线缆", 6), ("电子芯片", 2)], &[("原木", 8), ("石材", 6)]),
+                            (Some("facility"), Some("wind_farm")) => (26, &[("钢材", 8), ("铜材线缆", 4), ("机械零件", 3)], &[("原木", 8), ("石材", 6)]),
+                            (Some("facility"), Some("tidal_plant")) => (28, &[("砖瓦水泥", 10), ("钢材", 8), ("铜材线缆", 4)], &[("原木", 8), ("石材", 6)]),
+                            (Some("facility"), Some("geothermal")) => (30, &[("钢材", 10), ("机械零件", 4), ("铜材线缆", 4)], &[]),
+                            (Some("facility"), Some("uranium_mine")) => (32, &[("钢材", 10), ("机械零件", 4), ("电子芯片", 1)], &[]),
+                            (Some("facility"), Some("nuclear_plant")) => (48, &[("砖瓦水泥", 16), ("钢材", 14), ("电子芯片", 4)], &[]),
+                            (Some("facility"), Some("battery_station")) => (22, &[("钢材", 6), ("铜材线缆", 6), ("电子芯片", 2)], &[]),
+                            (Some("facility"), Some("fusion_plant")) => (68, &[("特种合金", 14), ("电子芯片", 8), ("机械零件", 6)], &[]),
+                            (Some("facility"), Some("crystal_reactor")) => (58, &[("特种合金", 10), ("电子芯片", 6)], &[]),
+                            (Some("facility"), Some("orbital_receiver")) => (90, &[("特种合金", 16), ("电子芯片", 10), ("高能晶胞", 4)], &[]),
+                            (Some("facility"), Some("antimatter_core")) => (110, &[("特种合金", 20), ("电子芯片", 12), ("高能晶胞", 6)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("farm_belt")) => (6, &[("原木", 6), ("基础工具", 1)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("pasture")) => (6, &[("原木", 6), ("基础工具", 1)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("processing_park")) => (14, &[("原木", 8), ("石材", 6), ("基础工具", 2)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("greenhouse")) => (24, &[("钢材", 8), ("砖瓦水泥", 6), ("电子芯片", 2)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("vertical_farm")) => (40, &[("特种合金", 10), ("电子芯片", 4), ("机械零件", 4)], &[]),
+                            (Some("zone" | "zone_upgrade"), Some("protein_lab")) => (36, &[("特种合金", 8), ("电子芯片", 4), ("机械零件", 4)], &[]),
+                            (Some("rail"), Some("steam")) => (120, &[("钢材", 24), ("原木", 24), ("石材", 16)], &[]),
+                            (Some("rail"), Some("electric")) => (120, &[("钢材", 16), ("铜材线缆", 12)], &[]),
+                            (Some("rail"), Some("maglev")) => (120, &[("特种合金", 16), ("电子芯片", 8)], &[]),
+                            _ => (0, &[], &[]),
+                        };
+                        let fits_spec = |m: &serde_json::Map<String, Value>, spec: &[(&str, u64)]| {
+                            !spec.is_empty()
+                                && m.iter().all(|(k, n)| {
+                                    spec.iter().any(|(sk, cap)| {
+                                        *sk == k.as_str()
+                                            && n.as_u64().is_some_and(|x| x >= 1 && x <= *cap)
+                                    })
+                                })
+                        };
+                        let is_firm_acc = |s: &str, require_town: Option<usize>| {
+                            s.strip_prefix('f').is_some_and(|rest| {
+                                rest.split_once('_').is_some_and(|(a, b)| {
+                                    !a.is_empty()
+                                        && a.bytes().all(|c| c.is_ascii_digit())
+                                        && matches!(b, "0" | "1" | "2" | "3" | "4" | "5")
+                                        && require_town
+                                            .is_none_or(|t_idx| a.parse::<usize>().ok() == Some(t_idx))
+                                })
+                            })
+                        };
+                        let req_town = if item["category"].as_str() == Some("rail") {
+                            None
+                        } else {
+                            Some(idx)
+                        };
+                        let payer_ok = item
+                            .get("paidPayer")
+                            .is_none_or(|v| v.as_str().is_some_and(|s| is_firm_acc(s, req_town)))
+                            && item.get("paidShares").is_none_or(|v| {
+                                v.as_object().is_some_and(|m| {
+                                    let mut sum = 0u64;
+                                    m.len() <= 4
+                                        && m.iter().all(|(k, n)| {
+                                            is_firm_acc(k, req_town)
+                                                && n.as_u64().is_some_and(|x| {
+                                                    x >= 1 && x <= max_cash && {
+                                                        sum = sum.saturating_add(x);
+                                                        sum <= max_cash
+                                                    }
+                                                })
+                                        })
+                                })
+                            });
+                        let paid_ok = payer_ok
+                            && item.get("paidCash").is_none_or(|v| ok_u64(v, max_cash))
+                            && item.get("paidYuan").is_none_or(|v| ok_u64(v, 1_000_000_000_000_000))
+                            && item.get("paidCost").is_none_or(|v| {
+                                v.as_object().is_some_and(|m| {
+                                    m.len() <= 8
+                                        && (fits_spec(m, allowed_primary)
+                                            || fits_spec(m, allowed_fallback))
+                                })
+                            });
+                        let prog_ok = item["progress"].as_u64().is_some_and(|pr| {
+                            item["totalWork"].as_u64().is_some_and(|tw| tw >= 1 && pr <= tw)
+                        });
                         item.is_object()
                             && item["id"].as_u64().is_some_and(|n| n >= 1)
-                            && matches!(
-                                item["category"].as_str(),
-                                Some("facility" | "zone" | "zone_upgrade" | "rail")
-                            )
-                            && item["kind"]
-                                .as_str()
-                                .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 32)
+                            && kind_ok
+                            && paid_ok
+                            && prog_ok
                             && ok_u64(&item["p"], 196_607)
                             && ok_u64(&item["era"], 6)
-                            && item["progress"].is_u64()
-                            && item["totalWork"].as_u64().is_some_and(|n| n >= 1)
                             && item.get("targetId").is_none_or(|v| v.is_u64())
                     })
             }) {
                 return false;
             }
         }
+        if let Some(pr_list) = t.get("pendingRefunds") {
+            let is_firm_any = |s: &str| {
+                s.strip_prefix('f').is_some_and(|rest| {
+                    rest.split_once('_').is_some_and(|(a, b)| {
+                        !a.is_empty()
+                            && a.bytes().all(|c| c.is_ascii_digit())
+                            && matches!(b, "0" | "1" | "2" | "3" | "4" | "5")
+                    })
+                })
+            };
+            let is_firm_local = |s: &str| {
+                s.strip_prefix('f').is_some_and(|rest| {
+                    rest.split_once('_').is_some_and(|(a, b)| {
+                        a.parse::<usize>().ok() == Some(idx)
+                            && matches!(b, "0" | "1" | "2" | "3" | "4" | "5")
+                    })
+                })
+            };
+            if pr_list.as_array().is_none_or(|arr| {
+                arr.len() > 16
+                    || !arr.iter().all(|pr| {
+                        pr.is_object()
+                            && pr["payer"].as_str().is_some_and(is_firm_any)
+                            && pr["from"].as_str().is_some_and(is_firm_local)
+                            && pr["amount"].as_u64().is_some_and(|x| (1..=10_000).contains(&x))
+                    })
+            }) {
+                return false;
+            }
+        }
         if let Some(gr) = t.get("grid") {
+            let (Some(st), Some(cap)) = (gr["storage"].as_u64(), gr["storageCap"].as_u64()) else {
+                return false;
+            };
             if !gr.is_object()
-                || !gr["storage"].is_u64()
-                || !gr["storageCap"].is_u64()
+                || st > cap
                 || !gr["hospitalPowered"].is_boolean()
                 || !gr["priorityCut"].is_u64()
                 || !ok_u64(&gr["lossPct"], 100)
@@ -958,13 +1162,149 @@ fn valid_civ(data: &Value) -> bool {
                 return false;
             }
         }
+        if let Some(ec) = t.get("econ") {
+            const MAX_ECON: u64 = 1_000_000_000_000_000;
+            const MAX_ECON_I: i64 = 1_000_000_000_000_000;
+            let ok_m = |v: &Value| v.as_u64().is_some_and(|n| n <= MAX_ECON);
+            let ok_s = |v: &Value, lo: i64, hi: i64| v.as_i64().is_some_and(|n| n >= lo && n <= hi);
+            if !ec.is_object()
+                || ec["version"].as_u64() != Some(1)
+                || !ok_u64(&ec["currencyEra"], 6)
+                || !ok_u64(&ec["macroPop"], 12_000_000)
+                || ec["cpi"].as_u64().is_none_or(|n| !(2000..=500_000).contains(&n))
+                || !ok_s(&ec["inflationBps"], -5000, 20000)
+                || !ok_u64(&ec["policyRateBps"], 3000)
+                || !ok_m(&ec["landPrice"])
+                || !ok_m(&ec["avgWageMonthly"])
+                || !ok_m(&ec["householdConsumption"])
+                || !ok_u64(&ec["unemploymentBps"], 10000)
+                || ec["giniBps"].as_u64().is_none_or(|n| !(1000..=9000).contains(&n))
+                || !ok_m(&ec["gdpAnnual"])
+                || !ok_m(&ec["gdpPerCapita"])
+                || !ok_m(&ec["fiscalRevenue"])
+                || !ok_m(&ec["fiscalExpense"])
+                || !ok_s(&ec["fiscalDeficit"], -MAX_ECON_I, MAX_ECON_I)
+                || !ok_m(&ec["treasury"])
+                || !ok_m(&ec["govDebt"])
+                || !ok_m(&ec["militaryBudget"])
+                || !ok_m(&ec["publicServiceCost"])
+                || !ok_m(&ec["monetaryBase"])
+                || !ok_m(&ec["bankDeposits"])
+                || !ok_m(&ec["bankLoans"])
+                || !ok_m(&ec["m2"])
+                || !ok_m(&ec["writeOffs"])
+            {
+                return false;
+            }
+            if ec["prices"].as_object().is_none_or(|m| {
+                m.len() > 64
+                    || !m.iter().all(|(k, v)| {
+                        !k.is_empty()
+                            && k.encode_utf16().count() <= 32
+                            && v.as_u64().is_some_and(|n| (1..=1_000_000_000).contains(&n))
+                    })
+            }) {
+                return false;
+            }
+            if ec["cpiHistory"].as_array().is_none_or(|arr| {
+                arr.is_empty()
+                    || arr.len() > 24
+                    || !arr
+                        .iter()
+                        .all(|v| v.as_u64().is_some_and(|n| (2000..=500_000).contains(&n)))
+            }) {
+                return false;
+            }
+            let mut sum_debt: u64 = 0;
+            let mut sum_firm_cash: u64 = 0;
+            if ec["firms"].as_array().is_none_or(|arr| {
+                arr.len() != 6
+                    || !arr.iter().enumerate().all(|(fidx, f)| {
+                        let (Some(cash), Some(inv), Some(fix), Some(debt), Some(eq)) = (
+                            f["cash"].as_u64(),
+                            f["inventoryVal"].as_u64(),
+                            f["fixedAssets"].as_u64(),
+                            f["debt"].as_u64(),
+                            f["equity"].as_i64(),
+                        ) else {
+                            return false;
+                        };
+                        let calc_eq = (cash as i128) + (inv as i128) + (fix as i128) - (debt as i128);
+                        sum_debt = sum_debt.saturating_add(debt);
+                        sum_firm_cash = sum_firm_cash.saturating_add(cash);
+                        f.is_object()
+                            && f["sector"].as_u64() == Some(fidx as u64)
+                            && cash <= MAX_ECON
+                            && inv <= MAX_ECON
+                            && fix <= MAX_ECON
+                            && debt <= MAX_ECON
+                            && (-MAX_ECON_I..=MAX_ECON_I).contains(&eq)
+                            && calc_eq == eq as i128
+                            && ok_m(&f["revenue"])
+                            && ok_m(&f["cost"])
+                            && ok_s(&f["profit"], -MAX_ECON_I, MAX_ECON_I)
+                            && f["bankrupt"].is_boolean()
+                    })
+            }) {
+                return false;
+            }
+            let (Some(b_loans), Some(b_dep), Some(m_base), Some(m2_val), Some(f_rev), Some(f_exp), Some(f_def)) = (
+                ec["bankLoans"].as_u64(),
+                ec["bankDeposits"].as_u64(),
+                ec["monetaryBase"].as_u64(),
+                ec["m2"].as_u64(),
+                ec["fiscalRevenue"].as_u64(),
+                ec["fiscalExpense"].as_u64(),
+                ec["fiscalDeficit"].as_i64(),
+            ) else {
+                return false;
+            };
+            if b_loans != sum_debt
+                || b_dep < sum_firm_cash
+                || (f_exp as i128) - (f_rev as i128) != f_def as i128
+                || m2_val != b_dep.saturating_add(m_base / 4)
+                || ec.get("monthExports").is_some_and(|v| !ok_m(v))
+                || ec.get("monthImports").is_some_and(|v| !ok_m(v))
+                || ec.get("monthProjectSpend").is_some_and(|v| !ok_m(v))
+            {
+                return false;
+            }
+            if ec["householdTiers"]
+                .as_array()
+                .is_none_or(|arr| arr.len() != 3 || !arr.iter().all(ok_m))
+            {
+                return false;
+            }
+            if ec["ledger"].as_array().is_none_or(|arr| {
+                arr.len() > 24
+                    || !arr.iter().all(|row| {
+                        row.as_array().is_some_and(|a| {
+                            a.len() == 6
+                                && ok_s(&a[0], -50_000, 10_000_000)
+                                && matches!(
+                                    a[1].as_str(),
+                                    Some("issue" | "loan" | "repay" | "tax" | "fiscal" | "writeoff" | "project" | "wage")
+                                )
+                                && a[2].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48)
+                                && a[3].as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 48)
+                                && a[4].as_u64().is_some_and(|n| (1..=MAX_ECON).contains(&n))
+                                && a[5].as_str().is_some_and(|s| s.encode_utf16().count() <= 128)
+                        })
+                    })
+            }) {
+                return false;
+            }
+        }
+    }
+    if c.get("econVersion").is_some_and(|v| v.as_u64() != Some(1)) {
+        return false;
     }
     if let Some(rails) = c.get("railways") {
         if rails.as_array().is_none_or(|arr| {
             arr.len() > 32
                 || !arr.iter().all(|rl| {
                     rl.is_object()
-                        && rl["link"].is_u64()
+                        && rl["link"].as_u64().is_some_and(|n| n < 32)
                         && matches!(rl["gauge"].as_str(), Some("steam" | "electric" | "maglev"))
                         && ok_u64(&rl["hp"], 100)
                         && ok_u64(&rl["builtPct"], 100)

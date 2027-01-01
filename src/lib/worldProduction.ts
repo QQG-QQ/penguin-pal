@@ -38,10 +38,22 @@ const sites=['粮仓','工坊','杂货铺','公所','银行','车站']
 const {adult,retire,yearDays}=rules.population
 function workplaces(map:Network,s:Society,i:number){
   const plan=map.layout.districts[i],c=s.counts[i]
+  const extra=(c.city?.extra??[]).filter(e=>(e.hp??100)>0)
+  const subInd=extra.filter(e=>/工坊|机械厂|冶炼|砖窑|化肥|炼油|加工厂|晶圆|自动化|机甲|制造/.test(e.kind)).length
+  const subCom=extra.filter(e=>/集市|商行|货栈|冷链|粮仓/.test(e.kind)).length
+  const subPub=extra.filter(e=>/学校|书院|私塾|医院|诊所|科研|量子|巡防|警察|兵营|兵工厂|通信|发射港|船坞/.test(e.kind)).length
+  const subTrans=extra.filter(e=>/车站|物流/.test(e.kind)).length
+  const coreInd=service(plan,c,plan.parcels[7]?.kind)?1:0
+  // Nascent villages before parcel 7 is built (<8 core lots) organize a basic community craft/builder crew
+  // so residents can build their first workshop and bootstrap construction instead of stalling 365 days.
+  const nascentCraft=!coreInd&&!subInd&&!!c.city&&c.city.levels.length<8&&c.people>=10?1:0
   return sites.map((name,j)=>{
-    if(j===0)return c.farms>0&&!!service(plan,c,'水井')
-    if(j===2)return !!c.people&&!!service(plan,c,'水井')
-    return !!service(plan,c,j===1?plan.parcels[7]?.kind:name)
+    if(j===0)return c.farms>0&&!!service(plan,c,'水井')?1:0
+    if(j===1)return coreInd+subInd+nascentCraft
+    if(j===2)return (c.people&&service(plan,c,'水井')?1:0)+subCom
+    if(j===3)return (service(plan,c,name)?1:0)+subPub
+    if(j===5)return (service(plan,c,name)?1:0)+subTrans
+    return service(plan,c,name)?1:0
   })
 }
 export function initializeServices(map:Network,s:Society){
@@ -58,7 +70,7 @@ export function firstShifts(map:Network,s:Society){
     hiring(map,s,i,adults.map(row=>row[0]),true)
   }
 }
-function settleAccruedHours(s:Society,i:number,key:number,oldSector:number,reason:string){
+function settleAccruedHours(s:Society,i:number,key:number,oldSector:number,reason:string,taxRate=12){
   const b=s.civic!
   const hours=b.paidHours?.[key]??0
   if(b.paidHours)delete b.paidHours[key]
@@ -69,10 +81,11 @@ function settleAccruedHours(s:Society,i:number,key:number,oldSector:number,reaso
   if(!transfer(b,firm(i,oldSector),person(key),wage,'工资')){
     file(b,{town:i,law:4,actor:firm(i,oldSector),claimant:person(key),amount:wage,proof:[reason+'前累计工时 '+hours+' 小时']})
   }else if(wage>2){
-    transfer(b,person(key),office(i),1,'纳税')
+    const incomeTax=Math.max(1,Math.floor(wage*Math.max(0.05,Math.min(0.30,taxRate/100))))
+    transfer(b,person(key),office(i),incomeTax,'纳税')
   }
 }
-function hiring(map:Network,s:Society,i:number,workers:number[],initial=false,agroMech=0,autoRate=0){
+function hiring(map:Network,s:Society,i:number,workers:number[],initial=false,agroMech=0,autoRate=0,taxRate=12){
   const b=s.civic!,r=b.regions[i]
   const next=r.companies.map(()=>-1)
   // Agricultural mechanization & industrial automation dynamically shift labor from farms to industry & services.
@@ -82,11 +95,15 @@ function hiring(map:Network,s:Society,i:number,workers:number[],initial=false,ag
   const pubShare=Math.min(0.27,0.22+agroMech*0.03+autoRate*0.02)
   const finShare=Math.min(0.10,0.08+agroMech*0.01)
   const shares=[farmShare,indShare,comShare,pubShare,finShare,finShare]
-  const positions=workplaces(map,s,i).map((level,j)=>{
+  const wp=workplaces(map,s,i)
+  const positions=wp.map((level,j)=>{
     const company=r.companies[j]
     if(initial)company.staff=0
     company.wage=Math.min(8,2+Math.floor(r.price/4)+Number(company.profit>60))
-    return !level||company.closed?0:Math.ceil((shares[j]??0.08)*workers.length)
+    if(!level||company.closed)return 0
+    // Suburban factories, shops, labs, and stations expand real hiring capacity beyond the core lot.
+    const suburbSlots=Math.max(0,level-1)*2
+    return Math.ceil((shares[j]??0.08)*workers.length)+suburbSlots
   })
   for(const key of workers){
     const worker=b.workers[key],old=worker[0]
@@ -97,7 +114,7 @@ function hiring(map:Network,s:Society,i:number,workers:number[],initial=false,ag
       const score=noise(key+map.seed,j)*4+r.companies[j].wage+(old===j?2:0)+qualified
       if(score>high){best=j;high=score}
     }
-    if(old!==best&&old>=0)settleAccruedHours(s,i,key,old,best<0?'离岗':'转岗')
+    if(old!==best&&old>=0)settleAccruedHours(s,i,key,old,best<0?'离岗':'转岗',taxRate)
     worker[0]=best
     if(best<0){worker[6]=worker[7]=0;continue}
     if(old!==best)worker[6]=b.day
@@ -118,18 +135,37 @@ function hiring(map:Network,s:Society,i:number,workers:number[],initial=false,ag
     contract(b,{kind:'合作',town:i,a:person(key),b:firm(i,j),sum:0,due:b.day+365,rate:0})
   }
 }
-export function workforce(map:Network,s:Society,i:number,monthly:boolean){
+export function workforce(map:Network,s:Society,i:number,monthly:boolean,taxRate=12){
   const b=s.civic!,r=b.regions[i],slots=s.registry!.rows
   const available:number[]=[],absent=new Set(b.lines.flatMap(t=>t.riders))
   const a=b.attendance,tracked=!!a&&a.hour>=7,sick=new Set<number>()
+  const plan=map.layout.districts[i],c=s.counts[i]
+  // Offline schooling requires an actual healthy working-age on-duty public-sector (sector 3) teacher or educated educator.
+  const hasTeacher=slots.some((row,slot)=>{
+    if(row[3]!==i||row[5]<0||row[5]>s.day||absent.has(row[0])||b.visitors?.[row[0]])return false
+    const prof=profile(s,slot)
+    return prof.age>=adult&&prof.age<retire&&b.workers[row[0]]?.[0]===3&&(prof.role==='教师'||(b.workers[row[0]]?.[2]??0)>=2)
+  })
+  const schoolOpen=service(plan,c,'学校')>0&&!r.companies[3].closed&&r.companies[3].staff>0&&hasTeacher
+  const vocationalOpen=schoolOpen&&service(plan,c,'图书馆')>0&&r.companies[3].staff>=2
   for(const [slot,row] of slots.entries()){
     if(row[3]!==i||row[5]<0)continue
     const key=row[0],worker=b.workers[key],age=profile(s,slot).age
     if(age<adult||age>=retire){
-      if(age>=retire&&worker[0]>=0)settleAccruedHours(s,i,key,worker[0],'退休')
+      if(age>=retire&&worker[0]>=0)settleAccruedHours(s,i,key,worker[0],'退休',taxRate)
       worker[0]=-1;worker[6]=worker[7]=0
-      if(monthly&&age>=6&&age<adult&&(a?.lessons[key]??0)>=12)worker[2]=Math.min(9,worker[2]+1)
-    }else available.push(key)
+      if(monthly&&age>=6&&age<adult&&row[5]<=s.day&&!absent.has(key)){
+        const attended=tracked?(a!.lessons[key]??0)>=12:(schoolOpen&&noise(s.day+17,key)<0.28)
+        if(attended)worker[2]=Math.min(9,worker[2]+1)
+      }
+    }else{
+      available.push(key)
+      // Paid adult vocational training when staffed school + library exist.
+      if(monthly&&vocationalOpen&&worker[2]<5&&row[5]<=s.day&&!absent.has(key)&&
+        (b.cash[person(key)]??0)>=12&&noise(s.day+29,key)<0.08&&transfer(b,person(key),firm(i,3),2,'职业培训')){
+        worker[2]=Math.min(9,worker[2]+1)
+      }
+    }
     if(row[5]>s.day)sick.add(key)
     if(row[5]>s.day||b.visitors?.[key])absent.add(key)
   }
@@ -141,7 +177,7 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
   for(const key of available){
     const worker=b.workers[key],j=worker[0],co=r.companies[j]
     if(!co||co.closed||!open[j]){
-      if(j>=0&&b.paidHours?.[key])settleAccruedHours(s,i,key,j,'停业')
+      if(j>=0&&b.paidHours?.[key])settleAccruedHours(s,i,key,j,'停业',taxRate)
       continue
     }
     const shift=tracked?a!.work[key]:undefined
@@ -161,7 +197,8 @@ export function workforce(map:Network,s:Society,i:number,monthly:boolean){
         worker[0]=-1;worker[6]=worker[7]=0
         continue
       }
-      if(wage>2)transfer(b,person(key),office(i),1,'纳税')
+      const incomeTax=wage>2?Math.max(1,Math.floor(wage*Math.max(0.05,Math.min(0.30,taxRate/100)))):0
+      if(incomeTax>0)transfer(b,person(key),office(i),incomeTax,'纳税')
     }
     if(absent.has(key)||tracked&&!hours)continue
     if(monthly&&worker[1]<9&&noise(s.day,key)<.2+worker[2]*.04)worker[1]++
@@ -195,14 +232,16 @@ function agriculture(map:Network,s:Society,i:number,hands:number,season:number){
     return
   }
   const v=varieties[r.crop]
-  const watered=adjust(s,i,{水:-Math.ceil(r.area/(r.tech>=3?5:3))})
+  const waterNeed=c.event==='干旱'?Math.ceil(r.area/2)+1:Math.ceil(r.area/(r.tech>=3?5:3))
+  const watered=adjust(s,i,{水:-waterNeed})
   const pests=noise(t.p,s.day)<.02+(basin?.pests??15)/1000
-  if(c.event==='洪水'||pests&&!adjust(s,i,{药材:-1}))r.health=Math.max(15,r.health-18)
-  const rate=(watered?1:.3)*(temp>=v.warm?1:.55)*(1+r.tech*.06)*Math.min(1,hands/r.area)
+  if(c.event==='洪水'||c.event==='干旱'||pests&&!adjust(s,i,{药材:-1}))r.health=Math.max(15,r.health-(c.event==='干旱'?14:18))
+  const droughtRate=c.event==='干旱'?0.45:1
+  const rate=(watered?1:.3)*droughtRate*(temp>=v.warm?1:.55)*(1+r.tech*.06)*Math.min(1,hands/r.area)
   r.growth+=Math.round(rate*100)
   if(r.growth<v.days*100)return
   const pollinated=season!==3&&r.pollution<50&&noise(map.seed+t.p,s.day)<.32+(basin?.bees??33)/100
-  const yieldPer=(4+t.soils*6+r.fertile*2+Number(pollinated)*2+(basin?.humus??40)/40)*r.health/100
+  const yieldPer=(4+t.soils*6+r.fertile*2+Number(pollinated)*2+(basin?.humus??40)/40)*(r.health/100)*(c.event==='干旱'?0.35:1)
   const units=Math.min(v.good==='粮食'?200-c.stores:10000-stock(s,i,v.good),Math.max(1,Math.floor(r.area*yieldPer)))
   if(!units)return
   const residue=Math.ceil(r.area/2),stored=Math.min(residue,capacity('废料')-stock(s,i,'废料'))
@@ -440,7 +479,7 @@ function retail(s:Society,i:number){
   if(before<rules.food.evacuate&&f.pressure>=rules.food.evacuate)record(b,i,'长期缺粮，居民开始寻找安置地')
   if(before&&f.pressure===0)record(b,i,'居民口粮供应恢复')
 }
-export function produceDay(map:Network,s:Society,i:number,season:number,monthly:boolean,era=0,agroMech=0,autoRate=0){
+export function produceDay(map:Network,s:Society,i:number,season:number,monthly:boolean,era=0,agroMech=0,autoRate=0,taxRate=12){
   if(!s.civic!.regions[i].upkeep)initializeServices(map,s)
   if(!s.counts[i].people){
     abandon(s,i)
@@ -448,7 +487,7 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
     return
   }
   resettleTown(s,i)
-  const crew=workforce(map,s,i,monthly),{labor,onDuty,candidates}=crew
+  const crew=workforce(map,s,i,monthly,taxRate),{labor,onDuty,candidates}=crew
   const storage=services(map,s,i,crew)
   researchTeam(map,s,i,onDuty,monthly)
   if(monthly)research(map,s,i,onDuty)
@@ -460,7 +499,7 @@ export function produceDay(map:Network,s:Society,i:number,season:number,monthly:
   sanitation(map,s,i)
   retail(s,i)
   if(candidates){
-    hiring(map,s,i,candidates,false,agroMech,autoRate)
+    hiring(map,s,i,candidates,false,agroMech,autoRate,taxRate)
     if(monthly)employment(map,s,i,candidates)
   }
 }
